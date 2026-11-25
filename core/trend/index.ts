@@ -16,7 +16,7 @@ import {
   usualRangeOf,
   type UsualRange,
 } from '../scoring'
-import { zoneIsDamaged } from '../session/time'
+import { zoneUnreadable } from '../session/time'
 import type { ComparedMetric, SessionRecord, Vitals } from '../session/types'
 import { unusableReason } from '../session/usable'
 
@@ -209,7 +209,7 @@ export function trendOf(
     usualReadings: stat?.n ?? 0,
     latestMeasured: read(latest.vitals) !== null,
     seededPoints: points.filter((p) => p.seeded).length,
-    unreadZonePoints: points.filter((p) => zoneIsDamaged(p.timeZone)).length,
+    unreadZonePoints: points.filter((p) => zoneUnreadable(p.timeZone)).length,
     checkIns: usable.filter(
       (r) => first !== undefined && r.capturedAt >= first.capturedAt && inStretch(r),
     ).length,

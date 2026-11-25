@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { knownZone, localDateOf, zoneIsDamaged } from '@kinvue/core/session/time'
+import { knownZone, localDateOf, zoneUnreadable } from '@kinvue/core/session/time'
 import { session } from './helpers'
 
 /**
@@ -68,10 +68,10 @@ describe('knownZone: a zone formatting can use (review of #162)', () => {
   })
 })
 
-describe('zoneIsDamaged: a zone that is there and cannot be read (KV-166)', () => {
+describe('zoneUnreadable: a zone that is there and cannot be read (KV-166)', () => {
   it('tells a damaged zone from an absent one', () => {
-    expect(zoneIsDamaged(undefined)).toBe(false)
-    expect(zoneIsDamaged('Europe/London')).toBe(false)
-    for (const zone of ['', 'Mars/Olympus_Mons']) expect(zoneIsDamaged(zone), zone).toBe(true)
+    expect(zoneUnreadable(undefined)).toBe(false)
+    expect(zoneUnreadable('Europe/London')).toBe(false)
+    for (const zone of ['', 'Mars/Olympus_Mons']) expect(zoneUnreadable(zone), zone).toBe(true)
   })
 })

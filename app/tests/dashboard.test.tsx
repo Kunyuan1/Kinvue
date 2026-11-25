@@ -873,6 +873,16 @@ describe('the trend, one metric over the baseline window (KV-4)', () => {
         '2 points here are dated in your time zone: the time zone they were taken in could not be read.',
       ),
     ).toBeTruthy()
+    // A line of its own across the card, not in the date's column, which is sized to its
+    // widest line and would squeeze the verdict beside it (review of #260).
+    for (const note of document.querySelectorAll('[data-zone-note]')) {
+      expect(note.closest('.shrink-0')).toBeNull()
+      expect(note.closest('header')).toBeNull()
+      expect(note.closest('article')).not.toBeNull()
+    }
+    // The table marks the two points, and only those (review of #260).
+    const rows = [...document.querySelectorAll('section table tbody tr')].map((r) => r.textContent ?? '')
+    expect(rows.filter((r) => r.includes('your time zone'))).toHaveLength(2)
   })
 
   it('quotes a fractional reading as the card does, whole (review of #162)', async () => {

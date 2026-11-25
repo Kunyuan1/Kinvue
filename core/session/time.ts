@@ -33,25 +33,36 @@ export function knownZone(timeZone: string | undefined): string | undefined {
 }
 
 /**
- * Whether a record carries a zone that cannot be used: present, but empty or one
- * `Intl` does not know (KV-166). Not the same as none. A record from before KV-28 has
- * no zone, and nothing better than the reader's is knowable about it; a damaged one
- * did have a zone, so showing it in the reader's says something that may be wrong —
+ * Whether a record carries a zone this device cannot read: present, but empty or one
+ * `Intl` here does not know (KV-166). Not the same as none. A record from before KV-28
+ * has no zone, and nothing better than the reader's is knowable about it; this one did
+ * have a zone, so showing it in the reader's says something that may be wrong —
  * another calendar day — and is said so wherever such a date is shown.
  *
- * No build writes such a zone (`usableTimeZone` guards the writing end), so this is a
- * store edited or damaged outside the app.
+ * Unreadable *here*, not necessarily damaged (review of #260). No build writes such a
+ * zone (`usableTimeZone` guards the writing end), so on one device it is a store edited
+ * or damaged outside the app. Once records arrive from another device it can also be a
+ * real zone newer than this build's time-zone data — one added to the IANA database
+ * after this Electron's ICU — and the record is fine.
  */
-export const zoneIsDamaged = (timeZone: string | undefined): boolean =>
+export const zoneUnreadable = (timeZone: string | undefined): boolean =>
   timeZone !== undefined && knownZone(timeZone) === undefined
 
 /**
- * What the card and the chart say when a date is shown in the reader's zone because
- * the recorded one could not be read (KV-166). Addressed to the caregiver, who is
- * reading; no error text.
+ * What the card says when its date is shown in the reader's zone because the recorded
+ * one could not be read (KV-166). Addressed to the caregiver, who is reading; no error
+ * text. The chart says the same of its points in `trendNotes`, and marks each such date
+ * with `IN_YOUR_ZONE`.
  */
-export const DAMAGED_ZONE_NOTE =
+export const UNREADABLE_ZONE_NOTE =
   'Shown in your time zone: the time zone this check-in was taken in could not be read.'
+
+/**
+ * Beside a date the chart shows in the reader's zone for that reason, where the chart
+ * marks what kind of point it is — the hover and the table — as it marks a seeded day
+ * (review of #260).
+ */
+export const IN_YOUR_ZONE = 'your time zone'
 
 /** The `YYYY-MM-DD` the capture happened on, where it happened. */
 export function localDateOf(
