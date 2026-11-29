@@ -53,6 +53,18 @@ export const DEMO_PERSON_ID = 'kinvue-demo'
 export const ownerOf = (record: SessionRecord): string =>
   record.seeded === true ? DEMO_PERSON_ID : record.personId
 
+/**
+ * `personId`'s records out of `records`, in the order given: the ones `ownerOf` says
+ * are theirs (KV-252). The one way anything picks a person's records — the store, the
+ * lifecycle, the share set, the trend and the status lines — so a reader handed the
+ * file as stored sees the same person as one handed the store's list, and none of
+ * them depends on a caller remembering which it was given.
+ */
+export const recordsOf = <R extends SessionRecord>(
+  records: readonly R[],
+  personId: string,
+): R[] => records.filter((r) => ownerOf(r) === personId)
+
 /** The longest a name may be: drawn on the path at 18px (KV-20), so a number, as every cap is. */
 export const MAX_NAME_LENGTH = 40
 

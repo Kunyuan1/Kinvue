@@ -97,13 +97,26 @@ describe('trendOf: one metric over the baseline window (KV-4)', () => {
     expect(trend && trendNotes(trend)).toContain('HRV was not measured at the latest check-in.')
   })
 
-  it('keeps seeded days marked as seeded, and says how many', () => {
-    const mixed = trendOf([...seededHistory(4), ...history(2), latest()], P, 'pulse')
-    expect(mixed?.points.filter((p) => p.seeded).length).toBe(4)
-    expect(mixed?.seededPoints).toBe(4)
-    expect(mixed && trendNotes(mixed)).toContain('4 of these points are seeded demo data, not measured.')
-    const demo = trendOf(seededHistory(6), P, 'pulse')
-    expect(demo && trendNotes(demo)).toContain('Every point here is seeded demo data, not measured.')
+  it('reads seeded days as the demo’s, whoever they were written under (KV-252)', () => {
+    // Seeded before KV-18 under a real person's id, as the file can still hold them:
+    // not theirs, so not on their chart, and nothing on it is said to be seeded.
+    const real = trendOf([...seededHistory(4), ...history(2), latest()], P, 'pulse')!
+    expect(real.points.map((p) => p.id)).toEqual(['h-0', 'h-1', 'latest'])
+    expect(real.seededPoints).toBe(0)
+    expect(trendNotes(real).join(' ')).not.toMatch(/seeded/)
+    // The demo's own: the same days as the file holds them and as the store lists them.
+    const asStored = trendOf(seededHistory(6), DEMO_PERSON_ID, 'pulse')!
+    const asListed = trendOf(
+      seededHistory(6).map((r) => ({ ...r, personId: DEMO_PERSON_ID })),
+      DEMO_PERSON_ID,
+      'pulse',
+    )!
+    for (const demo of [asStored, asListed]) {
+      expect(demo.points).toHaveLength(6)
+      expect(demo.points.every((p) => p.seeded)).toBe(true)
+      expect(demo.seededPoints).toBe(6)
+      expect(trendNotes(demo)).toContain('Every point here is seeded demo data, not measured.')
+    }
   })
 
   it('reads only this person, and nothing with no usable check-in', () => {
@@ -551,32 +564,19 @@ describe('what a day is, when the chart counts and marks them (review of #262)',
     expect(after.disagreeing).toBe(counted)
   })
 
-  it('never folds a seeded reading into a measured one\u2019s day, or the other way', () => {
-    const records = [
-      ...history(3),
-      reading('seed', '2026-09-21T07:00:00.000Z', 'Europe/London', 70, true),
-      reading('real', '2026-09-21T09:00:00.000Z', 'Europe/London', 74),
-      latest({ timeZone: 'Europe/London' }),
-    ]
-    const trend = trendOf(records, P, 'pulse')!
-    const ids = trend.days.map((d) => d.point.id)
-    expect(ids).toContain('seed')
-    expect(ids).toContain('real')
-    expect(trend.days.every((d) => d.earlier.length === 0)).toBe(true)
-    // So the hollow dot it is keyed by is drawn.
-    expect(trend.seededPoints).toBe(1)
-  })
-
-  it('counts seeded points over what is drawn, so the legend keys only what is there', () => {
-    // Two seeded readings on one day: one is drawn, so one is counted.
+  it('counts seeded points over what is drawn, and still says every one is seeded (KV-252)', () => {
+    // The demo's, with two readings on one day: one is drawn, so one is counted, and
+    // every point drawn is still seeded, though fewer are drawn than were read.
     const records = [
       reading('s1', '2026-09-21T07:00:00.000Z', 'Europe/London', 70, true),
       reading('s2', '2026-09-21T09:00:00.000Z', 'Europe/London', 72, true),
-      latest({ timeZone: 'Europe/London' }),
-    ]
-    const trend = trendOf(records, P, 'pulse')!
+      reading('s3', '2026-09-22T09:00:00.000Z', 'Europe/London', 71, true),
+    ].map((r) => ({ ...r, personId: DEMO_PERSON_ID }))
+    const trend = trendOf(records, DEMO_PERSON_ID, 'pulse')!
+    expect(trend.points).toHaveLength(3)
     expect(trend.days).toHaveLength(2)
-    expect(trend.seededPoints).toBe(1)
+    expect(trend.seededPoints).toBe(2)
+    expect(trendNotes(trend)).toContain('Every point here is seeded demo data, not measured.')
   })
 
   it('takes a day as a run of the same local date, so a trip west is three days, in order', () => {

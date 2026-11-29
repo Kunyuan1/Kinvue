@@ -16,6 +16,7 @@ import {
   usualRangeOf,
   type UsualRange,
 } from '../scoring'
+import { recordsOf } from '../session/people'
 import { localDateOf, zoneUnreadable } from '../session/time'
 import type { ComparedMetric, SessionRecord, Vitals } from '../session/types'
 import { unusableReason } from '../session/usable'
@@ -99,10 +100,11 @@ export interface Trend {
    * **A day is a run, not a date** (review of #262): readings in time order whose local
    * dates are the same, one after another. Someone travelling west can be on the 22nd
    * in Tokyo, the 21st in Los Angeles and the 22nd again: three days, drawn in the order
-   * they were taken, never one day folded around another. Never merged into a day:
-   * a reading with no local day — no zone, or one this device cannot read — and a
-   * seeded reading beside a measured one, which would hide the one inside the other
-   * and pass a seeded value off as measured (KV-8).
+   * they were taken, never one day folded around another. A reading with no local
+   * day — no zone, or one this device cannot read — is never merged into a day.
+   *
+   * A day is never seeded and measured at once, because a trend never is: whose a
+   * record is, is `recordsOf`'s answer, and a seeded day is the demo's (KV-252).
    */
   days: TrendDay[]
   /** Days in `days` with more than one reading. */
@@ -167,22 +169,18 @@ export interface Trend {
 
 /**
  * The trend for one person and metric, or null with no usable check-in to
- * draw. `records` is everyone's; only this person's are read.
- *
- * By `personId`, so this takes the store's list (`store.list`), where a seeded
- * day already says it is the demo's (KV-18) — which is what the dashboard
- * hands it. Unlike the share set, which asks `ownerOf` itself (KV-236), this
- * decides nothing that leaves the device, and its seeded notes are written for
- * the list as it is given.
+ * draw. `records` is everyone's; only this person's are read, picked by
+ * `recordsOf` (KV-252), so a seeded day is the demo's whatever it was written
+ * under. A trend is therefore all seeded — the demo's own — or not seeded at all.
  */
 export function trendOf(
   records: readonly SessionRecord[],
   personId: string,
   metric: ComparedMetric,
 ): Trend | null {
-  const theirs = records
-    .filter((r) => r.personId === personId)
-    .sort((a, b) => a.capturedAt.localeCompare(b.capturedAt))
+  const theirs = recordsOf(records, personId).sort((a, b) =>
+    a.capturedAt.localeCompare(b.capturedAt),
+  )
   const usable = theirs.filter((r) => unusableReason(r.vitals) === null)
   const latest = usable[usable.length - 1]
   if (latest === undefined) return null
@@ -210,24 +208,18 @@ export function trendOf(
   })
 
   const days: TrendDay[] = []
-  // The run the last day belongs to: its local date and whether it is seeded, kept
-  // rather than worked out again from its point on every pass.
-  let run: { date: string; seeded: boolean } | null = null
+  // The local date of the run the last day belongs to, kept rather than worked out
+  // again from its point on every pass; null when that point has none.
+  let runDate: string | null = null
   for (const point of points) {
     const date = localDateOf(point)
     const current = days.at(-1)
-    if (
-      current !== undefined &&
-      date !== null &&
-      run !== null &&
-      run.date === date &&
-      run.seeded === point.seeded
-    ) {
+    if (current !== undefined && date !== null && runDate === date) {
       current.earlier.push(current.point)
       current.point = point
     } else {
       days.push({ point, earlier: [] })
-      run = date === null ? null : { date, seeded: point.seeded }
+      runDate = date
     }
   }
   const drawn = days.map((d) => d.point)
@@ -540,12 +532,13 @@ export function trendNotes(trend: Trend): string[] {
             'zone they were taken in could not be read.',
     )
   }
-  if (trend.seededPoints > 0) {
-    notes.push(
-      trend.seededPoints === trend.points.length
-        ? 'Every point here is seeded demo data, not measured.'
-        : `${trend.seededPoints} of these points are seeded demo data, not measured.`,
-    )
+  // Only ever every point (KV-252): a person's records are picked by `recordsOf`, so a
+  // seeded day is the demo's and the demo has no real check-in — a reading is taken
+  // only for someone on the list, and a restore refuses the demo's id. A count of
+  // some seeded among measured had no list that could reach it. Against what is drawn,
+  // as `seededPoints` is: a seeded day of two readings is one point (KV-170).
+  if (trend.seededPoints > 0 && trend.seededPoints === trend.days.length) {
+    notes.push('Every point here is seeded demo data, not measured.')
   }
   if (trend.refused > 0) {
     // A lone point has no stretch to speak of: the refusals were before it.

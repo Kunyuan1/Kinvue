@@ -693,6 +693,25 @@ describe('the trend, one metric over the baseline window (KV-4)', () => {
     session({ id: 'latest', capturedAt: '2026-10-01T09:00:00.000Z', ...over })
   const circles = (): SVGCircleElement[] =>
     Array.from(document.querySelectorAll<SVGCircleElement>('section svg[role="img"] circle'))
+  /**
+   * The demo's days, as the store lists them: seeded, under the demo's own id (KV-18),
+   * and shown when it is chosen at the top. A trend is the demo's or a person's, never
+   * both (KV-252), so seeded days are drawn only here.
+   */
+  const showDemo = async (count: number): Promise<void> => {
+    const demo = Array.from({ length: count }, (_, i) => ({
+      ...session({ id: `seed-${i}`, capturedAt: `2026-09-0${i + 1}T09:00:00.000Z`, seeded: true }),
+      personId: THE_DEMO,
+    }))
+    listPeople.mockResolvedValue({
+      people: [{ id: DEMO_PERSON_ID, name: DEMO_PERSON_NAME }],
+      demo: true,
+      checkedIn: true,
+    })
+    listSessions.mockImplementation((id: string) => Promise.resolve(id === THE_DEMO ? demo : []))
+    render(<App />)
+    fireEvent.click(await screen.findByRole('button', { name: 'The demo' }))
+  }
 
   it('draws one point a day, and lists every reading in the table (KV-170)', async () => {
     const on21 = (id: string, time: string, pulse: number): SessionRecord =>
@@ -802,20 +821,35 @@ describe('the trend, one metric over the baseline window (KV-4)', () => {
     expect(screen.queryByText(/^their usual/)).toBeNull()
   })
 
-  it('draws seeded days hollow, with a key, and says how many', async () => {
+  it('draws the demo’s days hollow, with a key, and says so', async () => {
+    await showDemo(4)
+
+    expect(
+      await screen.findByText('Every point here is seeded demo data, not measured.'),
+    ).toBeTruthy()
+    expect(circles()).toHaveLength(4)
+    for (const c of circles()) {
+      expect(c.dataset.seeded).toBe('true')
+      expect(c.getAttribute('fill')).toBe('var(--color-raised)')
+    }
+    expect(screen.getByText('seeded demo data', { selector: 'span' })).toBeTruthy()
+  })
+
+  it('draws no seeded day on a person’s chart, whatever it was written under (KV-252)', async () => {
+    // Seeded before KV-18 under this person's id, handed to the chart as the file holds
+    // them rather than as the store lists them: still the demo's, so not drawn here.
     const seeded = Array.from({ length: 4 }, (_, i) =>
       session({ id: `seed-${i}`, capturedAt: `2026-08-0${i + 1}T09:00:00.000Z`, seeded: true }),
     )
     listSessions.mockResolvedValue(scored([...seeded, ...history(2), latest()]))
     render(<App />)
 
-    expect(
-      await screen.findByText('4 of these points are seeded demo data, not measured.'),
-    ).toBeTruthy()
-    const hollow = circles().filter((c) => c.dataset.seeded === 'true')
-    expect(hollow.length).toBe(4)
-    for (const c of hollow) expect(c.getAttribute('fill')).toBe('var(--color-raised)')
-    expect(screen.getByText('seeded demo data', { selector: 'span' })).toBeTruthy()
+    expect(await screen.findByText('Pulse, bpm, over the last 3 check-ins.')).toBeTruthy()
+    expect(circles()).toHaveLength(3)
+    expect(circles().some((c) => c.dataset.seeded === 'true')).toBe(false)
+    // The chart only: the cards below say what their own stored usual held (KV-53).
+    const chart = circles()[0]!.closest('section')!
+    expect(chart.textContent).not.toMatch(/seeded/)
   })
 
   it('reads out the check-in nearest the pointer', async () => {
@@ -934,11 +968,7 @@ describe('the trend, one metric over the baseline window (KV-4)', () => {
   })
 
   it('keys only the kinds of point on the chart: an all-seeded demo has no "measured" (review of #162)', async () => {
-    const demo = Array.from({ length: 5 }, (_, i) =>
-      session({ id: `seed-${i}`, capturedAt: `2026-09-0${i + 1}T09:00:00.000Z`, seeded: true }),
-    )
-    listSessions.mockResolvedValue(scored(demo))
-    render(<App />)
+    await showDemo(5)
     expect(await screen.findByText('Every point here is seeded demo data, not measured.')).toBeTruthy()
     expect(screen.getByText('seeded demo data', { selector: 'span' })).toBeTruthy()
     expect(screen.queryByText('measured', { selector: 'span' })).toBeNull()

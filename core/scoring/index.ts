@@ -8,6 +8,7 @@ import type {
   UncomparedMetric,
   WithheldReason,
 } from '../session/types'
+import { recordsOf } from '../session/people'
 import { unusableReason, type UnusableReason } from '../session/usable'
 import { ALL_RULES, BASELINE_RULE_IDS, round, uncomparedMetrics, type Rule } from './rules'
 
@@ -271,12 +272,10 @@ export function staleUsualDisclosure(assessment: Assessment, capturedAt: string)
  * itself long gone, it says that too, the way a card's stale note does.
  *
  * Only once comparisons have started; before that, `learningStatus` has the
- * line. Seeded check-ins are named when they are in it; a usual that is all
- * seeded is the demo's own, and says nothing.
- *
- * By `personId`, so this takes the store's list (`store.list`), where a seeded
- * day already says it is the demo's (KV-18), as `trendOf` does. The share set
- * asks `ownerOf` itself (KV-236); this decides nothing that leaves the device.
+ * line. A usual that is seeded is the demo's own, and says nothing. Picked by
+ * `recordsOf` (KV-252), so a seeded day is the demo's whatever it was written
+ * under: a person's usual is all seeded or none of it, and the count of some
+ * seeded among measured this once said had no list that could reach it.
  */
 export function usualReachStatus(
   records: readonly SessionRecord[],
@@ -284,15 +283,16 @@ export function usualReachStatus(
   name: string,
   now: Date,
 ): string | null {
-  const baseline = computeBaseline(records.filter((r) => r.personId === personId))
+  const baseline = computeBaseline(recordsOf(records, personId))
   const { span, sessions: n, seededSessions: seeded } = baseline
-  if (span === null || n <= MIN_BASELINE_SESSIONS || seeded === n) return null
+  // A usual with a seeded day in it is the demo's (`recordsOf`), and says nothing:
+  // never a reach given for check-ins that were not all measured.
+  if (span === null || n <= MIN_BASELINE_SESSIONS || seeded > 0) return null
   const today = now.toISOString()
   const reach = daysBetween(span.from, today)
   const gap = daysBetween(span.to, today)
   if (Number.isNaN(reach) || Number.isNaN(gap) || reach <= USUAL_SPAN_NOTE_AFTER_DAYS) return null
-  const which = seeded === 0 ? '' : `, ${seeded} of them seeded demo data,`
-  const line = `${name}’s usual is the last ${n} usable check-ins${which} reaching back ${howLong(span.from, today)}`
+  const line = `${name}’s usual is the last ${n} usable check-ins reaching back ${howLong(span.from, today)}`
   const stale = gap > USUAL_SPAN_NOTE_AFTER_DAYS && gap > daysBetween(span.from, span.to)
   return stale ? `${line}; the most recent was ${howLong(span.to, today)} ago.` : `${line}.`
 }
@@ -644,14 +644,14 @@ function labelOf(flag: Flag, withheld: Recovered | undefined): string {
  * twelve usable days (`seedDemoHistory`), so a store holding them is past
  * this line before anything real is added. A test pins that.
  *
- * By `personId`, so this takes the store's list, as `usualReachStatus` does.
+ * Picked by `recordsOf` (KV-252), as `usualReachStatus` is.
  */
 export function learningStatus(
   records: readonly SessionRecord[],
   personId: string,
   name: string,
 ): string | null {
-  const theirs = records.filter((r) => r.personId === personId)
+  const theirs = recordsOf(records, personId)
   if (theirs.length === 0) return null
   const baseline = computeBaseline(theirs)
   if (baseline.sessions > MIN_BASELINE_SESSIONS) return null

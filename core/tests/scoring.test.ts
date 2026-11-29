@@ -1850,6 +1850,14 @@ describe('learningStatus: where the baseline is now (KV-17)', () => {
     expect(learningStatus(seeded, DEMO_PERSON_ID, 'Margaret')).toBeNull()
   })
 
+  it('reads seeded days as the demo’s, whoever they were written under (KV-252)', () => {
+    // Seeded before KV-18 under this person's id, as the file can still hold them: the
+    // demo's, so not what this person's usual is learned from.
+    expect(learningStatus([...seededHistory(12), ...history(1)], 'test-person', 'Margaret')).toBe(
+      'Still learning Margaret’s usual — 1 of 3 usable check-ins so far.',
+    )
+  })
+
   it('says why the count is lower than the check-ins done', () => {
     expect(learningStatus([...refusedCaptures(4), ...history(2)], 'test-person', 'Margaret')).toBe(
       'Still learning Margaret’s usual — 2 of 3 usable check-ins so far. 4 check-ins could not ' +
@@ -2030,13 +2038,21 @@ describe('usualReachStatus: how far back the usual reaches, said once (KV-154)',
   it('says nothing within four weeks, while learning, or over the demo alone', () => {
     expect(usualReachStatus(spreadTo(14, 1), 'test-person', 'Margaret', NOW)).toBeNull()
     expect(usualReachStatus(spreadTo(3, 30), 'test-person', 'Margaret', NOW)).toBeNull()
-    const demo = spreadTo(14, 1, 90).map((r) => ({ ...r, seeded: true }))
-    expect(usualReachStatus(demo, 'test-person', 'Margaret', NOW)).toBeNull()
-    const mixed = [...demo.slice(4), ...spreadTo(4, 1, 40).map((r, i) => ({ ...r, id: `x-${i}` }))]
-    expect(usualReachStatus(mixed, 'test-person', 'Margaret', NOW)).toBe(
-      'Margaret’s usual is the last 14 usable check-ins, 10 of them seeded demo data, reaching ' +
-        'back 3 months.',
+    // The demo's own, as the store lists it.
+    const demo = spreadTo(14, 1, 90).map((r) => ({ ...r, seeded: true, personId: DEMO_PERSON_ID }))
+    expect(usualReachStatus(demo, DEMO_PERSON_ID, 'The demo', NOW)).toBeNull()
+  })
+
+  it('reads seeded days as the demo’s, whoever they were written under (KV-252)', () => {
+    // Seeded before KV-18 under this person's id, as the file can still hold them: not
+    // theirs, so their usual is their own four, and nothing is said of the demo.
+    const seeded = spreadTo(10, 1, 90).map((r) => ({ ...r, seeded: true }))
+    const real = spreadTo(4, 1, 40).map((r, i) => ({ ...r, id: `x-${i}` }))
+    expect(usualReachStatus([...seeded, ...real], 'test-person', 'Margaret', NOW)).toBe(
+      'Margaret’s usual is the last 4 usable check-ins reaching back 6 weeks; the most recent ' +
+        'was 5 weeks ago.',
     )
+    expect(usualReachStatus(seeded, DEMO_PERSON_ID, 'The demo', NOW)).toBeNull()
   })
 
   it('counts only this person', () => {

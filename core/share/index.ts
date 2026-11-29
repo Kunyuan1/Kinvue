@@ -11,7 +11,7 @@ import {
   type Nested,
 } from '../session/check'
 import { checkFormat, formatOf, RECORD_FORMAT } from '../session/format'
-import { DEMO_PERSON_ID, ownerOf } from '../session/people'
+import { DEMO_PERSON_ID, recordsOf } from '../session/people'
 import type {
   Assessment,
   BaselineSpan,
@@ -426,8 +426,8 @@ function leaving(
  * The one place the share set is chosen, so `shareSet` and `shareSetStart`
  * cannot disagree (review of #180).
  *
- * **Whose a record is, is `ownerOf`'s to say** (KV-18, KV-236), as it is for
- * the store and the lifecycle: a seeded day is the demo's, whatever `personId`
+ * **Whose a record is, is `ownerOf`'s to say** (KV-18, KV-236), picked by `recordsOf`
+ * as it is everywhere (KV-252): a seeded day is the demo's, whatever `personId`
  * it was written with. So a real person's share reads none, and the answer is
  * the same whether this is handed the store's list, where a seeded day already
  * says it is the demo's, or the file's records as stored, where one seeded
@@ -446,7 +446,7 @@ function toBeSent(records: readonly SessionRecord[], personId: string): SessionR
   // Nobody is sent the demo. Its days are seeded and never leave, but that is
   // each record's word for it; this is the share's own (review of #251).
   if (personId === DEMO_PERSON_ID) return []
-  const theirs = records
+  const theirs = recordsOf(
     // Read nothing of a record before it is checked (review of #183): a
     // malformed one — `vitals` that are null — would throw in `unusableReason`
     // or the baseline window before `mayLeave` could refuse it. Whose it is
@@ -455,7 +455,9 @@ function toBeSent(records: readonly SessionRecord[], personId: string): SessionR
     // only field that may never leave is `seeded` and those are the demo's.
     // `mayLeave` is still asked below, so it is the tables that decide what
     // goes and not this filter.
-    .filter((r) => checkRecord(r) === null && ownerOf(r) === personId)
+    records.filter((r) => checkRecord(r) === null),
+    personId,
+  )
     // The same plain order as the comparisons below, not `localeCompare`'s
     // collation, so the sort and the selection cannot disagree.
     .sort((a, b) => (a.capturedAt < b.capturedAt ? -1 : a.capturedAt > b.capturedAt ? 1 : 0))

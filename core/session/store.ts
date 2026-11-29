@@ -25,6 +25,7 @@ import {
   DEMO_PERSON_ID,
   holdsAsName,
   ownerOf,
+  recordsOf,
   withPeopleFor,
   type NameProblem,
   type Person,
@@ -1043,8 +1044,7 @@ export function createJsonSessionStore(
     async list(personId) {
       const { sessions } = await reading()
       return (
-        sessions
-          .filter((s) => ownerOf(s) === personId)
+        recordsOf(sessions, personId)
           .sort((a, b) => a.capturedAt.localeCompare(b.capturedAt))
           // A seeded day as the demo's, whoever it was written under (KV-18),
           // and one from before KV-16 as the question asked now. Both only
@@ -1088,7 +1088,7 @@ export function createJsonSessionStore(
       if (records.length === 0) return Promise.resolve(0)
       return exclusive(async () => {
         const data = await current()
-        if (onlyIfNoneFor !== undefined && data.sessions.some((s) => ownerOf(s) === onlyIfNoneFor)) {
+        if (onlyIfNoneFor !== undefined && recordsOf(data.sessions, onlyIfNoneFor).length > 0) {
           return 0
         }
         // In order, against what is stored and what this batch has added so far, so a
