@@ -1,6 +1,8 @@
 import { useMemo, useState } from 'react'
 import type { ComparedMetric, SessionRecord } from '@kinvue/core/session/types'
 import {
+  earlierThatDay,
+  ON_THE_LINE,
   TREND_METRICS,
   trendNotes,
   trendOf,
@@ -76,11 +78,23 @@ function dayOf(point: TrendPoint, withYear: boolean): string {
   })
 }
 
+/** A reading's time, where it was taken: beside its date on a day of several. */
+function timeOf(point: TrendPoint): string {
+  return new Date(point.capturedAt).toLocaleTimeString(undefined, {
+    ...inZone(point),
+    hour: 'numeric',
+    minute: '2-digit',
+  })
+}
+
 function Plot({ trend, scale }: { trend: Trend; scale: TrendScale }): React.JSX.Element {
   const [hovered, setHovered] = useState<number | null>(null)
   const unit = READING_UNIT[trend.metric]
-  const points = trend.points
-  const withYear = spansYears(points)
+  // One point a day, its latest reading (KV-170): the rest of the day is in the hover
+  // and the table. Placed by time, so a gap between days still shows as one.
+  const days = trend.days
+  const points = days.map((d) => d.point)
+  const withYear = spansYears(trend.points)
 
   const times = points.map((p) => Date.parse(p.capturedAt))
   const t0 = Math.min(...times)
@@ -93,6 +107,7 @@ function Plot({ trend, scale }: { trend: Trend; scale: TrendScale }): React.JSX.
   const y = (v: number): number => PAD.top + (1 - (v - lo) / (hi - lo)) * PLOT_H
   const xy = points.map((p, i) => ({
     p,
+    day: days[i],
     cx: x(times[i] ?? t0),
     cy: y(p.value),
   }))
@@ -104,7 +119,7 @@ function Plot({ trend, scale }: { trend: Trend; scale: TrendScale }): React.JSX.
   const last = xy[xy.length - 1]
   const focus = hovered === null ? null : (xy[hovered] ?? null)
 
-  // The crosshair snaps to the nearest check-in in time.
+  // The crosshair snaps to the nearest day's point in time (KV-170).
   const onMove = (e: React.PointerEvent<SVGRectElement>): void => {
     const box = e.currentTarget.ownerSVGElement?.getBoundingClientRect()
     if (box === undefined || box.width === 0) return
@@ -310,6 +325,11 @@ function Plot({ trend, scale }: { trend: Trend; scale: TrendScale }): React.JSX.
             {focus.p.seeded ? ' · seeded demo data' : ''}
             {zoneUnreadable(focus.p.timeZone) ? ` · ${IN_YOUR_ZONE}` : ''}
           </p>
+          {/* Every reading of the day is reached from its point (KV-170); the
+              sentence is core's, as every sentence the chart says is. */}
+          {focus.day !== undefined && earlierThatDay(focus.day, trend.metric) !== null && (
+            <p className="text-(--color-muted)">{earlierThatDay(focus.day, trend.metric)}</p>
+          )}
         </div>
       )}
     </div>
@@ -344,7 +364,16 @@ export default function TrendChart({
 
   const unit = READING_UNIT[metric]
   const withYear = spansYears(trend.points)
-  const measuredPoints = trend.points.length - trend.seededPoints
+  // Of what is drawn, as `seededPoints` is, so a kind is keyed only if it is on the
+  // chart (review of #262).
+  const measuredPoints = trend.days.length - trend.seededPoints
+  // Each reading's day, for the table: a day of several shows each reading's time,
+  // and which one the line goes through (review of #262).
+  const dayOfReading = new Map(
+    trend.days.flatMap((d) => [d.point, ...d.earlier].map((p) => [p.id, d] as const)),
+  )
+  const several = (p: TrendPoint): boolean => (dayOfReading.get(p.id)?.earlier.length ?? 0) > 0
+  const onTheLine = (p: TrendPoint): boolean => several(p) && dayOfReading.get(p.id)?.point.id === p.id
   // Null exactly when there are no points: nothing to draw, only to say.
   const scale = trendScale(trend)
   return (
@@ -444,11 +473,12 @@ export default function TrendChart({
               <tbody style={{ fontVariantNumeric: 'tabular-nums' }}>
                 {[...trend.points].reverse().map((p) => (
                   <tr key={p.id}>
-                    <td>{dayOf(p, withYear)}</td>
+                    <td>{several(p) ? `${dayOf(p, withYear)}, ${timeOf(p)}` : dayOf(p, withYear)}</td>
                     <td>{readingText(p.value)}</td>
                     <td className="text-(--color-muted)">
                       {[
                         p.latest ? 'latest' : '',
+                        onTheLine(p) ? ON_THE_LINE : '',
                         p.seeded ? 'seeded demo data' : '',
                         zoneUnreadable(p.timeZone) ? IN_YOUR_ZONE : '',
                       ]

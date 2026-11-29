@@ -3,6 +3,7 @@ import { BASELINE_WINDOW_SESSIONS, computeBaseline } from '@kinvue/core/baseline
 import { BASELINE_RULE_IDS, flaggedIn, scoreSession } from '@kinvue/core/scoring'
 import {
   axisTicks,
+  earlierThatDay,
   trendNotes,
   trendOf,
   trendScale,
@@ -440,5 +441,193 @@ describe('a point whose zone could not be read (KV-166)', () => {
     const trend = trendOf([...history(3), latest({ timeZone: undefined })], P, 'pulse')!
     expect(trend.unreadZonePoints).toBe(0)
     expect(trendNotes(trend).join(' ')).not.toMatch(/could not be read/)
+  })
+})
+
+describe('one point a day on the chart (KV-170)', () => {
+  /** A check-in in London at `time` on `day` of September, with this pulse. */
+  const at = (id: string, day: number, time: string, pulse: number): SessionRecord =>
+    session({
+      id,
+      capturedAt: `2026-09-${String(day).padStart(2, '0')}T${time}:00.000Z`,
+      timeZone: 'Europe/London',
+      vitals: { pulseRateBpm: pulse },
+    })
+  // Three on the 21st, two on the 22nd, one on the 30th: the owner's own history, smaller.
+  const records = [
+    ...history(3),
+    at('a', 21, '08:00', 70),
+    at('b', 21, '08:10', 85),
+    at('c', 21, '19:00', 72),
+    at('d', 22, '07:00', 90),
+    at('e', 22, '07:05', 74),
+    latest({ capturedAt: '2026-09-30T09:00:00.000Z', timeZone: 'Europe/London' }),
+  ]
+
+  it('draws each day through its latest reading, and keeps the rest of the day beside it', () => {
+    const trend = trendOf(records, P, 'pulse')!
+    const drawn = trend.days.map((d) => d.point.id)
+    expect(drawn.slice(-3)).toEqual(['c', 'e', 'latest'])
+    const [twentyFirst, twentySecond, thirtieth] = trend.days.slice(-3)
+    expect(twentyFirst!.earlier.map((p) => p.id)).toEqual(['a', 'b'])
+    expect(twentySecond!.earlier.map((p) => p.id)).toEqual(['d'])
+    expect(thirtieth!.earlier).toEqual([])
+    expect(trend.daysWithMore).toBe(2)
+  })
+
+  it('still counts and lists every reading: the usual, the title and the table are of all of them', () => {
+    const trend = trendOf(records, P, 'pulse')!
+    expect(trend.points.map((p) => p.id).slice(-6)).toEqual(['a', 'b', 'c', 'd', 'e', 'latest'])
+    expect(trendTitle(trend)).toBe('Pulse, bpm, over the last 9 check-ins.')
+  })
+
+  it('keeps a gap between days a gap, and never merges a point with no local day', () => {
+    // The three from history() have no zone: each is a day of its own, whatever its date.
+    const trend = trendOf(records, P, 'pulse')!
+    expect(trend.days).toHaveLength(6)
+    expect(trend.days.slice(0, 3).every((d) => d.earlier.length === 0)).toBe(true)
+    // Two readings an hour apart, each with a zone this device cannot read: two days.
+    const unreadable = trendOf(
+      [at('x', 21, '08:00', 70), { ...latest(), capturedAt: '2026-09-21T09:00:00.000Z', timeZone: '' }]
+        .map((r) => ({ ...r, timeZone: '' })),
+      P,
+      'pulse',
+    )!
+    expect(unreadable.days).toHaveLength(2)
+  })
+
+  it('says so under the chart, with the count', () => {
+    expect(trendNotes(trendOf(records, P, 'pulse')!)).toContain(
+      'On 2 days here there was more than one check-in. The line goes through the latest of ' +
+        'each day; the table lists every one.',
+    )
+    const one = trendOf(records.filter((r) => r.id !== 'd'), P, 'pulse')!
+    expect(trendNotes(one)).toContain(
+      'On 1 day here there was more than one check-in. The line goes through the latest of ' +
+        'that day; the table lists every one.',
+    )
+    const none = trendOf([...history(3), latest()], P, 'pulse')!
+    expect(trendNotes(none).join(' ')).not.toMatch(/more than one check-in/)
+  })
+})
+
+describe('what a day is, when the chart counts and marks them (review of #262)', () => {
+  /** A check-in at `capturedAt` in `timeZone`, with this pulse. */
+  const reading = (id: string, capturedAt: string, timeZone: string, pulse: number, seeded = false) =>
+    session({ id, capturedAt, timeZone, ...(seeded ? { seeded: true } : {}), vitals: { pulseRateBpm: pulse } })
+
+  it('counts other days by the point drawn, so a retake hidden inside a day is never one', () => {
+    // The seeded demo has days whose own card disagrees with the band. Hide one of them
+    // behind a calm retake on the same day: it is no longer on the line, and no longer
+    // counted, while a reading still counts toward the usual.
+    const demo = withSeededVerdicts(seedDemoHistory(undefined, new Date('2026-09-30T12:00:00.000Z')))
+    const before = trendOf(demo, DEMO_PERSON_ID, 'pulse')!
+    const band = before.usualRange!
+    const disagrees = before.days.slice(0, -1).find(({ point }) => {
+      const record = demo.find((r) => r.id === point.id)!
+      const flaggedThen =
+        record.assessment?.firedRules.some((f) => f.id === 'pulse-elevated' || f.id === 'pulse-low') === true
+      return flaggedThen !== flaggedIn(band, point.value)
+    })!
+    expect(disagrees).toBeDefined()
+    const hidden = demo.find((r) => r.id === disagrees.point.id)!
+    const retake: SessionRecord = {
+      ...hidden,
+      id: 'calm-retake',
+      capturedAt: new Date(Date.parse(hidden.capturedAt) + 60_000).toISOString(),
+      vitals: { ...hidden.vitals, pulseRateBpm: Math.round(before.usual!) },
+    }
+    const after = trendOf([...demo, retake], DEMO_PERSON_ID, 'pulse')!
+    const day = after.days.find((d) => d.point.id === 'calm-retake')!
+    expect(day.earlier.map((p) => p.id)).toEqual([hidden.id])
+    // Counted from the drawn points alone, independently of how `trendOf` counts.
+    const counted = after.days.slice(0, -1).filter(({ point }) => {
+      if (point.id === 'calm-retake') return false
+      const record = demo.find((r) => r.id === point.id)!
+      const flaggedThen =
+        record.assessment?.firedRules.some((f) => f.id === 'pulse-elevated' || f.id === 'pulse-low') === true
+      return flaggedThen !== flaggedIn(after.usualRange!, point.value)
+    }).length
+    expect(after.disagreeing).toBe(counted)
+  })
+
+  it('never folds a seeded reading into a measured one\u2019s day, or the other way', () => {
+    const records = [
+      ...history(3),
+      reading('seed', '2026-09-21T07:00:00.000Z', 'Europe/London', 70, true),
+      reading('real', '2026-09-21T09:00:00.000Z', 'Europe/London', 74),
+      latest({ timeZone: 'Europe/London' }),
+    ]
+    const trend = trendOf(records, P, 'pulse')!
+    const ids = trend.days.map((d) => d.point.id)
+    expect(ids).toContain('seed')
+    expect(ids).toContain('real')
+    expect(trend.days.every((d) => d.earlier.length === 0)).toBe(true)
+    // So the hollow dot it is keyed by is drawn.
+    expect(trend.seededPoints).toBe(1)
+  })
+
+  it('counts seeded points over what is drawn, so the legend keys only what is there', () => {
+    // Two seeded readings on one day: one is drawn, so one is counted.
+    const records = [
+      reading('s1', '2026-09-21T07:00:00.000Z', 'Europe/London', 70, true),
+      reading('s2', '2026-09-21T09:00:00.000Z', 'Europe/London', 72, true),
+      latest({ timeZone: 'Europe/London' }),
+    ]
+    const trend = trendOf(records, P, 'pulse')!
+    expect(trend.days).toHaveLength(2)
+    expect(trend.seededPoints).toBe(1)
+  })
+
+  it('takes a day as a run of the same local date, so a trip west is three days, in order', () => {
+    // Tokyo on the 22nd, Los Angeles on the 21st, Los Angeles on the 22nd, in that order.
+    const records = [
+      ...history(3),
+      reading('tokyo', '2026-09-22T01:00:00.000Z', 'Asia/Tokyo', 70),
+      reading('la-21', '2026-09-22T05:00:00.000Z', 'America/Los_Angeles', 71),
+      reading('la-22', '2026-09-22T09:00:00.000Z', 'America/Los_Angeles', 72),
+      latest({ timeZone: 'America/Los_Angeles' }),
+    ]
+    const trend = trendOf(records, P, 'pulse')!
+    expect(trend.days.map((d) => d.point.id).slice(-4)).toEqual(['tokyo', 'la-21', 'la-22', 'latest'])
+  })
+
+  it('places each day at the time of its point, so a gap between days stays a gap', () => {
+    const records = [
+      ...history(3),
+      reading('a', '2026-09-21T08:00:00.000Z', 'Europe/London', 70),
+      reading('b', '2026-09-21T19:00:00.000Z', 'Europe/London', 72),
+      latest({ timeZone: 'Europe/London' }),
+    ]
+    const trend = trendOf(records, P, 'pulse')!
+    const [lastDay, latestDay] = trend.days.slice(-2)
+    // The drawn point keeps its own time: ten days apart, not one step apart.
+    expect(Date.parse(latestDay!.point.capturedAt) - Date.parse(lastDay!.point.capturedAt)).toBe(
+      Date.parse('2026-10-01T09:00:00.000Z') - Date.parse('2026-09-21T19:00:00.000Z'),
+    )
+  })
+
+  it('never merges readings whose zone this device cannot read, empty or unknown', () => {
+    for (const zone of ['', 'Mars/Olympus_Mons']) {
+      const records = [
+        reading('x', '2026-09-21T08:00:00.000Z', zone, 70),
+        { ...latest(), capturedAt: '2026-09-21T09:00:00.000Z', timeZone: zone },
+      ]
+      expect(trendOf(records, P, 'pulse')!.days, zone).toHaveLength(2)
+    }
+  })
+
+  it('says what the hover says of a day\u2019s other readings, and nothing for a day of one', () => {
+    const records = [
+      ...history(3),
+      reading('a', '2026-09-21T08:00:00.000Z', 'Europe/London', 70),
+      reading('b', '2026-09-21T08:10:00.000Z', 'Europe/London', 85),
+      reading('c', '2026-09-21T19:00:00.000Z', 'Europe/London', 72),
+      latest({ timeZone: 'Europe/London' }),
+    ]
+    const trend = trendOf(records, P, 'pulse')!
+    const day = trend.days.find((d) => d.point.id === 'c')!
+    expect(earlierThatDay(day, 'pulse')).toBe('Earlier that day: 70, 85 bpm')
+    expect(earlierThatDay(trend.days.at(-1)!, 'pulse')).toBeNull()
   })
 })
