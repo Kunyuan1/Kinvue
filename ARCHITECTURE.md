@@ -483,6 +483,20 @@ against, with that check-in marked and the usual it was compared with drawn behi
   than one. The usual, the band and the title still count every reading: the chart draws
   fewer points, not fewer check-ins. A reading with no local day — no zone, or one this
   device cannot read — is a day of its own, never merged into another on a guess.
+  - **A day is a run, not a date** (review of #262): readings in time order on the same
+    local date, one after another, so a trip west that goes 22nd, 21st, 22nd is three
+    days in the order they were taken. A seeded reading is never folded into a measured
+    one's day, or the other way: the hidden one would lose its hollow dot (KV-8). Every
+    count of days in the notes, and of seeded points in the legend, is of what is drawn.
+  - **Weighed, and kept: the latest can hide a worse reading** (review of #262). A retake
+    of 72 after an 85 draws as a calm 72, and the chart is read before the cards. The
+    latest is drawn because it is what the cards lead with, and the 85 is not lost: its
+    own card is below, with its own verdict, and the hover and the table list it. A
+    whisker or a ring on such a day was considered and is not here; it would be the
+    first mark on the chart that is not a reading or the usual.
+  - **The axis still reaches every reading**, drawn or not, so a value the hover or the
+    table quotes is on the scale beside it. The cost is headroom above the line on a day
+    whose higher reading is hidden.
 - **Shaped in `core/trend`, sentences included**, because the caregiver's own client (#42)
   needs the same series and will not run this renderer. So are the value axis
   (`axisTicks`) and every word and number on it: the reading's label, unit and rounding
