@@ -13,7 +13,7 @@ import {
   type TrendPoint,
 } from '@kinvue/core/trend'
 import { METRIC_NAME, READING_LABEL, READING_UNIT, readingText } from '@kinvue/core/scoring'
-import { knownZone } from '@kinvue/core/session/time'
+import { IN_YOUR_ZONE, knownZone, zoneUnreadable } from '@kinvue/core/session/time'
 import { CHART_BOX } from './boxes'
 
 /**
@@ -60,6 +60,13 @@ function inZone(point: TrendPoint): { timeZone?: string } {
   return zone === undefined ? {} : { timeZone: zone }
 }
 
+/**
+ * A point's date, in the zone it was taken. One taken in a zone this device cannot read
+ * is in the reader's (KV-166): the hover and the table say so beside it, where they say
+ * a point is seeded, and the note under the chart counts them. The first and last dates
+ * on the axis do not: they sit at the chart's edges, where a longer label is cut off, and
+ * the note is beside them (review of #260).
+ */
 function dayOf(point: TrendPoint, withYear: boolean): string {
   return new Date(point.capturedAt).toLocaleDateString(undefined, {
     ...inZone(point),
@@ -301,6 +308,7 @@ function Plot({ trend, scale }: { trend: Trend; scale: TrendScale }): React.JSX.
             {dayOf(focus.p, withYear)}
             {focus.p.latest ? ' · latest' : ''}
             {focus.p.seeded ? ' · seeded demo data' : ''}
+            {zoneUnreadable(focus.p.timeZone) ? ` · ${IN_YOUR_ZONE}` : ''}
           </p>
         </div>
       )}
@@ -439,7 +447,11 @@ export default function TrendChart({
                     <td>{dayOf(p, withYear)}</td>
                     <td>{readingText(p.value)}</td>
                     <td className="text-(--color-muted)">
-                      {[p.latest ? 'latest' : '', p.seeded ? 'seeded demo data' : '']
+                      {[
+                        p.latest ? 'latest' : '',
+                        p.seeded ? 'seeded demo data' : '',
+                        zoneUnreadable(p.timeZone) ? IN_YOUR_ZONE : '',
+                      ]
                         .filter((s) => s !== '')
                         .join(' · ')}
                     </td>

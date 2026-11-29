@@ -2890,8 +2890,14 @@ three hold:
   cared-for person's *today*, and a UTC timestamp recorded without its zone can never be
   placed on the right local day afterwards. Records from before #28 have none: they are
   displayed in the reader's zone, and have no local day at all (`localDateOf` answers
-  null). An empty or unknown zone is displayed the same way, indistinguishable from none —
-  which matters once records arrive from another device (#166).
+  null). A zone this device cannot read — empty, or unknown to its `Intl` — is displayed
+  in the reader's zone too, but is not passed off as none (KV-166): the card says, in a
+  line of its own, that its date is in the caregiver's zone because the recorded one could
+  not be read; the chart marks such a point's date in its hover and its table, and counts
+  them in a note. The day shown may be another calendar day. On one device such a zone is
+  a store damaged outside the app; once records arrive from another device it can also
+  be a real zone newer than this build's time-zone data, so the code calls it unreadable,
+  not damaged.
 
 **And a fourth, since KV-175: the history encrypted at rest, where the computer holds a
 key.** This holds, with one gap said here rather than left to be found (review of #187).

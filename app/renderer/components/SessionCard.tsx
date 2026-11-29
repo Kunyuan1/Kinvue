@@ -7,7 +7,7 @@ import {
   type Presentation,
 } from '@kinvue/core/scoring'
 import { describeAnswers } from '@kinvue/core/session/answers'
-import { knownZone } from '@kinvue/core/session/time'
+import { knownZone, UNREADABLE_ZONE_NOTE } from '@kinvue/core/session/time'
 import type { ComparedMetric, Flag, SessionRecord } from '@kinvue/core/session/types'
 import { CARD_BOX } from './boxes'
 
@@ -49,8 +49,12 @@ export default function SessionCard({
   // into a date string and parsing that back would depend on the locale's
   // format and renders the words "Invalid Date" when it does not match.
   // A record written before zones existed falls back to the reader's zone,
-  // because nothing better is knowable about it.
+  // because nothing better is knowable about it. One whose zone is there but
+  // cannot be read falls back too, and says so: it did have a zone, so the day
+  // shown may not be the day it was (KV-166).
   const zone = knownZone(session.timeZone)
+  // From `zone`, not `zoneUnreadable` again: the same `Intl` question, asked once.
+  const zoneUnread = session.timeZone !== undefined && zone === undefined
   const inZone = zone === undefined ? {} : { timeZone: zone }
   const at = new Date(capturedAt)
   const when = at.toLocaleDateString(undefined, {
@@ -97,11 +101,19 @@ export default function SessionCard({
         </div>
         <div className="shrink-0 text-right text-sm text-(--color-muted)">
           <p>{when}</p>
-          {/* Seeded demo history is labelled, never passed off as measured. */}
           {localTime !== null && <p className="text-xs">{localTime}</p>}
+          {/* Seeded demo history is labelled, never passed off as measured. */}
           {seeded === true && <p className="text-xs">seeded demo data</p>}
         </div>
       </header>
+      {/* A sentence, so across the card rather than in the date's column, which
+          is sized to its widest line and would squeeze the verdict beside it
+          into a strip (review of #260). */}
+      {zoneUnread && (
+        <p className="mt-2 text-xs text-(--color-muted)" data-zone-note>
+          {UNREADABLE_ZONE_NOTE}
+        </p>
+      )}
 
       <dl className="mt-4 flex gap-6 text-sm">
         <Reading metric="pulse" value={vitals.pulseRateBpm} />

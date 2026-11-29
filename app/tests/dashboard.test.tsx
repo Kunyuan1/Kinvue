@@ -853,6 +853,38 @@ describe('the trend, one metric over the baseline window (KV-4)', () => {
     expect(screen.getAllByText(/^Looks normal$/).length).toBeGreaterThan(0)
   })
 
+  it('says on the card, and under the chart, when a day is shown in the reader\u2019s zone because the recorded one could not be read (KV-166)', async () => {
+    listSessions.mockResolvedValue(
+      scored([
+        ...history(3),
+        session({ id: 'blank-zone', capturedAt: '2026-09-20T09:00:00.000Z', timeZone: '' }),
+        latest({ timeZone: 'Mars/Olympus_Mons' }),
+      ]),
+    )
+    render(<App />)
+    // The two damaged cards each say it; the three from before zones were kept do not.
+    expect(
+      await screen.findAllByText(
+        'Shown in your time zone: the time zone this check-in was taken in could not be read.',
+      ),
+    ).toHaveLength(2)
+    expect(
+      screen.getByText(
+        '2 points here are dated in your time zone: the time zone they were taken in could not be read.',
+      ),
+    ).toBeTruthy()
+    // A line of its own across the card, not in the date's column, which is sized to its
+    // widest line and would squeeze the verdict beside it (review of #260).
+    for (const note of document.querySelectorAll('[data-zone-note]')) {
+      expect(note.closest('.shrink-0')).toBeNull()
+      expect(note.closest('header')).toBeNull()
+      expect(note.closest('article')).not.toBeNull()
+    }
+    // The table marks the two points, and only those (review of #260).
+    const rows = [...document.querySelectorAll('section table tbody tr')].map((r) => r.textContent ?? '')
+    expect(rows.filter((r) => r.includes('your time zone'))).toHaveLength(2)
+  })
+
   it('quotes a fractional reading as the card does, whole (review of #162)', async () => {
     // Real captures are fractional; every other fixture here is whole, which
     // is where one decimal and none agree.
