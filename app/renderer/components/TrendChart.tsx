@@ -79,8 +79,11 @@ function dayOf(point: TrendPoint, withYear: boolean): string {
 function Plot({ trend, scale }: { trend: Trend; scale: TrendScale }): React.JSX.Element {
   const [hovered, setHovered] = useState<number | null>(null)
   const unit = READING_UNIT[trend.metric]
-  const points = trend.points
-  const withYear = spansYears(points)
+  // One point a day, its latest reading (KV-170): the rest of the day is in the hover
+  // and the table. Placed by time, so a gap between days still shows as one.
+  const days = trend.days
+  const points = days.map((d) => d.point)
+  const withYear = spansYears(trend.points)
 
   const times = points.map((p) => Date.parse(p.capturedAt))
   const t0 = Math.min(...times)
@@ -93,6 +96,7 @@ function Plot({ trend, scale }: { trend: Trend; scale: TrendScale }): React.JSX.
   const y = (v: number): number => PAD.top + (1 - (v - lo) / (hi - lo)) * PLOT_H
   const xy = points.map((p, i) => ({
     p,
+    earlier: days[i]?.earlier ?? [],
     cx: x(times[i] ?? t0),
     cy: y(p.value),
   }))
@@ -310,6 +314,12 @@ function Plot({ trend, scale }: { trend: Trend; scale: TrendScale }): React.JSX.
             {focus.p.seeded ? ' · seeded demo data' : ''}
             {zoneUnreadable(focus.p.timeZone) ? ` · ${IN_YOUR_ZONE}` : ''}
           </p>
+          {/* Every reading of the day is reached from its point (KV-170). */}
+          {focus.earlier.length > 0 && (
+            <p className="text-(--color-muted)">
+              {`Earlier that day: ${focus.earlier.map((e) => readingText(e.value)).join(', ')} ${unit}`}
+            </p>
+          )}
         </div>
       )}
     </div>

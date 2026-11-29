@@ -475,6 +475,14 @@ against, with that check-in marked and the usual it was compared with drawn behi
     which is about the card's words and waits on a real card.
 - **Severity is not plotted.** The flag is not a number; the metric is.
 - **Placed by date**, so a gap in the check-ins shows as one (KV-154's stale usual, drawn).
+  **One point a day** (KV-170): the day's latest reading, where the day is the one it was
+  taken on, in its own zone. Placed by time alone, several readings on one day — a retake
+  after a poor capture, a bad day checked twice — landed a pixel apart and drew as a
+  near-vertical zig-zag, the day looking far more eventful than a day of one. The day's
+  other readings are in the hover and the table, and a note says how many days had more
+  than one. The usual, the band and the title still count every reading: the chart draws
+  fewer points, not fewer check-ins. A reading with no local day — no zone, or one this
+  device cannot read — is a day of its own, never merged into another on a guess.
 - **Shaped in `core/trend`, sentences included**, because the caregiver's own client (#42)
   needs the same series and will not run this renderer. So are the value axis
   (`axisTicks`) and every word and number on it: the reading's label, unit and rounding

@@ -694,6 +694,36 @@ describe('the trend, one metric over the baseline window (KV-4)', () => {
   const circles = (): SVGCircleElement[] =>
     Array.from(document.querySelectorAll<SVGCircleElement>('section svg[role="img"] circle'))
 
+  it('draws one point a day, and lists every reading in the table (KV-170)', async () => {
+    const on21 = (id: string, time: string, pulse: number): SessionRecord =>
+      session({
+        id,
+        capturedAt: `2026-09-21T${time}:00.000Z`,
+        timeZone: 'Europe/London',
+        vitals: { pulseRateBpm: pulse },
+      })
+    listSessions.mockResolvedValue(
+      scored([
+        ...history(3),
+        on21('a', '08:00', 70),
+        on21('b', '08:10', 85),
+        on21('c', '19:00', 72),
+        latest({ timeZone: 'Europe/London' }),
+      ]),
+    )
+    render(<App />)
+    expect(await screen.findByText('Pulse, bpm, over the last 7 check-ins.')).toBeTruthy()
+    // Three days with no zone, the 21st once, and the latest: five points, not seven.
+    expect(circles()).toHaveLength(5)
+    expect(document.querySelectorAll('section table tbody tr')).toHaveLength(7)
+    expect(
+      screen.getByText(
+        'On 1 day here there was more than one check-in. The line goes through the latest of ' +
+          'that day; the table lists every one.',
+      ),
+    ).toBeTruthy()
+  })
+
   it('draws the metric chosen, with the latest marked and the usual the card compared with', async () => {
     listSessions.mockResolvedValue(scored([...history(5), latest({ vitals: { pulseRateBpm: 80 } })]))
     render(<App />)

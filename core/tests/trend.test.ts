@@ -442,3 +442,70 @@ describe('a point whose zone could not be read (KV-166)', () => {
     expect(trendNotes(trend).join(' ')).not.toMatch(/could not be read/)
   })
 })
+
+describe('one point a day on the chart (KV-170)', () => {
+  /** A check-in in London at `time` on `day` of September, with this pulse. */
+  const at = (id: string, day: number, time: string, pulse: number): SessionRecord =>
+    session({
+      id,
+      capturedAt: `2026-09-${String(day).padStart(2, '0')}T${time}:00.000Z`,
+      timeZone: 'Europe/London',
+      vitals: { pulseRateBpm: pulse },
+    })
+  // Three on the 21st, two on the 22nd, one on the 30th: the owner's own history, smaller.
+  const records = [
+    ...history(3),
+    at('a', 21, '08:00', 70),
+    at('b', 21, '08:10', 85),
+    at('c', 21, '19:00', 72),
+    at('d', 22, '07:00', 90),
+    at('e', 22, '07:05', 74),
+    latest({ capturedAt: '2026-09-30T09:00:00.000Z', timeZone: 'Europe/London' }),
+  ]
+
+  it('draws each day through its latest reading, and keeps the rest of the day beside it', () => {
+    const trend = trendOf(records, P, 'pulse')!
+    const drawn = trend.days.map((d) => d.point.id)
+    expect(drawn.slice(-3)).toEqual(['c', 'e', 'latest'])
+    const [twentyFirst, twentySecond, thirtieth] = trend.days.slice(-3)
+    expect(twentyFirst!.earlier.map((p) => p.id)).toEqual(['a', 'b'])
+    expect(twentySecond!.earlier.map((p) => p.id)).toEqual(['d'])
+    expect(thirtieth!.earlier).toEqual([])
+    expect(trend.daysWithMore).toBe(2)
+  })
+
+  it('still counts and lists every reading: the usual, the title and the table are of all of them', () => {
+    const trend = trendOf(records, P, 'pulse')!
+    expect(trend.points.map((p) => p.id).slice(-6)).toEqual(['a', 'b', 'c', 'd', 'e', 'latest'])
+    expect(trendTitle(trend)).toBe('Pulse, bpm, over the last 9 check-ins.')
+  })
+
+  it('keeps a gap between days a gap, and never merges a point with no local day', () => {
+    // The three from history() have no zone: each is a day of its own, whatever its date.
+    const trend = trendOf(records, P, 'pulse')!
+    expect(trend.days).toHaveLength(6)
+    expect(trend.days.slice(0, 3).every((d) => d.earlier.length === 0)).toBe(true)
+    // Two readings an hour apart, each with a zone this device cannot read: two days.
+    const unreadable = trendOf(
+      [at('x', 21, '08:00', 70), { ...latest(), capturedAt: '2026-09-21T09:00:00.000Z', timeZone: '' }]
+        .map((r) => ({ ...r, timeZone: '' })),
+      P,
+      'pulse',
+    )!
+    expect(unreadable.days).toHaveLength(2)
+  })
+
+  it('says so under the chart, with the count', () => {
+    expect(trendNotes(trendOf(records, P, 'pulse')!)).toContain(
+      'On 2 days here there was more than one check-in. The line goes through the latest of ' +
+        'each day; the table lists every one.',
+    )
+    const one = trendOf(records.filter((r) => r.id !== 'd'), P, 'pulse')!
+    expect(trendNotes(one)).toContain(
+      'On 1 day here there was more than one check-in. The line goes through the latest of ' +
+        'that day; the table lists every one.',
+    )
+    const none = trendOf([...history(3), latest()], P, 'pulse')!
+    expect(trendNotes(none).join(' ')).not.toMatch(/more than one check-in/)
+  })
+})

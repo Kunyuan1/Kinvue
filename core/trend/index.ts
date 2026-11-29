@@ -16,7 +16,7 @@ import {
   usualRangeOf,
   type UsualRange,
 } from '../scoring'
-import { zoneUnreadable } from '../session/time'
+import { localDateOf, zoneUnreadable } from '../session/time'
 import type { ComparedMetric, SessionRecord, Vitals } from '../session/types'
 import { unusableReason } from '../session/usable'
 
@@ -67,10 +67,34 @@ export interface TrendPoint {
   latest: boolean
 }
 
+/**
+ * One local day on the chart (KV-170): the point drawn for it, the day's latest reading,
+ * and the day's earlier ones, oldest first. A day with one check-in has none.
+ */
+export interface TrendDay {
+  point: TrendPoint
+  earlier: TrendPoint[]
+}
+
 export interface Trend {
   metric: ComparedMetric
-  /** Oldest first. Only check-ins that measured this metric and could be used. */
+  /**
+   * Oldest first. Only check-ins that measured this metric and could be used: every
+   * reading behind the usual, which the table lists and the hover reaches.
+   */
   points: TrendPoint[]
+  /**
+   * `points` by the day each was taken, where it was taken (`localDateOf`), oldest
+   * first: what the line is drawn through (KV-170). Placed by time, readings minutes
+   * apart on one day landed a pixel apart and drew a near-vertical zig-zag, a day of
+   * several retakes looking far more eventful than a day of one. So each day is one
+   * point, its latest reading, and a gap between days still shows as one. A point
+   * with no local day — no zone, or one this device cannot read — is a day of its own,
+   * never merged into another on a guess.
+   */
+  days: TrendDay[]
+  /** Days in `days` with more than one reading. */
+  daysWithMore: number
   /**
    * The usual the latest check-in was compared against, or null when there
    * was none to compare with: too few readings of this metric (KV-71).
@@ -170,6 +194,17 @@ export function trendOf(
         ]
   })
 
+  const days: TrendDay[] = []
+  for (const point of points) {
+    const day = localDateOf(point)
+    const previous = days.at(-1)
+    if (day !== null && previous !== undefined && localDateOf(previous.point) === day) {
+      days[days.length - 1] = { point, earlier: [...previous.earlier, previous.point] }
+    } else {
+      days.push({ point, earlier: [] })
+    }
+  }
+
   // Each earlier point against its own day's usual, as its card was scored,
   // and against the latest's band, as it is drawn.
   const band = canBeCalledUsual(stat) ? usualRangeOf(metric, stat) : null
@@ -204,6 +239,8 @@ export function trendOf(
   return {
     metric,
     points,
+    days,
+    daysWithMore: days.filter((d) => d.earlier.length > 0).length,
     usual: canBeCalledUsual(stat) ? stat.mean : null,
     usualRange: band,
     usualReadings: stat?.n ?? 0,
@@ -434,6 +471,17 @@ export function trendNotes(trend: Trend): string[] {
             'check-ins before it, and its card says otherwise.'
         : `The line and band are as of the latest check-in. ${trend.disagreeing} other days ` +
             'were compared with the check-ins before them, and their cards say otherwise.',
+    )
+  }
+  // One point a day is drawn (KV-170): said, so a day of several readings is not
+  // taken for a day of one, and so the reader knows where the rest are.
+  if (trend.daysWithMore > 0) {
+    notes.push(
+      trend.daysWithMore === 1
+        ? 'On 1 day here there was more than one check-in. The line goes through the ' +
+            'latest of that day; the table lists every one.'
+        : `On ${trend.daysWithMore} days here there was more than one check-in. The line ` +
+            'goes through the latest of each day; the table lists every one.',
     )
   }
   // A date the chart shows may be a day out (KV-166): said with the count, as every
