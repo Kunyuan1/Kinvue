@@ -25,6 +25,7 @@ import {
   DEMO_PERSON_ID,
   holdsAsName,
   ownerOf,
+  recordsOf,
   withPeopleFor,
   type NameProblem,
   type Person,
@@ -919,12 +920,25 @@ async function explainSetAside(path: string): Promise<void> {
  * record whose id is tombstoned — a deleted check-in arriving again stays deleted — and
  * for the same record already stored; a throw for a different record under a stored
  * id. One rule for `append` and `appendAll` alike (review of #259).
+ *
+ * **A throw, too, for a record under the demo's id that is not seeded** (review of
+ * #263). The demo takes no reading: its days are seeded, so a person's records
+ * (`recordsOf`) are all seeded or none, which is what the trend and the usual-reach
+ * line are written for. That held only because a capture is for someone on the list
+ * and a restore refuses the demo's id, both outside here. Refused here, it holds for
+ * any caller.
  */
 function admits(
   data: Pick<FileShape, 'sessions' | 'removed'>,
   record: SessionRecord,
   path: string,
 ): boolean {
+  if (record.personId === DEMO_PERSON_ID && record.seeded !== true) {
+    throw new Error(
+      `The check-in ${record.id} is under the demo's id, which takes no reading, so it ` +
+        'was not stored. Nothing has been changed.',
+    )
+  }
   if ((data.removed ?? []).some((t) => t.id === record.id)) return false
   const stored = data.sessions.find((s) => s.id === record.id)
   if (stored === undefined) return true
@@ -1043,8 +1057,7 @@ export function createJsonSessionStore(
     async list(personId) {
       const { sessions } = await reading()
       return (
-        sessions
-          .filter((s) => ownerOf(s) === personId)
+        recordsOf(sessions, personId)
           .sort((a, b) => a.capturedAt.localeCompare(b.capturedAt))
           // A seeded day as the demo's, whoever it was written under (KV-18),
           // and one from before KV-16 as the question asked now. Both only
@@ -1088,7 +1101,7 @@ export function createJsonSessionStore(
       if (records.length === 0) return Promise.resolve(0)
       return exclusive(async () => {
         const data = await current()
-        if (onlyIfNoneFor !== undefined && data.sessions.some((s) => ownerOf(s) === onlyIfNoneFor)) {
+        if (onlyIfNoneFor !== undefined && recordsOf(data.sessions, onlyIfNoneFor).length > 0) {
           return 0
         }
         // In order, against what is stored and what this batch has added so far, so a

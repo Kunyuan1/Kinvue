@@ -1234,6 +1234,19 @@ describe('several sessions in one write, as the demo is seeded (KV-228)', () => 
       expect((await store.list('test-person')).map((r) => r.id)).toEqual(['kept'])
     })
 
+    it('refuses a real record under the demo’s id, which takes no reading (review of #263)', async () => {
+      const { path } = await storeIn()
+      const store = createJsonSessionStore(path)
+      const real = { ...session({ id: 'real', capturedAt: '2026-09-20T09:00:00.000Z' }), personId: DEMO_PERSON_ID }
+      await expect(store.append(real)).rejects.toThrow(/under the demo's id, which takes no reading/)
+      await expect(store.append(real, { onlyIfListed: true })).rejects.toThrow(/takes no reading/)
+      // The whole batch, as any refusal in one is (KV-228).
+      await expect(store.appendAll([...seededHistory(3), real])).rejects.toThrow(/takes no reading/)
+      expect(await store.list(DEMO_PERSON_ID)).toEqual([])
+      // A seeded day under it is the demo's own, and goes in.
+      expect(await store.appendAll(seededHistory(3).map((r) => ({ ...r, personId: DEMO_PERSON_ID })))).toBe(3)
+    })
+
     it('adds the person of a real record to the list, and nobody for a seeded day', async () => {
       const { path } = await storeIn()
       const store = createJsonSessionStore(path)

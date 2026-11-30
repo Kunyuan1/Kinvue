@@ -1794,13 +1794,29 @@ describe('present: what an old card says once the scorer has changed (KV-138)', 
   })
 
   it('scores a seeded card itself, so it needs no verdict stored first', () => {
-    // As `seedDemoHistory` writes it: no assessment at all.
-    const seeded = { ...at('seed', 20, { seeded: true }), assessment: undefined }
-    const card = presentAll([...history(5), seeded]).get('seed')
+    // As `seedDemoHistory` writes it: no assessment at all, after the demo's own days.
+    const demo = seededHistory(5).map((r) => ({ ...r, personId: DEMO_PERSON_ID }))
+    const seeded = { ...at('seed', 20, { seeded: true }), personId: DEMO_PERSON_ID, assessment: undefined }
+    const card = presentAll([...demo, seeded]).get('seed')
     expect(card?.flag).toBe('normal')
     expect(card?.summary).toBe('A normal day for them.')
     // A real check-in with no verdict is still nothing to show.
     expect(presentAll([{ ...at('real', 20), assessment: undefined }]).get('real')).toBeUndefined()
+  })
+
+  it('reads a seeded card as the demo’s, whatever it was written under (review of #263)', () => {
+    // Seeded before KV-18 under a real person's id, after five of their check-ins: as the
+    // file holds it, and as the store lists it, the cards read the same.
+    const real = history(5).map((r) => ({ ...r, assessment: scoreSession(r, []) }))
+    const seeded = { ...at('seed', 20, { seeded: true }), assessment: undefined }
+    const later = { ...at('later', 21), assessment: scoreSession(at('later', 21), history(5)) }
+    const asStored = presentAll([...real, seeded, later])
+    const asListed = presentAll([...real, later, { ...seeded, personId: DEMO_PERSON_ID }])
+    expect(asStored).toEqual(asListed)
+    // The demo has no day before it, so its card is still learning, not compared with
+    // this person's usual; and the card after it is compared with theirs alone.
+    expect(asStored.get('seed')?.flag).toBe('insufficient-signal')
+    expect(asStored.get('later')?.drift).toBeNull()
   })
 
   it('hands over a record it cannot present and presents the rest, given somewhere to say so (review of #164)', () => {
@@ -1848,6 +1864,14 @@ describe('learningStatus: where the baseline is now (KV-17)', () => {
     expect(seeded.length).toBeGreaterThan(0)
     expect(seeded.every((r) => r.personId === DEMO_PERSON_ID)).toBe(true)
     expect(learningStatus(seeded, DEMO_PERSON_ID, 'Margaret')).toBeNull()
+  })
+
+  it('reads seeded days as the demo’s, whoever they were written under (KV-252)', () => {
+    // Seeded before KV-18 under this person's id, as the file can still hold them: the
+    // demo's, so not what this person's usual is learned from.
+    expect(learningStatus([...seededHistory(12), ...history(1)], 'test-person', 'Margaret')).toBe(
+      'Still learning Margaret’s usual — 1 of 3 usable check-ins so far.',
+    )
   })
 
   it('says why the count is lower than the check-ins done', () => {
@@ -2030,13 +2054,33 @@ describe('usualReachStatus: how far back the usual reaches, said once (KV-154)',
   it('says nothing within four weeks, while learning, or over the demo alone', () => {
     expect(usualReachStatus(spreadTo(14, 1), 'test-person', 'Margaret', NOW)).toBeNull()
     expect(usualReachStatus(spreadTo(3, 30), 'test-person', 'Margaret', NOW)).toBeNull()
-    const demo = spreadTo(14, 1, 90).map((r) => ({ ...r, seeded: true }))
-    expect(usualReachStatus(demo, 'test-person', 'Margaret', NOW)).toBeNull()
-    const mixed = [...demo.slice(4), ...spreadTo(4, 1, 40).map((r, i) => ({ ...r, id: `x-${i}` }))]
-    expect(usualReachStatus(mixed, 'test-person', 'Margaret', NOW)).toBe(
-      'Margaret’s usual is the last 14 usable check-ins, 10 of them seeded demo data, reaching ' +
-        'back 3 months.',
+    // The demo's own, as the store lists it.
+    const demo = spreadTo(14, 1, 90).map((r) => ({ ...r, seeded: true, personId: DEMO_PERSON_ID }))
+    expect(usualReachStatus(demo, DEMO_PERSON_ID, 'The demo', NOW)).toBeNull()
+  })
+
+  it('reads seeded days as the demo’s, whoever they were written under (KV-252)', () => {
+    // Seeded before KV-18 under this person's id, as the file can still hold them: not
+    // theirs, so their usual is their own four, and nothing is said of the demo.
+    const seeded = spreadTo(10, 1, 90).map((r) => ({ ...r, seeded: true }))
+    const real = spreadTo(4, 1, 40).map((r, i) => ({ ...r, id: `x-${i}` }))
+    expect(usualReachStatus([...seeded, ...real], 'test-person', 'Margaret', NOW)).toBe(
+      'Margaret’s usual is the last 4 usable check-ins reaching back 6 weeks; the most recent ' +
+        'was 5 weeks ago.',
     )
+    expect(usualReachStatus(seeded, DEMO_PERSON_ID, 'The demo', NOW)).toBeNull()
+  })
+
+  it('says nothing of a usual with any seeded day in it (review of #263)', () => {
+    // One measured check-in among the demo's: the store refuses one, but a file it did not
+    // write could hold it. A reach is never given for a usual that was not all measured.
+    const usual = spreadTo(14, 1, 90).map((r, i) => ({
+      ...r,
+      personId: DEMO_PERSON_ID,
+      ...(i === 13 ? {} : { seeded: true }),
+    }))
+    expect(usual.filter((r) => r.seeded !== true)).toHaveLength(1)
+    expect(usualReachStatus(usual, DEMO_PERSON_ID, 'The demo', NOW)).toBeNull()
   })
 
   it('counts only this person', () => {
