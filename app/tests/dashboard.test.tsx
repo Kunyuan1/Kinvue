@@ -696,7 +696,9 @@ describe('the trend, one metric over the baseline window (KV-4)', () => {
   /**
    * The demo's days, as the store lists them: seeded, under the demo's own id (KV-18),
    * and shown when it is chosen at the top. A trend is the demo's or a person's, never
-   * both (KV-252), so seeded days are drawn only here.
+   * both (KV-252), so seeded days are drawn only here. That a seeded day under a person's
+   * id is not theirs is `core`'s to pin: the dashboard is only handed the store's list
+   * (review of #263).
    */
   const showDemo = async (count: number): Promise<void> => {
     const demo = Array.from({ length: count }, (_, i) => ({
@@ -833,23 +835,6 @@ describe('the trend, one metric over the baseline window (KV-4)', () => {
       expect(c.getAttribute('fill')).toBe('var(--color-raised)')
     }
     expect(screen.getByText('seeded demo data', { selector: 'span' })).toBeTruthy()
-  })
-
-  it('draws no seeded day on a person’s chart, whatever it was written under (KV-252)', async () => {
-    // Seeded before KV-18 under this person's id, handed to the chart as the file holds
-    // them rather than as the store lists them: still the demo's, so not drawn here.
-    const seeded = Array.from({ length: 4 }, (_, i) =>
-      session({ id: `seed-${i}`, capturedAt: `2026-08-0${i + 1}T09:00:00.000Z`, seeded: true }),
-    )
-    listSessions.mockResolvedValue(scored([...seeded, ...history(2), latest()]))
-    render(<App />)
-
-    expect(await screen.findByText('Pulse, bpm, over the last 3 check-ins.')).toBeTruthy()
-    expect(circles()).toHaveLength(3)
-    expect(circles().some((c) => c.dataset.seeded === 'true')).toBe(false)
-    // The chart only: the cards below say what their own stored usual held (KV-53).
-    const chart = circles()[0]!.closest('section')!
-    expect(chart.textContent).not.toMatch(/seeded/)
   })
 
   it('reads out the check-in nearest the pointer', async () => {

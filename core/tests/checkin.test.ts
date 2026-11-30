@@ -8,6 +8,7 @@ import {
   type CheckInDeps,
 } from '@kinvue/core/session/checkin'
 import type { CheckInAnswers, SessionRecord, Vitals } from '@kinvue/core/session/types'
+import { DEMO_PERSON_ID, recordsOf } from '@kinvue/core/session/people'
 import { session } from './helpers'
 
 const PERSON = 'test-person'
@@ -22,7 +23,12 @@ function setup(overrides: Partial<CheckInDeps> = {}) {
   let next = 0
   const deps: CheckInDeps = {
     store: {
-      list: async (personId) => stored.filter((s) => s.personId === personId),
+      // As `store.list` picks and lists them (review of #263): by `recordsOf`, and a
+      // seeded day under the demo's own id, whoever it was written under.
+      list: async (personId) =>
+        recordsOf(stored, personId).map((s) =>
+          s.seeded === true ? { ...s, personId: DEMO_PERSON_ID } : s,
+        ),
       append: async (record) => {
         stored.push(record)
       },

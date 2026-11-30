@@ -487,8 +487,9 @@ against, with that check-in marked and the usual it was compared with drawn behi
     local date, one after another, so a trip west that goes 22nd, 21st, 22nd is three
     days in the order they were taken. Every count of days in the notes, and of seeded
     points in the legend, is of what is drawn. No day is seeded and measured at once,
-    because no trend is: a person's records are picked by `recordsOf`, and a seeded day
-    is the demo's (KV-252).
+    because no trend is: a person's records are picked by `recordsOf`, a seeded day is
+    the demo's (KV-252), and the store refuses a record under the demo's id that is not
+    seeded (review of #263).
   - **Weighed, and kept: the latest can hide a worse reading** (review of #262). A retake
     of 72 after an 85 draws as a calm 72, and the chart is read before the cards. The
     latest is drawn because it is what the cards lead with, and the 85 is not lost: its
@@ -1427,17 +1428,21 @@ one person, `demo-margaret`, whose name is the demo's even where the check-ins a
   record is through `ownerOf`, not off `personId`, so how far back a new viewer's history
   reaches — the date the person is shown when they approve — is the same whether it is
   handed the store's list or the file's records as stored. It is the privacy boundary
-  (KV-37), and must not depend on which list its caller happened to have. **Everything
-  that picks a person's records asks it through one helper, `recordsOf`** (KV-252): the
-  store, the lifecycle, the share set, the trend and both status lines, so none of them
-  rests on a comment saying which list it takes. The trend's and the usual-reach line's
-  counts of "some seeded among measured" went with it: no list could reach them, since a
-  seeded day is the demo's and the demo takes no reading, and only fixtures that stored
-  seeded days under a real id kept them alive. A trend, or a usual, is all seeded or not
-  at all. A card's own seeded disclosure (KV-53) stays: it reads what a card scored before
-  KV-18 stored of its usual. **What a seeded
-  day can still decide is one thing: where an older card's usual began** (review of #251).
-  A card scored before KV-18 may have had demo days in its usual, and the share reaches as
+  (KV-37), and must not depend on which list its caller happened to have.
+  **Everything that picks a person's records asks it through one helper, `recordsOf`**
+  (KV-252): the store, the lifecycle, the share set, the trend and both status lines; and
+  `presentAll` groups each card's earlier check-ins by `ownerOf` (review of #263). None of
+  them rests on a comment saying which list it takes. The trend's and the usual-reach
+  line's counts of "some seeded among measured" went with it. A seeded day is the demo's,
+  and the store refuses a record under the demo's id that is not seeded (review of #263),
+  so a trend, or a usual, is all seeded or not at all; only fixtures that stored seeded
+  days under a real id kept those counts alive. Should a file the store did not write hold
+  a mixed one anyway, the chart's note does not say every point is seeded and the
+  usual-reach line says nothing, rather than call a part-seeded usual measured. A card's
+  own seeded disclosure (KV-53) stays: it reads what a card scored before KV-18 stored of
+  its usual.
+  **What a seeded day can still decide is one thing: where an older card's usual began**
+  (review of #251). A card scored before KV-18 may have had demo days in its usual, and the share reaches as
   far back as that card's usual did, not as far as today's rules would take it. Its stored
   span stands where it has one. Where it has none, the reach is worked out from the card's
   own counts: of the check-ins it was compared with, the ones that were not seeded were

@@ -58,7 +58,9 @@ export const ownerOf = (record: SessionRecord): string =>
  * are theirs (KV-252). The one way anything picks a person's records — the store, the
  * lifecycle, the share set, the trend and the status lines — so a reader handed the
  * file as stored sees the same person as one handed the store's list, and none of
- * them depends on a caller remembering which it was given.
+ * them depends on a caller remembering which it was given. `presentAll`, which groups
+ * every card by person rather than picking one, asks `ownerOf` the same way (review of
+ * #263).
  */
 export const recordsOf = <R extends SessionRecord>(
   records: readonly R[],

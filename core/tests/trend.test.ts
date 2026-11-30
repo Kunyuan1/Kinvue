@@ -564,6 +564,19 @@ describe('what a day is, when the chart counts and marks them (review of #262)',
     expect(after.disagreeing).toBe(counted)
   })
 
+  it('says every point is seeded only when every point drawn is (review of #263)', () => {
+    // A measured reading among the demo's days: the store refuses one, but a file it did
+    // not write could hold it. The note must not then say every point is seeded.
+    const records = [
+      ...seededHistory(4),
+      session({ id: 'measured', capturedAt: '2026-09-20T09:00:00.000Z', timeZone: 'Europe/London' }),
+    ].map((r) => ({ ...r, personId: DEMO_PERSON_ID }))
+    const trend = trendOf(records, DEMO_PERSON_ID, 'pulse')!
+    expect(trend.days).toHaveLength(5)
+    expect(trend.seededPoints).toBe(4)
+    expect(trendNotes(trend).join(' ')).not.toMatch(/Every point here is seeded/)
+  })
+
   it('counts seeded points over what is drawn, and still says every one is seeded (KV-252)', () => {
     // The demo's, with two readings on one day: one is drawn, so one is counted, and
     // every point drawn is still seeded, though fewer are drawn than were read.

@@ -104,7 +104,8 @@ export interface Trend {
    * day — no zone, or one this device cannot read — is never merged into a day.
    *
    * A day is never seeded and measured at once, because a trend never is: whose a
-   * record is, is `recordsOf`'s answer, and a seeded day is the demo's (KV-252).
+   * record is, is `recordsOf`'s answer, a seeded day is the demo's (KV-252), and the
+   * store refuses a record under the demo's id that is not seeded (review of #263).
    */
   days: TrendDay[]
   /** Days in `days` with more than one reading. */
@@ -533,10 +534,11 @@ export function trendNotes(trend: Trend): string[] {
     )
   }
   // Only ever every point (KV-252): a person's records are picked by `recordsOf`, so a
-  // seeded day is the demo's and the demo has no real check-in — a reading is taken
-  // only for someone on the list, and a restore refuses the demo's id. A count of
-  // some seeded among measured had no list that could reach it. Against what is drawn,
-  // as `seededPoints` is: a seeded day of two readings is one point (KV-170).
+  // seeded day is the demo's and the demo has no real check-in: the store refuses one
+  // (review of #263). A count of some seeded among measured had no list that could
+  // reach it, and a file the store did not write gets no note rather than a wrong one.
+  // Against what is drawn, as `seededPoints` is: a seeded day of two readings is one
+  // point (KV-170).
   if (trend.seededPoints > 0 && trend.seededPoints === trend.days.length) {
     notes.push('Every point here is seeded demo data, not measured.')
   }

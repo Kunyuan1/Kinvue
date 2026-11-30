@@ -8,7 +8,7 @@ import type {
   UncomparedMetric,
   WithheldReason,
 } from '../session/types'
-import { recordsOf } from '../session/people'
+import { ownerOf, recordsOf } from '../session/people'
 import { unusableReason, type UnusableReason } from '../session/usable'
 import { ALL_RULES, BASELINE_RULE_IDS, round, uncomparedMetrics, type Rule } from './rules'
 
@@ -1027,6 +1027,10 @@ function driftReason(rescored: Assessment, noteGaps: readonly UncomparedMetric[]
  * check-ins before it — `scoreSession`'s contract is one person's history, and
  * a caregiver's client will hold more than one person. Keyed by record id.
  *
+ * Whose each is, is `ownerOf`'s answer (KV-252, review of #263), as it is for
+ * `recordsOf`: a seeded day is rescored (KV-103) against the demo's days before it,
+ * never a real person's, whichever list this is handed.
+ *
  * With `onFailure`, a record `present` throws on is handed to it and left out,
  * and the rest are still presented: one record the store let through damaged
  * must not cost every card (review of #164). Left out is not "no
@@ -1044,7 +1048,7 @@ export function presentAll(
   const before = new Map<string, SessionRecord[]>()
   const shown = new Map<string, Presentation>()
   for (const record of byTime) {
-    const prior = before.get(record.personId) ?? []
+    const prior = before.get(ownerOf(record)) ?? []
     let presentation: Presentation | null = null
     try {
       presentation = present(record, prior)
@@ -1053,7 +1057,7 @@ export function presentAll(
       onFailure(record, error)
     }
     if (presentation !== null) shown.set(record.id, presentation)
-    before.set(record.personId, [...prior, record])
+    before.set(ownerOf(record), [...prior, record])
   }
   return shown
 }
