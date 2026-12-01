@@ -789,11 +789,12 @@ It was enforced socially until then, which was the risk: the day it broke would 
 day the tests started needing a harness, and nothing would have announced it. The rule
 buys two things.
 
-**What the rule does not see:** any `import()` expression, including one with a literal
-specifier — `await import('electron')` in `core/` lints clean. That is a limitation of
-`no-restricted-imports` rather than of this config, and it is the honest edge of the
-guard: it catches someone adding a normal import, which is the realistic case, not
-someone routing around it.
+**What the rule does not see:** a load spelled any other way. `import()`, `require()`,
+`createRequire()` and `import x = require()` are banned outright (KV-129, above), but the
+bans match those spellings: `module.require('electron')`, `require` reached through another
+name, and `process.dlopen` all lint clean in `core/`. That is the honest edge of the guard:
+it catches someone adding a normal import, or reaching for the usual dynamic one, which is
+the realistic case, not someone routing around it.
 
 - **The rules are testable without a harness.** `npm test` runs in a plain node
   environment with no camera, no API key and no Electron. A suite that needed a window
@@ -812,8 +813,9 @@ in the config. If `core/` is ever wanted in a browser, that is the line to revis
 
 ## Why the API key lives in the main process
 
-`app/preload/index.ts` exposes named calls only — `listSessions`, `capture`, `submit`,
-`seedDemo` — and deliberately no generic `invoke(channel, ...)` passthrough. A generic
+`app/preload/index.ts` exposes named calls only, each on a channel of its own —
+`listSessions`, `capture`, `submit` and the rest listed there — and deliberately no
+generic `invoke(channel, ...)` passthrough. A generic
 bridge hands the renderer the entire main process the moment any renderer code is
 compromised, which for an app processing a person's physiological data is not a
 theoretical concern worth accepting for the convenience.
@@ -994,9 +996,11 @@ The key reaches the main process from `.env`, read at startup by `app/main/env.t
 only when the app is not packaged. It is deliberately not named with one of
 electron-vite's `VITE_` prefixes: prefixed variables are replaced into the bundle at build
 time, so the convenient-looking fix would write the key into `app/out/main` in plain text
-and ship it. Reading it at runtime keeps it out of every
-built file. Where the key lives for a packaged install, where there is no dotfile to edit,
-is still open (KV-19).
+and ship it. Reading it at runtime keeps it out of every built file. A packaged install has
+no dotfile to edit: it asks for the household's own key on first run and keeps it in its
+own file under `userData`, sealed with the operating system's key as the history is, or
+unencrypted where there is no key store, and the screen says so (KV-19,
+`app/main/api-key.ts`; *Packaging and distribution*, below).
 
 **Vitals originate in the main process and nowhere else.** `capture` returns the reading
 for display along with a `captureId`; `submit` takes that id, never the numbers. The
@@ -1208,11 +1212,13 @@ it. Every seeded record carries `seeded: true`, `SessionCard` renders that label
 seeding only happens when someone asks for it. Anyone who finds a hidden fake baseline
 learns not to trust the real numbers either.
 
-The label has to cover the verdict as well as the records, because the dashboard always
-records against the demo persona, so a real capture taken after seeding is compared with
-the invented fortnight — which clears `MIN_BASELINE_SESSIONS` on its own. That card's
-vitals are real. Nothing else about it would distinguish "HRV is 41% below their usual"
-computed from measurements from the same sentence computed from numbers nobody measured.
+The label has to cover the verdict as well as the records, because until KV-18 the
+dashboard recorded every check-in against the demo persona, so a real capture taken after
+seeding was compared with the invented fortnight — which clears `MIN_BASELINE_SESSIONS` on
+its own. That card's vitals are real. Nothing else about it would distinguish "HRV is 41%
+below their usual" computed from measurements from the same sentence computed from numbers
+nobody measured. KV-18 ended the comparison (below); the cards scored before it keep their
+disclosure.
 
 So the baseline carries how many of its sessions were seeded and the assessment carries
 that count, which `seededBaselineDisclosure` turns into a sentence wherever the card makes
@@ -3092,8 +3098,10 @@ something.
 
 Written 2026-10-01, against #32 (what leaves) and #31 (who controls it), and updated for
 #33 (how it travels) the same day; T12, T14 and T16 for KV-21 (2026-10-04, reviews of
-#184 and #185), and T7, T14 and T16 for KV-175 (2026-10-06, review of #186). **Revisit it
-before #39 ships, and whenever #32, #31 or #33 changes.** A mitigation counts only when a ticket owns it.
+#184 and #185), and T7, T14 and T16 for KV-175 (2026-10-06, review of #186). **It was to be
+revisited before #39 shipped, and was not:** the relay merged (#216, #218, #219) with
+nothing yet connecting to it, and that revisit is #233, before anything does. **Revisit it
+again whenever #32, #31 or #33 changes.** A mitigation counts only when a ticket owns it.
 
 **What is protected, from being read:** the readings, the answers and the pain note. **The
 routine itself:** a history of check-in times says that an older person lives somewhere,
@@ -3136,14 +3144,13 @@ person's, and a shared family computer is exactly where this app is likely to si
 
 ## What this architecture is bad at
 
-- **One person per install until #18 is built, and one person sharing until #40.**
-  `personId` exists throughout, but nothing manages more than one person yet. Decided
-  (KV-18, above): a household may share a computer, each person saying who they are
-  before a reading. Remote access makes it many-to-many — a parent with three children who
-  each want to see, a relative following more than one person; an aide following six
-  clients, once the caregiver app's case, is outside KV-35's scope — and that stays a
-  limit after #18: on a computer with more than one person who takes readings, sharing
-  waits for each person's own lock on the sharing screen (#40; #36's T2).
+- **One person sharing per computer until #40.** Since #18 a household may share a
+  computer, each person saying who they are before a reading (KV-18, above). Remote
+  access makes it many-to-many — a parent with three children who each want to see, a
+  relative following more than one person; an aide following six clients, once the
+  caregiver app's case, is outside KV-35's scope — and on a computer with more than one
+  person who takes readings, sharing waits for each person's own lock on the sharing
+  screen (#40; #36's T2).
 - **No remote access yet.** The caregiver has to be at the same machine as the camera,
   which is precisely backwards for the family-member-at-a-distance case the product is
   for. Fixing it means a backend and a real authorization story, and it renegotiates the

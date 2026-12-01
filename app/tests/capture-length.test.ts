@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { MIN_CAPTURE_SECONDS } from '@kinvue/core/scoring'
 import {
@@ -86,5 +88,25 @@ describe('captureLengthLogLine', () => {
   it('reports the ceiling clamp too', () => {
     const line = captureLengthLogLine(resolveCaptureSeconds(withValue('9999')))
     expect(line).toContain(String(LONGEST_REASONABLE_SECONDS))
+  })
+})
+
+describe('what the README says of it (KV-230)', () => {
+  // The README gave the default as 30 for several releases after it became 90, along
+  // with "~30 seconds" in the overview: prose does not follow a constant on its own.
+  const readme = readFileSync(join(__dirname, '../../README.md'), 'utf8')
+  const row = (name: string): string => {
+    const found = readme.split('\n').find((line) => line.startsWith(`| \`${name}\` |`))
+    if (found === undefined) throw new Error(`README has no table row for ${name}`)
+    return found
+  }
+
+  it('gives the default, and the range it is clamped to, as the code does', () => {
+    const env = row(CAPTURE_SECONDS_ENV)
+    expect(env).toContain(`| \`${String(DEFAULT_CAPTURE_SECONDS)}\` (\`DEFAULT_CAPTURE_SECONDS\`) |`)
+    expect(env).toContain(
+      `(${String(SHORTEST_USEFUL_SECONDS)}–${String(LONGEST_REASONABLE_SECONDS)})`,
+    )
+    expect(row('DEFAULT_CAPTURE_SECONDS')).toContain(`| \`${String(DEFAULT_CAPTURE_SECONDS)} s\` —`)
   })
 })

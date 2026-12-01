@@ -43,10 +43,9 @@ import {
  * STATUS (KV-1): the capture path has now returned real readings from a real
  * webcam — pulse, breathing and HRV, on one machine, in one room. What that run
  * corrected is recorded in `metrics.ts` and in ARCHITECTURE.md.
- * Still open in KV-1: the capture-length constants, and whether capture stays
- * here or moves to the renderer. There is deliberately no synthetic fallback:
- * without a key or a camera this throws, because a check-in that quietly
- * invented vitals would be worse than no check-in.
+ * There is deliberately no synthetic fallback: without a key or a camera this
+ * throws, because a check-in that quietly invented vitals would be worse than no
+ * check-in. How long it runs is `core/capture/length.ts`'s (KV-63).
  *
  * SETTLED (KV-1): capture stays here, in main, with `useCamera()`. The renderer
  * SDK's `useMediaStream()` would have bought a live self-view — which real
