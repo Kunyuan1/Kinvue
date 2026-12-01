@@ -16,6 +16,17 @@ export default tseslint.config(
   // this is a known gap, not an oversight. `tests/lint-rules.test.ts` pins
   // which rules this does run (KV-134).
   ...tseslint.configs.recommended,
+  // The one CommonJS file: run by Electron itself as its main process, which
+  // takes no TypeScript, to load the SDK the way the main bundle does (KV-127).
+  // So `require` is the point of it, and tsc does not see it to know its globals.
+  {
+    files: ['app/scripts/*.cjs'],
+    languageOptions: {
+      sourceType: 'commonjs',
+      globals: { require: 'readonly', process: 'readonly', console: 'readonly' },
+    },
+    rules: { '@typescript-eslint/no-require-imports': 'off' },
+  },
   {
     files: ['**/*.ts', '**/*.tsx'],
     rules: {

@@ -707,8 +707,12 @@ nothing else: the capture and its guidance carry on.
 
 ### How much to check before merging an Electron bump (KV-145)
 
-CI never launches Electron, so a green Electron bump proves nothing about the app. Every
-one is launched before merging, and a real capture is added only when its vendored Node
+CI launches Electron only on a bump, and only far enough to load the SDK's native runtime
+under it, on Linux with no window (KV-127). It also reports the vendored Node and
+Chromium from `DEPS`, and fails when that Node is not the one `tests/pins.test.ts`
+records. That catches a runtime that no longer loads under the new Electron, on the
+runner's platform. It does not replace the launch on the platform that ships, so every
+bump is launched before merging, and a real capture is added only when its vendored Node
 or Chromium moved — read from the installed binary, the artifact that ships, with `DEPS`
 at the two tags as a cross-check (review of #153) — or on a minor or major release. The
 full check is expensive enough that doing it on every patch would get it skipped on the

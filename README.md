@@ -734,12 +734,18 @@ a push to it (KV-54).
   comment `@dependabot unignore @types/node`; `@dependabot show @types/node ignore
   conditions` lists what is held back, when a bump never arrives (see the comment in
   `dependabot.yml`).
-- **A green Dependabot PR has not been run.** CI never launches Electron, and Dependabot
-  PRs skip the template's *Ran the app* box. **An Electron bump is always launched before
-  merging** (KV-145). Launch it from a separate worktree: the key comes from `.env`, which
-  is loaded from the working directory and is untracked, so a worktree has none, and
-  `--user-data-dir` moves only the store — a launch from your own checkout would find the
-  key, and *Take a reading* would start a real capture.
+- **A green Dependabot PR has not been run.** Dependabot PRs skip the template's *Ran the
+  app* box. CI launches Electron only when a PR moves it or the SDK in the lockfile, in the
+  *Electron or SDK bump boots* job (KV-127). That job reports the Node and Chromium the
+  old and new Electron vendor, from their `DEPS`, and says which level below applies. It
+  fails when that Node is not the one `tests/pins.test.ts` records, and when the SDK's
+  native runtime does not load under the new binary. It runs on Linux, with no window, no
+  camera and no key. So it does not prove that the window draws, that the Windows runtime
+  the app ships with loads, or that a capture works. **An Electron bump is always
+  launched before merging** (KV-145). Launch it from a separate worktree: the key comes
+  from `.env`, which is loaded from the working directory and is untracked, so a worktree
+  has none, and `--user-data-dir` moves only the store — a launch from your own checkout
+  would find the key, and *Take a reading* would start a real capture.
 
   ```bash
   git fetch origin pull/<PR number>/head:check-<PR number>
@@ -788,8 +794,9 @@ a push to it (KV-54).
 
   An SDK bump always needs a real capture, checked for new network behaviour against the
   privacy claims above, whatever the version. Why each level is enough, and what would
-  make the lighter one stop being enough, is in `ARCHITECTURE.md`. KV-127 would automate
-  the comparison.
+  make the lighter one stop being enough, is in `ARCHITECTURE.md`. The job's summary
+  gives the `DEPS` comparison; the binary is still what ships, so read it there too, as
+  above.
 
   A Dependabot bump that raises a dependency's Node floor fails `tests/pins.test.ts`,
   which holds `engines.node` exactly equal to what the toolchain supports. It cannot be
