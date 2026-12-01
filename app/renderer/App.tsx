@@ -260,8 +260,10 @@ function Dashboard(): React.JSX.Element {
   const [submitFailure, setSubmitFailure] = useState<SubmitFailure | null>(null)
   const captureGeneration = useRef(0)
   const [reading, setReading] = useState<CaptureResult | null>(null)
-  // The card whose deletion is being confirmed under it (KV-21), if any.
-  const [deleting, setDeleting] = useState<string | null>(null)
+  // The card whose deletion is being confirmed under it (KV-21), if any. The record,
+  // not its id (review of #264): the demo seeded again brings its ids back as other
+  // days, and a confirmation opened on one must not stay open asking about another.
+  const [deleting, setDeleting] = useState<SessionRecord | null>(null)
   // When the history was last exported: null for never, undefined until known.
   const [lastExported, setLastExported] = useState<string | null | undefined>(undefined)
   // Whether Windows lets Kinvue use the camera (KV-19): undefined until known.
@@ -1169,7 +1171,9 @@ function Dashboard(): React.JSX.Element {
             <SessionCard session={session} presentation={shown.get(session.id) ?? null} />
             {/* Outside the card, which the caregiver's client draws too (KV-34):
                 deleting is the person's, at their own device (KV-21). */}
-            {deleting === session.id ? (
+            {deleting !== null &&
+            deleting.id === session.id &&
+            deleting.capturedAt === session.capturedAt ? (
               <ConfirmRemoval
                 sessions={sessions ?? []}
                 personId={viewedId}
@@ -1191,7 +1195,7 @@ function Dashboard(): React.JSX.Element {
             ) : (
               <button
                 type="button"
-                onClick={() => setDeleting(session.id)}
+                onClick={() => setDeleting(session)}
                 className="mt-2 text-xs text-(--color-muted) underline-offset-2 hover:underline"
               >
                 Delete this check-in&hellip;

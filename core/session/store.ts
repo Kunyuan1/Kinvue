@@ -80,9 +80,26 @@ export interface SessionStore {
    * demo is seeded (`demo:seed`), so a second press or a second window adds nothing.
    * Seeding was one `append` a day — a read, a rewrite and a reseal of the whole file
    * each — and a write that failed partway left part of a fortnight that the check
-   * then refused ever to complete.
+   * then refused ever to complete. `reseedDemo` replaces one.
    */
   appendAll(records: readonly SessionRecord[], options?: { onlyIfNoneFor?: string }): Promise<number>
+  /**
+   * The demo's days replaced by `records`, in one write (KV-113): all of them go and
+   * these go in, or nothing changes. Resolves to how many went in. How the demo is
+   * seeded again, since `appendAll` seeds only a demo with no day: an install that
+   * seeded once otherwise kept that fortnight for good — an older generator's, dated
+   * to the week it was drawn, or part of one a failed write left before KV-228.
+   *
+   * **Seeded days only, both ways.** It refuses, changing nothing, unless every one of
+   * `records` is seeded, under the demo's own id, and every day the demo has is
+   * seeded too. The demo takes no reading (`admits`), so that last refusal is for a
+   * file the store did not write; it is what keeps the one call that deletes
+   * without asking from ever deleting a measured check-in. A seeded day leaves no
+   * tombstone, as `remove` leaves none. Every one of `records` goes in or nothing
+   * changes: one turned away would leave the demo fewer days than it had (review
+   * of #264).
+   */
+  reseedDemo(records: readonly SessionRecord[]): Promise<number>
   /**
    * The people who take readings here (KV-18), in the order they were added.
    * Never the demo. Everyone with a real check-in is on it: a record arriving
@@ -1117,6 +1134,66 @@ export function createJsonSessionStore(
         const people = withPeopleFor(data.people, added, randomUUID, now())
         await write(path, { ...data, sessions, people }, cipher)
         return added.length
+      })
+    },
+    reseedDemo(records) {
+      // Refused before anything is read: an empty fortnight would only delete the
+      // demo, which is `remove`'s to do, and asks first.
+      if (records.length === 0) {
+        return Promise.reject(new Error('There is no seeded day to put in. Nothing has been changed.'))
+      }
+      const measured = records.find((r) => r.seeded !== true)
+      if (measured !== undefined) {
+        return Promise.reject(
+          new Error(
+            `The check-in ${measured.id} is not seeded, so the demo was not seeded again. ` +
+              'Nothing has been changed.',
+          ),
+        )
+      }
+      // Under the demo's own id (review of #264): a seeded day under anyone else's is the
+      // demo's too (`ownerOf`), but in the shape from before KV-18 this call clears away.
+      const elsewhere = records.find((r) => r.personId !== DEMO_PERSON_ID)
+      if (elsewhere !== undefined) {
+        return Promise.reject(
+          new Error(
+            `The seeded day ${elsewhere.id} is not under the demo's id, so the demo was not ` +
+              'seeded again. Nothing has been changed.',
+          ),
+        )
+      }
+      return exclusive(async () => {
+        const data = await current()
+        const kept = recordsOf(data.sessions, DEMO_PERSON_ID).find((s) => s.seeded !== true)
+        if (kept !== undefined) {
+          throw new Error(
+            `The demo's days include ${kept.id}, which is not seeded, so they were not ` +
+              'replaced. Nothing has been changed.',
+          )
+        }
+        // Every seeded day goes, whatever it was written under (`ownerOf`): those under a
+        // real id from before KV-18 are the demo's too, and would otherwise stay beside the
+        // new fortnight.
+        const sessions = data.sessions.filter((s) => ownerOf(s) !== DEMO_PERSON_ID)
+        // Held to `append`'s rules against what is left and what this batch has added, as
+        // `appendAll` is. Seeded, so none of them adds anyone to the list.
+        //
+        // Every one of them goes in, or nothing changes (review of #264). Unlike
+        // `appendAll`, this deletes first: one that `admits` turned away — an id with a
+        // tombstone, which only a file the store did not write holds for a seeded day,
+        // or a repeat in the batch — would leave the demo fewer days than it had, or
+        // none, said as seeded again.
+        for (const record of records) {
+          if (!admits({ ...data, sessions }, record, path)) {
+            throw new Error(
+              `The seeded day ${record.id} could not go in, so the demo was not seeded ` +
+                'again. Nothing has been changed.',
+            )
+          }
+          sessions.push(record)
+        }
+        await write(path, { ...data, sessions }, cipher)
+        return records.length
       })
     },
     async people() {

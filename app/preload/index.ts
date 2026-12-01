@@ -43,6 +43,7 @@ const api = {
     ipcRenderer.invoke('checkin:submit', personId, captureId, answers),
 
   seedDemo: (): Promise<number> => ipcRenderer.invoke('demo:seed'),
+  reseedDemo: (): Promise<number> => ipcRenderer.invoke('demo:reseed'),
 
   /** Who takes readings here, and whether the demo has days to show (KV-18). Never a key. */
   listPeople: (): Promise<PeopleNow> => ipcRenderer.invoke('people:list'),

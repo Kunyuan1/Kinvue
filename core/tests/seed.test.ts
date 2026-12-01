@@ -208,8 +208,8 @@ describe('the seeded demo history', () => {
     // rule (KV-9 review: a new rule adds at least 0.2 when it fires, and 9.6%
     // of fortnights seeded before KV-9 under other seeds would go amber).
     //
-    // No install holds another seed: `demo:seed` always calls
-    // `seedDemoHistory()` with every default. So this is the fortnight to
+    // No install holds another seed: `demo:seed` and `demo:reseed` (KV-113)
+    // always call `seedDemoHistory()` with every default. So this is the fortnight to
     // protect, frozen as written below. When "draws exactly this fortnight"
     // changes, do NOT update these literals — stores still hold this one. Add
     // the new draw beside it instead.

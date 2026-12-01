@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { DEMO_PERSON_ID } from '@kinvue/core/seed/persona'
 import type { SessionRecord } from '@kinvue/core/session/types'
 import {
   chosenFor,
@@ -36,6 +37,28 @@ const PROTECTION: Record<Protection, string> = {
  */
 export const deviceDay = (instant: string): string =>
   new Date(instant).toLocaleDateString(undefined, { day: 'numeric', month: 'long' })
+
+/**
+ * What *Seed the demo again* will replace, said before it is pressed, since it does
+ * not ask (KV-113, review of #264): "Replaces the demo's 4 days, from 1 September
+ * to 4 September, with seeded days drawn again, ending yesterday. …", each day as
+ * this device writes it. `sessions` is the demo's, never empty.
+ */
+export function replacing(sessions: readonly SessionRecord[]): string {
+  const at = sessions.map((r) => r.capturedAt).sort()
+  const first = deviceDay(at[0] ?? '')
+  const last = deviceDay(at.at(-1) ?? '')
+  const which =
+    sessions.length === 1
+      ? `the demo’s day on ${first}`
+      : first === last
+        ? `the demo’s ${String(sessions.length)} days, on ${first}`
+        : `the demo’s ${String(sessions.length)} days, from ${first} to ${last}`
+  return (
+    `Replaces ${which}, with seeded days drawn again, ending yesterday. ` +
+    'Nobody’s own check-ins are touched.'
+  )
+}
 
 /**
  * Export, restore and delete (KV-21), at the foot of the dashboard. Shown even
@@ -122,11 +145,11 @@ export default function HistoryPanel({
   }
 
   /**
-   * After a deletion that landed: deleted is deleted, so a reload that fails
-   * is the dashboard's to say, with what was deleted (KV-235), and not here as
-   * well.
+   * After a deletion that landed, or the demo seeded again: written is written, so a
+   * reload that fails is the dashboard's to say, with what was done (KV-235), and not
+   * here as well.
    */
-  const deleted = async (done: string): Promise<void> => {
+  const landedThen = async (done: string): Promise<void> => {
     try {
       await onChanged()
     } catch (e) {
@@ -135,6 +158,18 @@ export default function HistoryPanel({
     }
     setSaid(done)
   }
+
+  /**
+   * The demo's days replaced by a fortnight drawn now (KV-113), in one write: a
+   * failure has changed nothing. The store refuses unless every day going and coming
+   * is seeded, so this asks nothing first, unlike a deletion.
+   */
+  const reseed = (): Promise<void> =>
+    step(async () => {
+      setSaid(null)
+      const added = await window.kinvue.reseedDemo()
+      await landedThen(`The demo history was seeded again: ${added} days, ending yesterday.`)
+    }, 'The demo history could not be seeded again. Nothing has been changed.')
 
   /** What any restore came to, plain, protected or confirmed. */
   const landed = async (result: RestoreResult): Promise<void> => {
@@ -236,6 +271,24 @@ export default function HistoryPanel({
 
       {protection !== undefined && (
         <p className="mt-2 text-(--color-muted)">{PROTECTION[protection]}</p>
+      )}
+
+      {/* An install that seeded once kept that fortnight for good (KV-113): its dates,
+          an older generator's draws, or part of one a failed write left. Up here, not
+          among the deletions, which ask first: this acts at once, so it says beside the
+          button exactly which days it replaces (review of #264). */}
+      {personId === DEMO_PERSON_ID && sessions.length > 0 && (
+        <div className="mt-4">
+          <button
+            type="button"
+            disabled={busy || removing !== null}
+            onClick={() => void reseed()}
+            className={BUTTON}
+          >
+            Seed the demo again
+          </button>
+          <p className="mt-2 text-(--color-muted)">{replacing(sessions)}</p>
+        </div>
       )}
 
       <div className="mt-4">
@@ -390,7 +443,7 @@ export default function HistoryPanel({
           }
           onDone={(removed) => {
             setRemoving(null)
-            void deleted(describeDeleted(removed))
+            void landedThen(describeDeleted(removed))
           }}
         />
       )}
