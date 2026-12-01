@@ -38,14 +38,17 @@ import {
 
 /**
  * The SmartSpectra capture, wrapped down to the one call the rest of the app
- * needs: run the camera for N seconds, hand back a single `Vitals`.
+ * needs: run the camera until every metric has arrived and the scorer would
+ * accept it, or until the ceiling, and hand back a single `Vitals`.
  *
  * STATUS (KV-1): the capture path has now returned real readings from a real
  * webcam — pulse, breathing and HRV, on one machine, in one room. What that run
  * corrected is recorded in `metrics.ts` and in ARCHITECTURE.md.
  * There is deliberately no synthetic fallback: without a key or a camera this
  * throws, because a check-in that quietly invented vitals would be worse than no
- * check-in. How long it runs is `core/capture/length.ts`'s (KV-63).
+ * check-in. The longest it may run is `app/main/capture-length.ts`'s, from
+ * `core/capture/length.ts`'s constants; when it stops sooner is decided in
+ * `captureVitals` below (KV-63).
  *
  * SETTLED (KV-1): capture stays here, in main, with `useCamera()`. The renderer
  * SDK's `useMediaStream()` would have bought a live self-view — which real
@@ -150,7 +153,10 @@ export interface CaptureOptions {
    * development. Null or empty is `MissingApiKeyError`, before any camera.
    */
   apiKey: string | null
-  /** How long to hold the camera open. The UI asks the person for ~30s. */
+  /**
+   * The longest the camera stays open, in seconds (`captureSeconds`). A capture
+   * stops sooner once every metric has arrived and the scorer would accept it.
+   */
   durationSec?: number
   /** Called with elapsed seconds so the renderer can show a countdown. */
   onProgress?: (elapsedSec: number) => void

@@ -11,9 +11,11 @@ import { PERSON_BUTTON, PERSON_NOTE, useFocusWhenShown } from './person'
 export const COUNTDOWN_ANNOUNCE_DELAY_MS = 1000
 
 /**
- * The time in front of the camera: until every scorable metric has reported, and
- * never longer than `DEFAULT_CAPTURE_SECONDS` unless `KINVUE_CAPTURE_SECONDS` says
- * otherwise (KV-63) — the countdown shows the ceiling, not a fixed length.
+ * The time in front of the camera: until every metric has arrived and the scorer
+ * would accept it, plus a short settle (`SETTLE_AFTER_COMPLETE_SECONDS`), and never
+ * past the ceiling (`DEFAULT_CAPTURE_SECONDS`, or `KINVUE_CAPTURE_SECONDS`; KV-63).
+ * The countdown is the time left to that ceiling until the settle begins, then
+ * "Finishing up…".
  *
  * **This is the one screen the cared-for person reads, not the caregiver.**
  * Everywhere else in this app is addressed to whoever looks after them; here

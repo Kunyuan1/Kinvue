@@ -763,10 +763,10 @@ part of the check set the pre-commit hook and CI both run.
 forms, so `await import('@smartspectra/node-sdk')` or `require('electron')` walked past it:
 lint green, and the suite needing hardware. Deferring the SDK's load is what someone reading
 "it loads its native runtime at import time" might reach for, which is what made it the
-likely accident. So `import()`, `require()`, `createRequire()` and `import x = require()`
-are banned in `core/` outright. That is simpler than listing the banned packages a second
-time, and it covers a specifier no list could read, like `import(name)`. `core/` never
-needed them.
+likely accident. So `import()` and `import x = require()` are banned in `core/` in any
+form, and `require()` and `createRequire()` by those names. That is simpler than listing
+the banned packages a second time, and it covers a specifier no list could read, like
+`import(name)`. `core/` never needed them.
 
 **The guard is itself tested** (`tests/lint-boundary.test.ts`), because a linter bump that
 quietly stopped the rule matching would pass lint with nothing to report. Each banned form is
@@ -789,12 +789,13 @@ It was enforced socially until then, which was the risk: the day it broke would 
 day the tests started needing a harness, and nothing would have announced it. The rule
 buys two things.
 
-**What the rule does not see:** a load spelled any other way. `import()`, `require()`,
-`createRequire()` and `import x = require()` are banned outright (KV-129, above), but the
-bans match those spellings: `module.require('electron')`, `require` reached through another
-name, and `process.dlopen` all lint clean in `core/`. That is the honest edge of the guard:
-it catches someone adding a normal import, or reaching for the usual dynamic one, which is
-the realistic case, not someone routing around it.
+**What the rule does not see:** a load spelled any other way. `require` and `createRequire`
+are banned by name only (KV-129, above), so these all lint clean in `core/`:
+`module.require('electron')`, `require.call(null, 'electron')`, `require` reached through
+another name, `createRequire` imported under another name or called as
+`m.createRequire(...)`, `process.getBuiltinModule(...)` and `process.dlopen`. That is the
+honest edge of the guard: it catches someone adding a normal import, or reaching for the
+usual dynamic one, which is the realistic case, not someone routing around it.
 
 - **The rules are testable without a harness.** `npm test` runs in a plain node
   environment with no camera, no API key and no Electron. A suite that needed a window
@@ -992,15 +993,18 @@ bytes are, not what the schema permits — and it is deferred rather than dismis
 independent lines of evidence are enough for the plan as it stands. If the gap ever matters
 more than it does now, a proxy run or an answer from Presage is how it closes.
 
-The key reaches the main process from `.env`, read at startup by `app/main/env.ts` and
+In development the key can come from `.env`, read at startup by `app/main/env.ts` and
 only when the app is not packaged. It is deliberately not named with one of
 electron-vite's `VITE_` prefixes: prefixed variables are replaced into the bundle at build
 time, so the convenient-looking fix would write the key into `app/out/main` in plain text
-and ship it. Reading it at runtime keeps it out of every built file. A packaged install has
-no dotfile to edit: it asks for the household's own key on first run and keeps it in its
-own file under `userData`, sealed with the operating system's key as the history is, or
-unencrypted where there is no key store, and the screen says so (KV-19,
-`app/main/api-key.ts`; *Packaging and distribution*, below).
+and ship it. Reading it at runtime keeps it out of every built file.
+
+**Which key a capture uses is `keySource`'s** (`app/main/api-key.ts`, KV-19). A
+development build takes `SMARTSPECTRA_API_KEY` when it is set, and the key the setup screen
+stored otherwise, so that screen works in development too. A packaged build takes only the
+stored key and ignores the variable on purpose: one left in its environment could
+otherwise override the key the dashboard replaces, or quietly meter another account
+(review of #192). How the stored key is kept is *Packaging and distribution*, below.
 
 **Vitals originate in the main process and nowhere else.** `capture` returns the reading
 for display along with a `captureId`; `submit` takes that id, never the numbers. The
@@ -1212,13 +1216,12 @@ it. Every seeded record carries `seeded: true`, `SessionCard` renders that label
 seeding only happens when someone asks for it. Anyone who finds a hidden fake baseline
 learns not to trust the real numbers either.
 
-The label has to cover the verdict as well as the records, because until KV-18 the
+The label has to cover the verdict as well as the records, because until KV-18 (below) the
 dashboard recorded every check-in against the demo persona, so a real capture taken after
 seeding was compared with the invented fortnight — which clears `MIN_BASELINE_SESSIONS` on
 its own. That card's vitals are real. Nothing else about it would distinguish "HRV is 41%
 below their usual" computed from measurements from the same sentence computed from numbers
-nobody measured. KV-18 ended the comparison (below); the cards scored before it keep their
-disclosure.
+nobody measured.
 
 So the baseline carries how many of its sessions were seeded and the assessment carries
 that count, which `seededBaselineDisclosure` turns into a sentence wherever the card makes
@@ -3144,13 +3147,13 @@ person's, and a shared family computer is exactly where this app is likely to si
 
 ## What this architecture is bad at
 
-- **One person sharing per computer until #40.** Since #18 a household may share a
-  computer, each person saying who they are before a reading (KV-18, above). Remote
-  access makes it many-to-many — a parent with three children who each want to see, a
-  relative following more than one person; an aide following six clients, once the
-  caregiver app's case, is outside KV-35's scope — and on a computer with more than one
-  person who takes readings, sharing waits for each person's own lock on the sharing
-  screen (#40; #36's T2).
+- **No sharing from a computer more than one person takes readings on, until #40.** Since
+  #18 a household may share a computer, each person saying who they are before a reading
+  (KV-18, above). Remote access makes it many-to-many — a parent with three children who
+  each want to see, a relative following more than one person; an aide following six
+  clients, once the caregiver app's case, is outside KV-35's scope — and on such a
+  computer sharing is not offered at all until each person has a lock of their own on the
+  sharing screen (#40; #36's T2).
 - **No remote access yet.** The caregiver has to be at the same machine as the camera,
   which is precisely backwards for the family-member-at-a-distance case the product is
   for. Fixing it means a backend and a real authorization story, and it renegotiates the

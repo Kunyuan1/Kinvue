@@ -92,8 +92,11 @@ describe('captureLengthLogLine', () => {
 })
 
 describe('what the README says of it (KV-230)', () => {
-  // The README gave the default as 30 for several releases after it became 90, along
-  // with "~30 seconds" in the overview: prose does not follow a constant on its own.
+  // The README's table gave the default as 30 for several releases after it became 90:
+  // prose does not follow a constant on its own. This pins the two table rows that
+  // state the numbers. Prose elsewhere, and code comments, are left to review: past
+  // tense and quoted history mention 30 seconds correctly, so a pattern would need
+  // exceptions of its own (review of #265).
   const readme = readFileSync(join(__dirname, '../../README.md'), 'utf8')
   const row = (name: string): string => {
     const found = readme.split('\n').find((line) => line.startsWith(`| \`${name}\` |`))

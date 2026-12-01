@@ -475,9 +475,9 @@ function Dashboard(): React.JSX.Element {
   useEffect(() => {
     // Not worth a screen: the fallback is the default, so a failure here is
     // invisible when the setting is unset. It is *not* harmless when it is set
-    // — the button would promise 30 seconds while the capture runs 60, and the
-    // countdown would reach "Finishing up" half a minute early — so the failure
-    // is recorded rather than swallowed.
+    // — the button would promise the default while the capture runs to the
+    // setting, and the countdown would be wrong by the difference — so the
+    // failure is recorded rather than swallowed.
     void window.kinvue.captureSeconds().then(setCaptureSeconds, (err: unknown) => {
       console.error('Could not read the capture length; using the default.', err)
     })

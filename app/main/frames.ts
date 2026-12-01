@@ -55,7 +55,7 @@ export interface Preview {
  *
  * **Scaled during the conversion, not after it.** This runs on the same event
  * loop that services the SDK's callbacks, the guidance gate and all IPC,
- * during the thirty seconds when guidance latency is the point of the screen.
+ * during the capture, when guidance latency is the point of the screen.
  * Converting a 1280×720 frame in full would be a ~920,000-iteration loop
  * writing 3.7 MB, ten times a second, before a native resize threw most of it
  * away. Sampling straight to 320px reads one source pixel per output pixel
