@@ -687,6 +687,11 @@ function registerIpc(
     "demo:seed",
     (): Promise<number> => store.appendAll(seedDemoHistory(), { onlyIfNoneFor: DEMO_PERSON_ID }),
   );
+
+  // KV-113. The demo's days replaced by a fortnight drawn now, in one write. The store
+  // refuses unless every day going and every day coming is seeded, so no measured
+  // check-in can be deleted this way.
+  handle("demo:reseed", (): Promise<number> => store.reseedDemo(seedDemoHistory()));
 }
 
 app.whenReady().then(async () => {

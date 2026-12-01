@@ -523,8 +523,9 @@ silently, which then looks like a key the SDK rejects.
 `app/out/main` at build time, which writes the key into a built file in plain text.
 
 There is no environment variable for seeding the demo history. Seeding happens when
-someone presses the button on the dashboard, which is the only way it should be possible
-to invent check-ins that did not happen (KV-8).
+someone presses a button on the dashboard — *Seed demo history*, or *Seed the demo again*
+on the demo's own days (KV-113) — which is the only way it should be possible to invent
+check-ins that did not happen (KV-8).
 
 Tuned constants live in code, not env, because changing one changes what the app
 *claims* and should go through review:

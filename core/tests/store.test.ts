@@ -1265,3 +1265,126 @@ describe('several sessions in one write, as the demo is seeded (KV-228)', () => 
     expect(await createJsonSessionStore(path).appendAll([], demoOnly)).toBe(0)
   })
 })
+
+describe('the demo seeded again (KV-113)', () => {
+  const renames = (): number => disk.events.filter((e) => e.startsWith('rename ')).length
+  const september = new Date('2026-09-20T12:00:00Z')
+  const november = new Date('2026-11-20T12:00:00Z')
+  const ids = (records: readonly SessionRecord[]): string[] => records.map((r) => r.id).sort()
+  const real = session({ id: 'real', capturedAt: '2026-09-01T09:00:00.000Z' })
+
+  it('replaces the demo’s fortnight with a new one in one write, and touches nobody else', async () => {
+    const { path } = await storeIn()
+    const store = createJsonSessionStore(path)
+    await store.append(real)
+    await store.appendAll(seedDemoHistory(12, september))
+    const people = await store.people()
+    const fresh = seedDemoHistory(12, november)
+    disk.events.length = 0
+    expect(await store.reseedDemo(fresh)).toBe(fresh.length)
+    expect(renames()).toBe(1)
+    // The same ids as the old fortnight, other days: nothing of the old one is left.
+    expect(await store.list(DEMO_PERSON_ID)).toEqual(fresh)
+    expect(await store.list('test-person')).toEqual([real])
+    expect(await store.people()).toEqual(people)
+  })
+
+  it('completes a fortnight a failed write left part of (KV-228)', async () => {
+    const { path } = await storeIn()
+    const store = createJsonSessionStore(path)
+    await store.appendAll(seedDemoHistory(12, september).slice(0, 4))
+    const fresh = seedDemoHistory(12, november)
+    expect(await store.reseedDemo(fresh)).toBe(fresh.length)
+    expect(ids(await store.list(DEMO_PERSON_ID))).toEqual(ids(fresh))
+  })
+
+  it('replaces seeded days written under a real person’s id too, which are the demo’s', async () => {
+    // Before KV-18, the demo was seeded under a real id. `ownerOf` reads those days as
+    // the demo's, so they go with the rest rather than staying beside the new fortnight.
+    const { path } = await storeIn()
+    const store = createJsonSessionStore(path)
+    await store.append(real)
+    await store.appendAll(seededHistory(3))
+    expect(ids(await store.list(DEMO_PERSON_ID))).toEqual(['seed-0', 'seed-1', 'seed-2'])
+    const fresh = seedDemoHistory(12, november)
+    await store.reseedDemo(fresh)
+    expect(ids(await store.list(DEMO_PERSON_ID))).toEqual(ids(fresh))
+    expect(await store.list('test-person')).toEqual([real])
+  })
+
+  it('leaves no tombstone: a fortnight under the same ids goes in again', async () => {
+    // A tombstone would block the ids `seedDemoHistory` always uses, and the next
+    // reseed would silently add nothing.
+    const { path } = await storeIn()
+    const store = createJsonSessionStore(path)
+    const first = seedDemoHistory(12, september)
+    await store.appendAll(first)
+    await store.reseedDemo(seedDemoHistory(12, november))
+    expect(await store.reseedDemo(first)).toBe(first.length)
+    expect(await store.list(DEMO_PERSON_ID)).toEqual(first)
+  })
+
+  it('seeds a demo that has no day yet', async () => {
+    const { path } = await storeIn()
+    const store = createJsonSessionStore(path)
+    const fresh = seedDemoHistory(12, november)
+    expect(await store.reseedDemo(fresh)).toBe(fresh.length)
+    expect(await store.list(DEMO_PERSON_ID)).toEqual(fresh)
+  })
+
+  it('changes nothing when the write fails', async () => {
+    const { path } = await storeIn()
+    const store = createJsonSessionStore(path)
+    const old = seedDemoHistory(12, september)
+    await store.appendAll(old)
+    const before = await readFile(path, 'utf8')
+    renameControl.failNext = true
+    await expect(store.reseedDemo(seedDemoHistory(12, november))).rejects.toThrow(/rename failed/)
+    expect(await readFile(path, 'utf8')).toBe(before)
+    expect(await createJsonSessionStore(path).list(DEMO_PERSON_ID)).toEqual(old)
+  })
+
+  describe('seeded days only, both ways', () => {
+    it('refuses a batch with a measured check-in in it, and changes nothing', async () => {
+      const { path } = await storeIn()
+      const store = createJsonSessionStore(path)
+      await store.appendAll(seedDemoHistory(12, september))
+      const before = await readFile(path, 'utf8')
+      // Under a real person's id: the demo's id is refused by `admits` already.
+      await expect(store.reseedDemo([...seedDemoHistory(12, november), real])).rejects.toThrow(
+        /The check-in real is not seeded, so the demo was not seeded again\. Nothing has been changed\./,
+      )
+      expect(await readFile(path, 'utf8')).toBe(before)
+    })
+
+    it('refuses an empty batch, which would only delete the demo', async () => {
+      const { path } = await storeIn()
+      const store = createJsonSessionStore(path)
+      await store.appendAll(seedDemoHistory(12, september))
+      const before = await readFile(path, 'utf8')
+      await expect(store.reseedDemo([])).rejects.toThrow(/no seeded day to put in/)
+      expect(await readFile(path, 'utf8')).toBe(before)
+    })
+
+    it('never deletes a measured check-in the demo holds in a file the store did not write', async () => {
+      // `admits` keeps one out of anything the store writes; a file written elsewhere
+      // can still hold one. The one call that deletes without asking must not take it.
+      const { path } = await storeIn()
+      await mkdir(dirname(path), { recursive: true })
+      const measured = { ...session({ id: 'measured' }), personId: DEMO_PERSON_ID }
+      await writeFile(
+        path,
+        JSON.stringify({ version: 1, sessions: [...seedDemoHistory(12, september), measured] }),
+        'utf8',
+      )
+      const store = createJsonSessionStore(path)
+      // Read once first: a version 1 file is brought up to date on its first read.
+      expect(await store.list(DEMO_PERSON_ID)).toHaveLength(13)
+      const before = await readFile(path, 'utf8')
+      await expect(store.reseedDemo(seedDemoHistory(12, november))).rejects.toThrow(
+        /The demo's days include measured, which is not seeded, so they were not replaced\./,
+      )
+      expect(await readFile(path, 'utf8')).toBe(before)
+    })
+  })
+})

@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { DEMO_PERSON_ID } from '@kinvue/core/seed/persona'
 import type { SessionRecord } from '@kinvue/core/session/types'
 import {
   chosenFor,
@@ -122,11 +123,11 @@ export default function HistoryPanel({
   }
 
   /**
-   * After a deletion that landed: deleted is deleted, so a reload that fails
-   * is the dashboard's to say, with what was deleted (KV-235), and not here as
-   * well.
+   * After a deletion that landed, or the demo seeded again: written is written, so a
+   * reload that fails is the dashboard's to say, with what was done (KV-235), and not
+   * here as well.
    */
-  const deleted = async (done: string): Promise<void> => {
+  const landedThen = async (done: string): Promise<void> => {
     try {
       await onChanged()
     } catch (e) {
@@ -135,6 +136,18 @@ export default function HistoryPanel({
     }
     setSaid(done)
   }
+
+  /**
+   * The demo's days replaced by a fortnight drawn now (KV-113), in one write: a
+   * failure has changed nothing. The store refuses unless every day going and coming
+   * is seeded, so this asks nothing first, unlike a deletion.
+   */
+  const reseed = (): Promise<void> =>
+    step(async () => {
+      setSaid(null)
+      const added = await window.kinvue.reseedDemo()
+      await landedThen(`The demo history was seeded again: ${added} days, ending yesterday.`)
+    }, 'The demo history could not be seeded again. Nothing has been changed.')
 
   /** What any restore came to, plain, protected or confirmed. */
   const landed = async (result: RestoreResult): Promise<void> => {
@@ -374,6 +387,24 @@ export default function HistoryPanel({
           >
             Delete {whose.all}&hellip;
           </button>
+          {/* An install that seeded once kept that fortnight for good (KV-113): its
+              dates, an older generator's draws, or part of one a failed write left. */}
+          {personId === DEMO_PERSON_ID && (
+            <div className="mt-4">
+              <button
+                type="button"
+                disabled={busy || removing !== null}
+                onClick={() => void reseed()}
+                className={BUTTON}
+              >
+                Seed the demo again
+              </button>
+              <p className="mt-2 text-(--color-muted)">
+                A fresh fortnight of seeded days, ending yesterday, in place of these.
+                Nobody&rsquo;s check-ins are touched.
+              </p>
+            </div>
+          )}
         </div>
       )}
 
@@ -390,7 +421,7 @@ export default function HistoryPanel({
           }
           onDone={(removed) => {
             setRemoving(null)
-            void deleted(describeDeleted(removed))
+            void landedThen(describeDeleted(removed))
           }}
         />
       )}
