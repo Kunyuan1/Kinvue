@@ -91,10 +91,13 @@ export interface SessionStore {
    * to the week it was drawn, or part of one a failed write left before KV-228.
    *
    * **Seeded days only, both ways.** It refuses, changing nothing, unless every one of
-   * `records` is seeded and every day the demo has is too. The demo takes no reading
-   * (`admits`), so the second refusal is for a file the store did not write; it is
-   * what keeps the one call that deletes without asking from ever deleting a
-   * measured check-in. A seeded day leaves no tombstone, as `remove` leaves none.
+   * `records` is seeded, under the demo's own id, and every day the demo has is
+   * seeded too. The demo takes no reading (`admits`), so that last refusal is for a
+   * file the store did not write; it is what keeps the one call that deletes
+   * without asking from ever deleting a measured check-in. A seeded day leaves no
+   * tombstone, as `remove` leaves none. Every one of `records` goes in or nothing
+   * changes: one turned away would leave the demo fewer days than it had (review
+   * of #264).
    */
   reseedDemo(records: readonly SessionRecord[]): Promise<number>
   /**
@@ -1148,6 +1151,17 @@ export function createJsonSessionStore(
           ),
         )
       }
+      // Under the demo's own id (review of #264): a seeded day under anyone else's is the
+      // demo's too (`ownerOf`), but in the shape from before KV-18 this call clears away.
+      const elsewhere = records.find((r) => r.personId !== DEMO_PERSON_ID)
+      if (elsewhere !== undefined) {
+        return Promise.reject(
+          new Error(
+            `The seeded day ${elsewhere.id} is not under the demo's id, so the demo was not ` +
+              'seeded again. Nothing has been changed.',
+          ),
+        )
+      }
       return exclusive(async () => {
         const data = await current()
         const kept = recordsOf(data.sessions, DEMO_PERSON_ID).find((s) => s.seeded !== true)
@@ -1163,14 +1177,23 @@ export function createJsonSessionStore(
         const sessions = data.sessions.filter((s) => ownerOf(s) !== DEMO_PERSON_ID)
         // Held to `append`'s rules against what is left and what this batch has added, as
         // `appendAll` is. Seeded, so none of them adds anyone to the list.
-        let added = 0
+        //
+        // Every one of them goes in, or nothing changes (review of #264). Unlike
+        // `appendAll`, this deletes first: one that `admits` turned away — an id with a
+        // tombstone, which only a file the store did not write holds for a seeded day,
+        // or a repeat in the batch — would leave the demo fewer days than it had, or
+        // none, said as seeded again.
         for (const record of records) {
-          if (!admits({ ...data, sessions }, record, path)) continue
+          if (!admits({ ...data, sessions }, record, path)) {
+            throw new Error(
+              `The seeded day ${record.id} could not go in, so the demo was not seeded ` +
+                'again. Nothing has been changed.',
+            )
+          }
           sessions.push(record)
-          added++
         }
         await write(path, { ...data, sessions }, cipher)
-        return added
+        return records.length
       })
     },
     async people() {

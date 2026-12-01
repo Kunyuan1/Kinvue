@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import App from '@renderer/App'
 import SectionBoundary from '@renderer/components/SectionBoundary'
+import { deviceDay, replacing } from '@renderer/components/HistoryPanel'
 import {
   NewerStoreError,
   UnreachableStoreError,
@@ -1759,6 +1760,87 @@ describe('the demo seeded again (KV-113)', () => {
     expect(screen.getAllByText(/Delete this check-in/)).toHaveLength(12)
     // Still the demo shown, its new days with it.
     expect(screen.getByRole('region', { name: 'The demo’s days' })).toBeTruthy()
+  })
+
+  it('closes a card’s open deletion once another day has its id (review of #264)', async () => {
+    // `seedDemoHistory` always uses the same ids, so after a reseed the id a confirmation
+    // was opened on is another day's, with other readings. Left open, it would delete
+    // a day the caregiver never chose.
+    let demo = demoDays(4, 1)
+    listed(() => demo)
+    reseedDemo.mockImplementation(() => {
+      demo = demoDays(12, 10)
+      return Promise.resolve(12)
+    })
+    render(<App />)
+    fireEvent.click(await screen.findByRole('button', { name: 'The demo' }))
+    await vi.waitFor(() => expect(screen.getAllByText(/Delete this check-in/)).toHaveLength(4))
+    fireEvent.click(screen.getAllByText(/Delete this check-in/)[0]!)
+    expect(screen.getByText('Delete this check-in?')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Seed the demo again' }))
+    await screen.findByText(/The demo history was seeded again/)
+    expect(screen.queryByText('Delete this check-in?')).toBeNull()
+    expect(screen.getAllByText(/Delete this check-in/)).toHaveLength(12)
+  })
+
+  it('keeps a card’s open deletion open while its day is unchanged', async () => {
+    // A reseed on the same day draws the very same days (one seed, one date), and any
+    // reload hands back new objects: the same check-in under the id keeps the
+    // confirmation where it was opened.
+    const demo = demoDays(4, 1)
+    listed(() => demo)
+    render(<App />)
+    fireEvent.click(await screen.findByRole('button', { name: 'The demo' }))
+    await vi.waitFor(() => expect(screen.getAllByText(/Delete this check-in/)).toHaveLength(4))
+    fireEvent.click(screen.getAllByText(/Delete this check-in/)[0]!)
+    listSessions.mockImplementation((id: string) =>
+      Promise.resolve(id === THE_DEMO ? demo.map((r) => ({ ...r })) : []),
+    )
+    reseedDemo.mockResolvedValue(4)
+    fireEvent.click(screen.getByRole('button', { name: 'Seed the demo again' }))
+    await screen.findByText(/The demo history was seeded again/)
+    expect(screen.getByText('Delete this check-in?')).toBeTruthy()
+  })
+
+  it('says which days it replaces before it is pressed, apart from the deletions (review of #264)', async () => {
+    // It does not ask, so the sentence beside it is the asking: which days go, and
+    // that nobody's own check-ins do. Up with the heading, not among the deletions
+    // that do ask first.
+    listed(() => demoDays(4, 1))
+    render(<App />)
+    fireEvent.click(await screen.findByRole('button', { name: 'The demo' }))
+    const button = await screen.findByRole('button', { name: 'Seed the demo again' })
+    const first = deviceDay('2026-09-01T09:00:00.000Z')
+    const last = deviceDay('2026-09-04T09:00:00.000Z')
+    expect(
+      screen.getByText(
+        `Replaces the demo’s 4 days, from ${first} to ${last}, with seeded days drawn ` +
+          'again, ending yesterday. Nobody’s own check-ins are touched.',
+      ),
+    ).toBeTruthy()
+    const before = (other: HTMLElement): boolean =>
+      (button.compareDocumentPosition(other) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0
+    expect(before(screen.getByRole('button', { name: 'Export history…' }))).toBe(true)
+    expect(before(screen.getByRole('button', { name: 'Delete all the demo’s days…' }))).toBe(true)
+    expect(reseedDemo).not.toHaveBeenCalled()
+  })
+
+  it('names one day, or one date, as that', () => {
+    const [one, two, three] = demoDays(3, 1)
+    expect(replacing([one!])).toBe(
+      `Replaces the demo’s day on ${deviceDay(one!.capturedAt)}, with seeded days drawn ` +
+        'again, ending yesterday. Nobody’s own check-ins are touched.',
+    )
+    const sameDay = { ...two!, capturedAt: '2026-09-01T15:00:00.000Z' }
+    expect(replacing([one!, sameDay])).toMatch(
+      new RegExp(`^Replaces the demo’s 2 days, on ${deviceDay(one!.capturedAt)}, with`),
+    )
+    // Whatever order they come in: the earliest and the latest.
+    expect(replacing([three!, one!, two!])).toMatch(
+      new RegExp(
+        `from ${deviceDay(one!.capturedAt)} to ${deviceDay(three!.capturedAt)}, with`,
+      ),
+    )
   })
 
   it('is offered for the demo, never for a person', async () => {

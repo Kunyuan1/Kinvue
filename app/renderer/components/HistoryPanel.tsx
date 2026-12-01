@@ -39,6 +39,28 @@ export const deviceDay = (instant: string): string =>
   new Date(instant).toLocaleDateString(undefined, { day: 'numeric', month: 'long' })
 
 /**
+ * What *Seed the demo again* will replace, said before it is pressed, since it does
+ * not ask (KV-113, review of #264): "Replaces the demo's 4 days, from 1 September
+ * to 4 September, with seeded days drawn again, ending yesterday. …", each day as
+ * this device writes it. `sessions` is the demo's, never empty.
+ */
+export function replacing(sessions: readonly SessionRecord[]): string {
+  const at = sessions.map((r) => r.capturedAt).sort()
+  const first = deviceDay(at[0] ?? '')
+  const last = deviceDay(at.at(-1) ?? '')
+  const which =
+    sessions.length === 1
+      ? `the demo’s day on ${first}`
+      : first === last
+        ? `the demo’s ${String(sessions.length)} days, on ${first}`
+        : `the demo’s ${String(sessions.length)} days, from ${first} to ${last}`
+  return (
+    `Replaces ${which}, with seeded days drawn again, ending yesterday. ` +
+    'Nobody’s own check-ins are touched.'
+  )
+}
+
+/**
  * Export, restore and delete (KV-21), at the foot of the dashboard. Shown even
  * with no check-ins: restoring onto a new device starts from an empty history.
  *
@@ -251,6 +273,24 @@ export default function HistoryPanel({
         <p className="mt-2 text-(--color-muted)">{PROTECTION[protection]}</p>
       )}
 
+      {/* An install that seeded once kept that fortnight for good (KV-113): its dates,
+          an older generator's draws, or part of one a failed write left. Up here, not
+          among the deletions, which ask first: this acts at once, so it says beside the
+          button exactly which days it replaces (review of #264). */}
+      {personId === DEMO_PERSON_ID && sessions.length > 0 && (
+        <div className="mt-4">
+          <button
+            type="button"
+            disabled={busy || removing !== null}
+            onClick={() => void reseed()}
+            className={BUTTON}
+          >
+            Seed the demo again
+          </button>
+          <p className="mt-2 text-(--color-muted)">{replacing(sessions)}</p>
+        </div>
+      )}
+
       <div className="mt-4">
         <button
           type="button"
@@ -387,24 +427,6 @@ export default function HistoryPanel({
           >
             Delete {whose.all}&hellip;
           </button>
-          {/* An install that seeded once kept that fortnight for good (KV-113): its
-              dates, an older generator's draws, or part of one a failed write left. */}
-          {personId === DEMO_PERSON_ID && (
-            <div className="mt-4">
-              <button
-                type="button"
-                disabled={busy || removing !== null}
-                onClick={() => void reseed()}
-                className={BUTTON}
-              >
-                Seed the demo again
-              </button>
-              <p className="mt-2 text-(--color-muted)">
-                A fresh fortnight of seeded days, ending yesterday, in place of these.
-                Nobody&rsquo;s check-ins are touched.
-              </p>
-            </div>
-          )}
         </div>
       )}
 

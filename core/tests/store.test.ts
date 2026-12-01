@@ -1289,6 +1289,30 @@ describe('the demo seeded again (KV-113)', () => {
     expect(await store.people()).toEqual(people)
   })
 
+  it('keeps a real person’s deletions through the rewrite (KV-21, review of #264)', async () => {
+    // The file is written again whole: a deleted check-in and a deleted person must
+    // stay deleted after it, whatever comes back.
+    const { path } = await storeIn()
+    const store = createJsonSessionStore(path)
+    const gone = session({ id: 'gone', capturedAt: '2026-08-30T09:00:00.000Z' })
+    await store.append(gone)
+    await store.append(real)
+    await store.remove('test-person', { kind: 'one', id: 'gone' }, new Date('2026-09-02'))
+    const bill = await store.addPerson('Bill')
+    if (!bill.ok) throw new Error('Bill was not added')
+    await store.removePerson(bill.person.id, new Date('2026-09-03'))
+    await store.appendAll(seedDemoHistory(12, september))
+
+    await store.reseedDemo(seedDemoHistory(12, november))
+    expect(await store.append(gone).then(() => store.list('test-person'))).toEqual([real])
+    const written = JSON.parse(await readFile(path, 'utf8')) as {
+      removed?: { id: string }[]
+      removedPeople?: { id: string }[]
+    }
+    expect(written.removed?.map((t) => t.id)).toEqual(['gone'])
+    expect(written.removedPeople?.map((t) => t.id)).toEqual([bill.person.id])
+  })
+
   it('completes a fortnight a failed write left part of (KV-228)', async () => {
     const { path } = await storeIn()
     const store = createJsonSessionStore(path)
@@ -1353,6 +1377,47 @@ describe('the demo seeded again (KV-113)', () => {
       // Under a real person's id: the demo's id is refused by `admits` already.
       await expect(store.reseedDemo([...seedDemoHistory(12, november), real])).rejects.toThrow(
         /The check-in real is not seeded, so the demo was not seeded again\. Nothing has been changed\./,
+      )
+      expect(await readFile(path, 'utf8')).toBe(before)
+    })
+
+    it('refuses unless every day goes in, so the demo is never left with fewer (review of #264)', async () => {
+      // A tombstone under a seeded id: `remove` leaves none, so only a file the store
+      // did not write holds one. Turned away, that day would have left the demo short,
+      // said as seeded again.
+      const { path } = await storeIn()
+      await mkdir(dirname(path), { recursive: true })
+      const fresh = seedDemoHistory(12, november)
+      const tombstone = { id: fresh[0]!.id, personId: DEMO_PERSON_ID, removedAt: '2026-10-01T09:00:00.000Z' }
+      await writeFile(
+        path,
+        JSON.stringify({ version: 1, sessions: seedDemoHistory(12, september), removed: [tombstone] }),
+        'utf8',
+      )
+      const store = createJsonSessionStore(path)
+      // Read once first: a version 1 file is brought up to date on its first read.
+      expect(await store.list(DEMO_PERSON_ID)).toHaveLength(12)
+      const before = await readFile(path, 'utf8')
+      await expect(store.reseedDemo(fresh)).rejects.toThrow(
+        `The seeded day ${fresh[0]!.id} could not go in, so the demo was not seeded again. ` +
+          'Nothing has been changed.',
+      )
+      expect(await readFile(path, 'utf8')).toBe(before)
+      // A repeat in the batch is turned away the same way.
+      await expect(store.reseedDemo([...fresh.slice(1), fresh[1]!])).rejects.toThrow(/could not go in/)
+      expect(await readFile(path, 'utf8')).toBe(before)
+    })
+
+    it('refuses a seeded day under anyone but the demo, the shape from before KV-18 (review of #264)', async () => {
+      const { path } = await storeIn()
+      const store = createJsonSessionStore(path)
+      await store.appendAll(seedDemoHistory(12, september))
+      const before = await readFile(path, 'utf8')
+      const fresh = seedDemoHistory(12, november)
+      const underAnn = fresh.map((r, i) => (i === 3 ? { ...r, personId: 'p-ann' } : r))
+      await expect(store.reseedDemo(underAnn)).rejects.toThrow(
+        `The seeded day ${fresh[3]!.id} is not under the demo's id, so the demo was not seeded ` +
+          'again. Nothing has been changed.',
       )
       expect(await readFile(path, 'utf8')).toBe(before)
     })

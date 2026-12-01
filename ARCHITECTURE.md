@@ -1262,21 +1262,29 @@ its dates, the generator it was drawn by (a demo seeded before KV-101 keeps a wo
 again*, on the demo's own days, puts a fortnight drawn now in their place, in one write
 (`reseedDemo`). It is the one call that deletes without asking, so the store holds it to
 seeded days both ways: it refuses, changing nothing, unless every day coming in is seeded
-and every day the demo has is too. The demo takes no reading (`admits`), so the second
-check is for a file the store did not write; it is what keeps a measured check-in out of
-reach. Every seeded day goes, whatever id it was written under, since `ownerOf` reads
-them all as the demo's, and none leaves a tombstone, as `remove` leaves none for one. The
-caregiver chooses it; nothing reseeds an old demo for them, so `core/tests/seed.test.ts`
-still re-scores the fortnight installs already hold.
+and under the demo's own id, and every day the demo has is seeded too. The demo takes no
+reading (`admits`), so that last check is for a file the store did not write; it is what
+keeps a measured check-in out of reach. It also refuses unless every new day goes in: one
+turned away, by a tombstone only a hand-written file could hold or a repeat in the batch,
+would leave the demo fewer days than it had, said as seeded again (review of #264). Every
+seeded day goes, whatever id it was written under, since `ownerOf` reads them all as the
+demo's, and none leaves a tombstone, as `remove` leaves none for one.
+
+Because it does not ask, the button sits with the demo's heading rather than among the
+deletions, which do, and says beside it which days it replaces. Its ids come back as
+other days, so a card's open deletion is tied to the record, not the id, and closes when
+another day takes it. The caregiver chooses it; nothing reseeds an old demo for them, so
+`core/tests/seed.test.ts` still re-scores the fortnight installs already hold.
 
 **One limit, accepted.** The ceiling does more than stop amber cards: it stops signals
 *stacking*. No seeded day fires three rules (excluding `poor-sleep`), and poor sleep with
 pain never appears beside anything else, since 0.45 plus the lightest other rule is
-already over 0.5. So the demo shows at most two signals on a day — about one such day a fortnight counting `poor-sleep`, about one in three
-fortnights without it — and never the near-miss that sums several just under the
-threshold. The full combination the app exists to catch was already off
-limits — it would be `elevated` — and the demo's job is unremarkable weeks, so that cost is
-accepted rather than engineered around; a real capture is where the summing shows.
+already over 0.5. So the demo shows at most two signals on a day — about one such day a
+fortnight counting `poor-sleep`, about one in three fortnights without it — and never the
+near-miss that sums several just under the threshold. The full combination the app exists
+to catch was already off limits — it would be `elevated` — and the demo's job is
+unremarkable weeks, so that cost is accepted rather than engineered around; a real
+capture is where the summing shows.
 
 **Seeded verdicts are computed when shown, not stored** (KV-103). `withSeededVerdicts`
 scores each seeded record as the dashboard renders it, the way `submit` scores a real
