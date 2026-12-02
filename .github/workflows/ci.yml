@@ -10,9 +10,10 @@ jobs:
     name: Checks (lint + typecheck + test + build)
     runs-on: ubuntu-latest
     env:
-      # CI builds the bundles but never launches the app, and the Electron
+      # This job builds the bundles but never launches the app, and the Electron
       # binary is ~100 MB. Skipping the download takes the install from minutes
-      # to seconds. Remove this the moment a job actually runs Electron.
+      # to seconds. The one job that runs Electron, electron-bump below, downloads
+      # it only when a bump calls for it (KV-127).
       ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
     steps:
       - uses: actions/checkout@v7
@@ -57,3 +58,59 @@ jobs:
       - run: node --version
       - run: npm ci
       - run: npm test
+
+  # Every other job skips the Electron binary, so a green check on an Electron or
+  # SDK bump proved nothing about the app starting (KV-127). This one boots the
+  # real binary and loads the SDK's native runtime in it, only when the lockfile
+  # moves either, or koffi beneath the SDK. It also runs when this file or a
+  # script it runs changes, so a change to the check is checked. That includes
+  # Dependabot's monthly action bumps, which rewrite this job's own `uses:`
+  # lines: about a minute each, most of it the install (review of #266). On any
+  # other PR it stops after the gate, in seconds.
+  #
+  # It proves a load, not a capture: there is no camera and no key here, and the
+  # SDK contacts Presage on every capture (KV-65). README's two levels still say
+  # what a person must check by hand.
+  electron-bump:
+    name: Electron or SDK bump boots
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+
+      # The base commit alone, not the history: the gate reads its lockfile and
+      # diffs its tree against HEAD's, and neither needs anything in between.
+      - run: git fetch --no-tags --depth=1 origin "$BASE"
+
+      # Node only, before any install: the script imports nothing else. Run with
+      # Node's type stripping; app/ has no "type" field, so Node says it reparsed
+      # the file as a module unless told not to.
+      - id: gate
+        run: node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON app/scripts/bump-check.ts gate "$BASE"
+
+      # No ELECTRON_SKIP_BINARY_DOWNLOAD here, on purpose.
+      - if: steps.gate.outputs.boot == 'true'
+        run: npm ci
+
+      # Electron's own DEPS at the old and new tag: which of KV-145's levels the
+      # bump needs, and a failure when its Node is not the one tests/pins.test.ts
+      # records (KV-159). Needs no binary.
+      - if: steps.gate.outputs.boot == 'true'
+        run: node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON app/scripts/bump-check.ts runtime "$BASE"
+
+      # The binary itself, as the app's main process, loading the SDK as the main
+      # bundle does at startup. xvfb because Electron wants a display even with no
+      # window; --no-sandbox because the runner's kernel refuses Chromium's.
+      # --no, because under CI npx would otherwise fetch the latest Electron if
+      # the workspace's were not found, and boot that instead (review of #266).
+      # The -- is needed with it: without it npx reads --no-sandbox as its own
+      # option, and Electron starts sandboxed and aborts on the runner.
+      - if: steps.gate.outputs.boot == 'true'
+        working-directory: app
+        run: xvfb-run --auto-servernum npx --no -- electron --no-sandbox scripts/sdk-smoke.cjs

@@ -195,9 +195,10 @@ describe('the declared Node range (KV-134)', () => {
  * here (review of #153), and a reader can always tell which Electron the
  * ceiling describes (review of #160). Package metadata does not record the
  * Node — `node_modules/electron` has no Node version, and no binary until
- * first use — so a unit test cannot read it, and CI would have to fetch the
- * binary (KV-127). The binary can, and README's Electron-bump launch reads it
- * there and compares it with these.
+ * first use — so a unit test cannot read it. On a bump, CI reads it from
+ * Electron's `DEPS` and fails when it is not these (KV-127,
+ * `app/scripts/bump-check.ts`, which reads them here as text). README's
+ * Electron-bump launch reads it from the binary as well, which is what ships.
  *
  * `TYPES_NODE_READ_FROM` is recorded, not asserted equal to the pin. It stays
  * true when a later Electron leaves the Node where it was — these were read
