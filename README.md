@@ -477,7 +477,7 @@ KINVUE_RELAY_DATA=/var/lib/kinvue/relay.json node main.js start
   encrypted backups, and restoring only the newest; how long the log is kept, since it
   shows when check-ins arrive; and whether it sits behind a reverse proxy, where the
   relay counts failed attempts by the proxy's address, so a stranger's failures close
-  pairing to everyone and a limit at the proxy does not change that
+  pairing to everyone and a limit at the proxy does not change that until #268
   (`ARCHITECTURE.md`, *Threat model*).
 
 What it keeps, and for how long, is fixed in code — in `core/sync/protocol.ts`, where both
