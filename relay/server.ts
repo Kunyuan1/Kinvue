@@ -51,10 +51,12 @@ import type { RelayStore, Role } from './store'
  * cannot be sent again. Nonces are kept in memory only: a restart forgets them, so a
  * request captured in the five minutes before one could be replayed once after it. Every
  * write it could make is idempotent — an envelope already held, an ack already taken, a
- * viewer already ended — except a fetch that finds envelopes waiting, which records one
- * delivery that did not happen. Small, but it lands in the access history a person reads
- * to judge who is looking (review of #216), so #40's wording for that history should not
- * present it as exact.
+ * viewer already ended, a fetch of what was already handed over, which the file keeps
+ * (KV-224) — except a fetch that finds envelopes posted since it was captured. Those are
+ * handed, sealed, to whoever replayed it, and recorded as a delivery at the replay's time;
+ * the viewer's own fetch of them later may then go unrecorded (KV-233). Small, but it
+ * lands in the access history a person reads to judge who is looking (review of #216), so
+ * #40's wording for that history should not present it as exact.
  *
  * **A viewer reaches only its own mailbox.** It is named by the key that signed, never by
  * anything in the request, so there is no way to ask for another's (KV-31: viewers cannot

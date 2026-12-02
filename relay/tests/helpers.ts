@@ -33,6 +33,8 @@ export interface Call {
   signedBody?: unknown
   /** Signed over this path, sent to the real one: a signature moved to another route. */
   signedPath?: string
+  /** Sent beside the signing headers, unsigned: what a reverse proxy would add. */
+  headers?: Record<string, string>
 }
 
 export interface Answer {
@@ -58,6 +60,7 @@ export async function call(base: string, who: Identity, request: Call): Promise<
   const res = await fetch(base + request.path, {
     method: request.method,
     headers: {
+      ...request.headers,
       [HEADERS.key]: who.key,
       [HEADERS.at]: String(at),
       [HEADERS.nonce]: nonce,

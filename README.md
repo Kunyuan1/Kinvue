@@ -475,8 +475,10 @@ KINVUE_RELAY_DATA=/var/lib/kinvue/relay.json node main.js start
   model was revisited against the relay as built (KV-233), and its rows T17 to T21 say
   what that puts on #46: the token's file on Windows, where a mode protects nothing;
   encrypted backups, and restoring only the newest; how long the log is kept, since it
-  shows when check-ins arrive; and, behind a reverse proxy, a limit by the real address
-  so a stranger cannot close pairing to everyone (`ARCHITECTURE.md`, *Threat model*).
+  shows when check-ins arrive; and whether it sits behind a reverse proxy, where the
+  relay counts failed attempts by the proxy's address, so a stranger's failures close
+  pairing to everyone and a limit at the proxy does not change that
+  (`ARCHITECTURE.md`, *Threat model*).
 
 What it keeps, and for how long, is fixed in code — in `core/sync/protocol.ts`, where both
 ends of the protocol read it, or in `relay/server.ts` for what only the relay enforces:
