@@ -1,6 +1,6 @@
 // Run by Electron itself, as its main process (KV-127):
 //
-//   npx --no electron scripts/sdk-smoke.cjs        (from app/; CI adds --no-sandbox, under xvfb-run)
+//   npx --no -- electron scripts/sdk-smoke.cjs     (from app/; CI adds --no-sandbox, under xvfb-run)
 //
 // Loads the SmartSpectra SDK the way the app's main bundle does at startup —
 // statically, both entries `app/main/vitals.ts` imports, so koffi loads the

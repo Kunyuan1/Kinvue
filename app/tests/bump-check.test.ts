@@ -238,7 +238,7 @@ describe('the job in CI (KV-127)', () => {
       /if: steps\.gate\.outputs\.boot == 'true'\n\s+run: node [^\n]*app\/scripts\/bump-check\.ts runtime "\$BASE"/,
     )
     expect(job).toMatch(
-      /if: steps\.gate\.outputs\.boot == 'true'\n\s+working-directory: app\n\s+run: xvfb-run [^\n]*npx --no electron [^\n]*scripts\/sdk-smoke\.cjs/,
+      /if: steps\.gate\.outputs\.boot == 'true'\n\s+working-directory: app\n\s+run: xvfb-run [^\n]*npx --no -- electron --no-sandbox scripts\/sdk-smoke\.cjs/,
     )
   })
 })

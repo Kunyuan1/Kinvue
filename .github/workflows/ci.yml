@@ -109,6 +109,8 @@ jobs:
       # window; --no-sandbox because the runner's kernel refuses Chromium's.
       # --no, because under CI npx would otherwise fetch the latest Electron if
       # the workspace's were not found, and boot that instead (review of #266).
+      # The -- is needed with it: without it npx reads --no-sandbox as its own
+      # option, and Electron starts sandboxed and aborts on the runner.
       - if: steps.gate.outputs.boot == 'true'
         working-directory: app
-        run: xvfb-run --auto-servernum npx --no electron --no-sandbox scripts/sdk-smoke.cjs
+        run: xvfb-run --auto-servernum npx --no -- electron --no-sandbox scripts/sdk-smoke.cjs
