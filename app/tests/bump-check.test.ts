@@ -3,12 +3,15 @@ import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import {
   CHECK_FILES,
+  captureNeededFor,
+  electronIn,
   levelFor,
   moved,
   nodeMismatch,
   pinsOf,
   recordedNode,
   runtimeOf,
+  worthRetrying,
   type Runtime,
 } from '../scripts/bump-check'
 
@@ -27,7 +30,7 @@ const lock = (packages: Record<string, { version?: unknown }>): unknown => ({
 })
 
 describe('which packages boot Electron when they move', () => {
-  it('reads Electron and every @smartspectra package, and nothing else', () => {
+  it('reads Electron, every @smartspectra package and koffi, and nothing else', () => {
     expect(
       pinsOf(
         lock({
@@ -36,14 +39,20 @@ describe('which packages boot Electron when they move', () => {
           'node_modules/@smartspectra/node-sdk-linux-x64': { version: '3.3.0' },
           'node_modules/electron-vite': { version: '5.0.0' },
           'node_modules/koffi': { version: '2.14.0' },
-          // A copy nested under another package is not the one the app loads.
+          'node_modules/protobufjs': { version: '7.6.5' },
+          // Left under the app's workspace, it is the copy the app loads.
+          'app/node_modules/electron': { version: '44.10.3' },
+          // A copy nested under another package is not.
           'node_modules/something/node_modules/electron': { version: '1.0.0' },
+          'relay/node_modules/koffi': { version: '2.15.0' },
         }),
       ),
     ).toEqual({
       'node_modules/electron': '44.10.2',
       'node_modules/@smartspectra/node-sdk': '3.3.0',
       'node_modules/@smartspectra/node-sdk-linux-x64': '3.3.0',
+      'node_modules/koffi': '2.14.0',
+      'app/node_modules/electron': '44.10.3',
     })
   })
 
@@ -60,7 +69,7 @@ describe('which packages boot Electron when they move', () => {
       dependencies: Record<string, string>
       devDependencies: Record<string, string>
     }
-    expect(pins['node_modules/electron']).toBe(app.devDependencies.electron)
+    expect(electronIn(pins)).toBe(app.devDependencies.electron)
     expect(pins['node_modules/@smartspectra/node-sdk']).toBe(
       app.dependencies['@smartspectra/node-sdk'],
     )
@@ -75,10 +84,26 @@ describe('which packages boot Electron when they move', () => {
         'node_modules/@smartspectra/node-sdk-linux-x64': '3.4.0',
       }),
     ).toEqual([
-      { name: '@smartspectra/node-sdk', from: '3.3.0', to: null },
-      { name: '@smartspectra/node-sdk-linux-x64', from: null, to: '3.4.0' },
-      { name: 'electron', from: '44.10.2', to: '44.10.3' },
+      { path: 'node_modules/@smartspectra/node-sdk', name: '@smartspectra/node-sdk', from: '3.3.0', to: null },
+      {
+        path: 'node_modules/@smartspectra/node-sdk-linux-x64',
+        name: '@smartspectra/node-sdk-linux-x64',
+        from: null,
+        to: '3.4.0',
+      },
+      { path: 'node_modules/electron', name: 'electron', from: '44.10.2', to: '44.10.3' },
     ])
+    expect(moved({}, { 'app/node_modules/electron': '44.10.3' })).toEqual([
+      { path: 'app/node_modules/electron', name: 'electron', from: null, to: '44.10.3' },
+    ])
+  })
+
+  it("takes the app workspace's Electron over the root's, when npm leaves one there", () => {
+    expect(electronIn({ 'node_modules/electron': '44.10.2' })).toBe('44.10.2')
+    expect(
+      electronIn({ 'node_modules/electron': '44.10.2', 'app/node_modules/electron': '44.10.3' }),
+    ).toBe('44.10.3')
+    expect(electronIn({ 'node_modules/koffi': '2.16.3' })).toBeUndefined()
   })
 
   it('runs itself when the job or what it runs changes, and each of those exists', () => {
@@ -129,6 +154,37 @@ describe('which of the two levels a bump needs (KV-145)', () => {
   })
 })
 
+describe('the level when the SDK or koffi moves (review of #266)', () => {
+  const m = (name: string, from: string | null, to: string | null) => ({
+    path: `node_modules/${name}`,
+    name,
+    from,
+    to,
+  })
+
+  it('says nothing when only Electron moved, or nothing did', () => {
+    expect(captureNeededFor([])).toBeNull()
+    expect(captureNeededFor([m('electron', '44.10.2', '44.10.3')])).toBeNull()
+  })
+
+  it('names what else moved and asks for the heavier level, whatever Electron did', () => {
+    expect(
+      captureNeededFor([
+        m('@smartspectra/node-sdk', '3.3.0', '3.4.0'),
+        m('electron', '44.10.2', '44.10.3'),
+        m('koffi', '2.16.3', '2.17.0'),
+      ]),
+    ).toBe(
+      'Also moved: @smartspectra/node-sdk 3.3.0 → 3.4.0, koffi 2.16.3 → 2.17.0. Whatever ' +
+        "Electron's level, that needs the heavier one: a real capture with a key, and for an " +
+        "SDK release a check for new network behaviour against README's privacy claims.",
+    )
+    expect(captureNeededFor([m('@smartspectra/node-sdk-win32-x64', null, '3.4.0')])).toMatch(
+      /^Also moved: @smartspectra\/node-sdk-win32-x64 absent → 3\.4\.0\./,
+    )
+  })
+})
+
 describe('the Node tests/pins.test.ts records (KV-159)', () => {
   it('is read from that file, as the one place it is written down', () => {
     const recorded = recordedNode(read('tests/pins.test.ts'))
@@ -148,15 +204,32 @@ describe('the Node tests/pins.test.ts records (KV-159)', () => {
   })
 })
 
+describe('fetching DEPS (review of #266)', () => {
+  it('tries again after a server error or a rate limit, and not after a missing tag', () => {
+    for (const status of [429, 500, 502, 503, 504]) expect(worthRetrying(status), String(status)).toBe(true)
+    for (const status of [400, 403, 404, 410]) expect(worthRetrying(status), String(status)).toBe(false)
+  })
+})
+
 describe('the job in CI (KV-127)', () => {
   const ci = read('.github/workflows/ci.yml')
-  const job = ci.slice(ci.indexOf('\n  electron-bump:'))
+  const start = ci.indexOf('\n  electron-bump:')
+  // To the next job, or the end of the file: a job after this one is not part of it.
+  const next = ci.slice(start + 1).search(/\n {2}[\w-]+:\n/)
+  const job = ci.slice(start, next === -1 ? undefined : start + 1 + next)
+
+  it('is there', () => {
+    expect(start).toBeGreaterThan(-1)
+    expect(job).toMatch(/^\n {2}electron-bump:\n/)
+  })
 
   it('downloads the binary the other jobs skip', () => {
-    expect(job.length).toBeGreaterThan(0)
     // Set as an environment variable; its comment names it to say it is absent.
     expect(job).not.toMatch(/^\s+ELECTRON_SKIP_BINARY_DOWNLOAD:/m)
     expect(ci).toMatch(/^\s+ELECTRON_SKIP_BINARY_DOWNLOAD:/m)
+    // Nor set for the whole workflow, where it would reach this job too: the
+    // only env blocks are a job's or a step's, indented under it.
+    expect(ci).not.toMatch(/^env:/m)
   })
 
   it('runs the gate, the runtime report and the smoke, the last two only past the gate', () => {
@@ -165,7 +238,7 @@ describe('the job in CI (KV-127)', () => {
       /if: steps\.gate\.outputs\.boot == 'true'\n\s+run: node [^\n]*app\/scripts\/bump-check\.ts runtime "\$BASE"/,
     )
     expect(job).toMatch(
-      /if: steps\.gate\.outputs\.boot == 'true'\n\s+working-directory: app\n\s+run: xvfb-run [^\n]*npx electron [^\n]*scripts\/sdk-smoke\.cjs/,
+      /if: steps\.gate\.outputs\.boot == 'true'\n\s+working-directory: app\n\s+run: xvfb-run [^\n]*npx --no electron [^\n]*scripts\/sdk-smoke\.cjs/,
     )
   })
 })

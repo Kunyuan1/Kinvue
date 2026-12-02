@@ -735,11 +735,12 @@ a push to it (KV-54).
   conditions` lists what is held back, when a bump never arrives (see the comment in
   `dependabot.yml`).
 - **A green Dependabot PR has not been run.** Dependabot PRs skip the template's *Ran the
-  app* box. CI launches Electron only when a PR moves it or the SDK in the lockfile, in the
-  *Electron or SDK bump boots* job (KV-127). That job reports the Node and Chromium the
-  old and new Electron vendor, from their `DEPS`, and says which level below applies. It
-  fails when that Node is not the one `tests/pins.test.ts` records, and when the SDK's
-  native runtime does not load under the new binary. It runs on Linux, with no window, no
+  app* box. CI launches Electron only when a PR moves it, the SDK or koffi beneath the SDK
+  in the lockfile, in the *Electron or SDK bump boots* job (KV-127). That job lists what
+  moved, reports the Node and Chromium the old and new Electron vendor, from their `DEPS`,
+  and says which level below applies. It fails when that Node is not the one
+  `tests/pins.test.ts` records, when the binary it booted is not the pinned one, and when
+  the SDK's native runtime does not load under it. It runs on Linux, with no window, no
   camera and no key. So it does not prove that the window draws, that the Windows runtime
   the app ships with loads, or that a capture works. **An Electron bump is always
   launched before merging** (KV-145). Launch it from a separate worktree: the key comes
@@ -793,10 +794,11 @@ a push to it (KV-54).
   and delete the scratch folder.
 
   An SDK bump always needs a real capture, checked for new network behaviour against the
-  privacy claims above, whatever the version. Why each level is enough, and what would
-  make the lighter one stop being enough, is in `ARCHITECTURE.md`. The job's summary
-  gives the `DEPS` comparison; the binary is still what ships, so read it there too, as
-  above.
+  privacy claims above, whatever the version. So does a koffi bump, which the SDK takes
+  as a range: it carries every call into the runtime, and only a capture makes one. Why
+  each level is enough, and what would make the lighter one stop being enough, is in
+  `ARCHITECTURE.md`. The job's summary gives the `DEPS` comparison; the binary is still
+  what ships, so read it there too, as above.
 
   A Dependabot bump that raises a dependency's Node floor fails `tests/pins.test.ts`,
   which holds `engines.node` exactly equal to what the toolchain supports. It cannot be
