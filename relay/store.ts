@@ -408,6 +408,28 @@ async function load(path: string): Promise<RelayState> {
   return parsed as RelayState
 }
 
+/** The check-in device's two keys, or null before one is enrolled. */
+function deviceOf(state: RelayState): Keys | null {
+  if (state.device === null || state.deviceReceiveKey === null) return null
+  return { key: state.device, receiveKey: state.deviceReceiveKey }
+}
+
+/**
+ * A join's answer when it needs nothing written, or null when the pairing is free for
+ * `keys` to take. Gone (expired, closed, or before a device) is `unknown`, whether or not
+ * retention has dropped it yet. Joined already by these same keys is `joined` again
+ * (review of #270): a viewer whose answer was lost asks again with the keys it stored, and
+ * told "taken" it would look exactly like T18's stranger. So `taken` means someone else.
+ */
+function joinOf(state: RelayState, id: string, keys: Keys, at: number): JoinResult | null {
+  const pairing = Object.hasOwn(state.pairings, id) ? state.pairings[id] : undefined
+  const device = deviceOf(state)
+  if (pairing === undefined || pairing.expiresAt <= at || device === null) return { kind: 'unknown' }
+  if (pairing.viewer === null) return null
+  const same = pairing.viewer.key === keys.key && pairing.viewer.receiveKey === keys.receiveKey
+  return same ? { kind: 'joined', device } : { kind: 'taken' }
+}
+
 /** Drops what retention says has gone. True when anything did. */
 function pruned(state: RelayState, at: number): boolean {
   let changed = false
@@ -686,18 +708,26 @@ export function createRelayStore(path: string): RelayStore {
         return { result: { pairing, expiresAt }, then: 'write' }
       }),
 
-    join: (id, keys, at) =>
-      change<JoinResult>(at, (draft) => {
-        const pairing = Object.hasOwn(draft.pairings, id) ? draft.pairings[id] : undefined
-        if (pairing === undefined || draft.device === null || draft.deviceReceiveKey === null) {
-          return { result: { kind: 'unknown' }, then: 'keep' }
-        }
-        if (pairing.viewer !== null) return { result: { kind: 'taken' }, then: 'keep' }
+    /**
+     * Read first, and changed only for a pairing still free (review of #270): a join to one
+     * that is gone or taken is refused without the copies a change makes, and since the
+     * server does not count a taken one (KV-269), nothing else would limit how often that
+     * is asked. The change then checks again, in its turn.
+     */
+    join: async (id, keys, at) => {
+      const read = await view((state) => joinOf(state, id, keys, at))
+      if (read !== null) return read
+      return change<JoinResult>(at, (draft) => {
+        const settled = joinOf(draft, id, keys, at)
+        if (settled !== null) return { result: settled, then: 'keep' }
         if (takenBy(draft, keys, true)) return { result: { kind: 'key-in-use' }, then: 'keep' }
+        const pairing = draft.pairings[id]
+        const device = deviceOf(draft)
+        if (pairing === undefined || device === null) return { result: { kind: 'unknown' }, then: 'keep' }
         pairing.viewer = { key: keys.key, receiveKey: keys.receiveKey }
-        const device = { key: draft.device, receiveKey: draft.deviceReceiveKey }
         return { result: { kind: 'joined', device }, then: 'write' }
-      }),
+      })
+    },
 
     pairing: (id, at) =>
       view((state) => {

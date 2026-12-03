@@ -171,6 +171,19 @@ describe('a viewer, enrolled by a pairing the device confirms (KV-31)', () => {
     expect(gone.status).toBe(404)
   })
 
+  it('answers the viewer who joined again, when they ask again (review of #270)', async () => {
+    // Their answer lost on the way, they ask with the keys they stored. Told "someone
+    // joined it already", they would be T18's stranger's victim, and told not to confirm.
+    await enrolled()
+    const pairing = await open()
+    const viewer = identity()
+    const viewerReceive = receiveKey()
+    const joined = { status: 200, json: { device: { key: device.key, receiveKey: deviceReceive } } }
+    expect(await joinAs(viewer, pairing, viewerReceive)).toEqual(joined)
+    expect(await joinAs(viewer, pairing, viewerReceive)).toEqual(joined)
+    expect((await joinAs(identity(), pairing)).status).toBe(409)
+  })
+
   it('takes one viewer per pairing', async () => {
     await enrolled()
     const pairing = await open()
@@ -376,6 +389,24 @@ describe('what a stranger can reach', () => {
       expect((await enrol(identity(), token)).status).toBe(409)
     }
     expect((await joinAs(identity(), await open())).status).toBe(200)
+  })
+
+  it('does not count a viewer beaten to a pairing (KV-269)', async () => {
+    // Only someone holding the id can be told it was taken, so it is no guess; the one it
+    // would lock out is the viewer who was meant to join, trying again with the one key it
+    // stored (T18, review of #270).
+    await enrolled()
+    const pairing = await open()
+    expect((await joinAs(identity(), pairing)).status).toBe(200)
+    const meant = identity()
+    const meantReceive = receiveKey()
+    for (let i = 0; i < MAX_FAILED_ATTEMPTS + 2; i += 1) {
+      expect(await joinAs(meant, pairing, meantReceive)).toEqual({
+        status: 409,
+        json: { error: 'someone joined it already' },
+      })
+    }
+    expect((await joinAs(meant, await open(), meantReceive)).status).toBe(200)
   })
 })
 

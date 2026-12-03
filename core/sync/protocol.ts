@@ -120,7 +120,12 @@ export interface Opened {
   expiresAt: number
 }
 
-/** POST /v1/pairings/:id/viewer, signed by the joining viewer's signing key. */
+/**
+ * POST /v1/pairings/:id/viewer, signed by the joining viewer's signing key. Asked again with
+ * the same two keys, it is answered again, so a viewer whose answer was lost can ask; 409
+ * means someone else joined (review of #270). A 404 counts against the address as a
+ * guess does, so a client never retries one by itself (ARCHITECTURE.md, T18).
+ */
 export interface Join {
   receiveKey: string
 }

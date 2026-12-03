@@ -553,7 +553,12 @@ export function createRelayServer({
      * whose clock has drifted, better told so every time than locked out. Not what a request
      * the key really signed got wrong in its body, or a conflict it could not have known
      * about: that is a client with a bug, or a household that forgot a device was enrolled,
-     * and locking them out helps no one.
+     * and locking them out helps no one. Nor a pairing someone joined first (KV-269): only
+     * a caller who already holds its id can reach that, so it counts no guessing, and the
+     * one it would count is the viewer who was meant to join, retrying (T18). With nothing
+     * counting it, the store answers it from a read, never a copy of the whole state, so
+     * being asked it without limit costs a signature, a small body and a turn in the
+     * store's queue, as any unknown key's request does (review of #270).
      */
     const failed = (status: number, reason: string): Refusal => {
       attempts.failed(address, now())
@@ -591,7 +596,7 @@ export function createRelayServer({
       if (problem !== null) throw new Refusal(400, problem)
       const result = await store.join(joining, { key, receiveKey: (value as Join).receiveKey }, at)
       if (result.kind === 'unknown') throw failed(404, 'no such pairing')
-      if (result.kind === 'taken') throw failed(409, 'someone joined it already')
+      if (result.kind === 'taken') throw new Refusal(409, 'someone joined it already')
       if (result.kind === 'key-in-use') throw new Refusal(409, 'that key is in use here')
       const joined: Joined = { device: result.device }
       send(res, 200, joined)
