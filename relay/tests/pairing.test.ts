@@ -377,6 +377,18 @@ describe('what a stranger can reach', () => {
     }
     expect((await joinAs(identity(), await open())).status).toBe(200)
   })
+
+  it('does not count a viewer beaten to a pairing (KV-269)', async () => {
+    // Only someone holding the id can be told it was taken, so it is no guess; the one it
+    // would lock out is the viewer who was meant to join, trying again (T18).
+    await enrolled()
+    const pairing = await open()
+    expect((await joinAs(identity(), pairing)).status).toBe(200)
+    for (let i = 0; i < MAX_FAILED_ATTEMPTS + 2; i += 1) {
+      expect((await joinAs(identity(), pairing)).status).toBe(409)
+    }
+    expect((await joinAs(identity(), await open())).status).toBe(200)
+  })
 })
 
 describe('the attempt ledger', () => {
