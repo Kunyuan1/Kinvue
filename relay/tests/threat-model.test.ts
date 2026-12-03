@@ -14,7 +14,13 @@ import {
   isPairingId,
   type Envelope,
 } from '@kinvue/core/sync/protocol'
-import { ATTEMPT_WINDOW_MS, createRelayServer, MAX_FAILED_ATTEMPTS } from '../server'
+import { configFrom } from '../main'
+import {
+  ATTEMPT_WINDOW_MS,
+  createRelayServer,
+  MAX_ADDRESSES_COUNTED,
+  MAX_FAILED_ATTEMPTS,
+} from '../server'
 import { createRelayStore, RELAY_FILE_MODE, type RelayStore } from '../store'
 import { call, identity, listening, receiveKey, sealed, type Answer, type Identity } from './helpers'
 
@@ -85,6 +91,7 @@ describe('the threat model (KV-36), revisited against the relay (KV-233)', () =>
       `${String(MAX_FAILED_ATTEMPTS)} failed attempts from one address inside ` +
         `${String(ATTEMPT_WINDOW_MS / MINUTE_MS)} minutes`,
     )
+    expect(row('T19')).toContain(`past ${String(MAX_ADDRESSES_COUNTED)} addresses`)
     expect(row('T20')).toContain(
       `at most ${String(ENVELOPE_RETENTION_MS / DAY_MS)} days of arrivals and ` +
         `${String(DELIVERY_RETENTION_MS / DAY_MS)} of fetches`,
@@ -178,16 +185,55 @@ describe('the rows, held to a running relay', () => {
     expect(quotedIn(id)).toEqual([await scenarios[id]?.()])
   })
 
-  it('T19: counts every stranger behind a proxy as one address, whatever it forwards', async () => {
-    await store.enrolDevice(device.key, receiveKey(), clock)
-    const pairing = await open()
+  /** Ten strangers' guesses at the token, through a proxy, each from its own address. */
+  async function strangersVia(url: string): Promise<void> {
     for (let i = 0; i < MAX_FAILED_ATTEMPTS; i += 1) {
-      const guess = randomBytes(16).toString('base64url')
-      const refused = await enrol(identity(), guess, { 'x-forwarded-for': `198.51.100.${String(i)}` })
+      const refused = await call(url, identity(), {
+        method: 'POST',
+        path: ROUTES.enrol,
+        body: { token: randomBytes(16).toString('base64url'), receiveKey: receiveKey() },
+        at: clock,
+        headers: { 'x-forwarded-for': `198.51.100.${String(i)}` },
+      })
       expect(refused.status).toBe(401)
     }
+  }
+
+  it('T19: not told the proxy, counts every stranger behind it as one, whatever they forward', async () => {
+    await store.enrolDevice(device.key, receiveKey(), clock)
+    const pairing = await open()
+    await strangersVia(base)
     const household = await joinAs(identity(), pairing, { 'x-forwarded-for': '203.0.113.7' })
     expect(household).toEqual({ status: 429, json: { error: 'too many attempts' } })
+  })
+
+  it('T19: told the proxy by the setting the row names, counts each stranger apart (#268)', async () => {
+    const [setting] = /`(KINVUE_RELAY_\w+)`/.exec(row('T19'))?.slice(1) ?? []
+    // The tests' requests come from 127.0.0.1, which plays the proxy.
+    const config = configFrom({
+      KINVUE_RELAY_DATA: join(dir, 'relay.json'),
+      [setting ?? '']: '127.0.0.1',
+    })
+    if (typeof config === 'string' || config.trustedProxy === null) {
+      throw new Error(`T19 names ${String(setting)}, which the relay does not read as its proxy`)
+    }
+    const proxied = createRelayServer({ store, now: () => clock, trustedProxy: config.trustedProxy })
+    const url = await listening(proxied)
+    try {
+      await store.enrolDevice(device.key, receiveKey(), clock)
+      const pairing = await open()
+      await strangersVia(url)
+      const household = await call(url, identity(), {
+        method: 'POST',
+        path: `${ROUTES.pairings}/${pairing}/viewer`,
+        body: { receiveKey: receiveKey() },
+        at: clock,
+        headers: { 'x-forwarded-for': '203.0.113.7' },
+      })
+      expect(household.status).toBe(200)
+    } finally {
+      await new Promise((resolve) => proxied.close(resolve))
+    }
   })
 })
 

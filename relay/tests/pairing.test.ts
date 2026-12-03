@@ -2,8 +2,8 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { connect } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import type { Server } from 'node:http'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { request, type Server } from 'node:http'
+import { afterEach, beforeEach, describe, expect, it, onTestFinished } from 'vitest'
 import {
   ENDED,
   ENROL_TOKEN_TTL_MS,
@@ -17,14 +17,27 @@ import {
   ATTEMPT_SWEEP_MS,
   ATTEMPT_WINDOW_MS,
   attemptLedger,
+  countedAddress,
+  counterKey,
   createRelayServer,
   CONNECTIONS_CHECK_MS,
+  forwardedAddress,
+  isFrom,
+  MAX_ADDRESSES_COUNTED,
   MAX_FAILED_ATTEMPTS,
   routeOf,
   type LogEntry,
 } from '../server'
 import { createRelayStore, DeviceEnrolledError, type RelayStore } from '../store'
-import { call, identity, listening, receiveKey, sealed, type Identity } from './helpers'
+import {
+  call,
+  identity,
+  listening,
+  receiveKey,
+  sealed,
+  signedHeaders,
+  type Identity,
+} from './helpers'
 
 /**
  * How anyone gets in (KV-39): the check-in device by the household's one-time token, a
@@ -410,6 +423,174 @@ describe('what a stranger can reach', () => {
   })
 })
 
+describe('behind a reverse proxy (KV-268)', () => {
+  /** A relay told `trustedProxy`, on the same store; the tests' requests come from 127.0.0.1. */
+  async function behind(trustedProxy: string, tell?: (line: string) => void): Promise<string> {
+    const relay = createRelayServer({ store, now: () => clock, trustedProxy, tell: tell ?? (() => {}) })
+    const url = await listening(relay)
+    onTestFinished(() => new Promise<void>((resolve) => relay.close(() => resolve())))
+    return url
+  }
+
+  const joinVia = (url: string, pairing: string, from: string) =>
+    call(url, identity(), {
+      method: 'POST',
+      path: `${ROUTES.pairings}/${pairing}/viewer`,
+      body: { receiveKey: receiveKey() },
+      at: clock,
+      headers: { 'x-forwarded-for': from },
+    })
+
+  it('counts each address the trusted proxy forwards apart', async () => {
+    await enrolled()
+    const url = await behind('127.0.0.1')
+    for (let i = 0; i < MAX_FAILED_ATTEMPTS; i += 1) {
+      expect((await joinVia(url, 'ABCDEFGHJK', '198.51.100.9')).status).toBe(404)
+    }
+    const pairing = await open()
+    expect(await joinVia(url, pairing, '198.51.100.9')).toEqual({
+      status: 429,
+      json: { error: 'too many attempts' },
+    })
+    // The household, through the same proxy, from its own address.
+    expect((await joinVia(url, pairing, '203.0.113.7')).status).toBe(200)
+  })
+
+  it('counts one IPv6 subscriber’s addresses as one (review of #271)', async () => {
+    await enrolled()
+    const url = await behind('127.0.0.1')
+    for (let i = 0; i < MAX_FAILED_ATTEMPTS; i += 1) {
+      const from = `2001:db8:1:2:${(i + 1).toString(16)}::1`
+      expect((await joinVia(url, 'ABCDEFGHJK', from)).status).toBe(404)
+    }
+    const pairing = await open()
+    expect((await joinVia(url, pairing, '2001:db8:1:2::ffff')).status).toBe(429)
+    expect((await joinVia(url, pairing, '2001:db8:1:3::1')).status).toBe(200)
+  })
+
+  it('counts by the last of two X-Forwarded-For lines, the proxy’s (review of #271)', async () => {
+    // A stranger sends a line of their own, and the proxy adds one: Node joins the two,
+    // and the stranger's, first, is never the one counted.
+    await enrolled()
+    const url = await behind('127.0.0.1')
+    const path = `${ROUTES.pairings}/ABCDEFGHJK/viewer`
+    const twoLines = (theirs: string) =>
+      new Promise<number>((resolve, reject) => {
+        const body = JSON.stringify({ receiveKey: receiveKey() })
+        const signed = signedHeaders(identity(), { method: 'POST', path, body, at: clock })
+        const headers = {
+          ...Object.fromEntries(signed.map((line) => line.split(': '))),
+          'content-type': 'application/json',
+          'content-length': String(Buffer.byteLength(body)),
+          // An array goes as two lines, as a stranger's and the proxy's would arrive.
+          'x-forwarded-for': [theirs, '198.51.100.9'],
+        }
+        const sent = request(url + path, { method: 'POST', headers }, (res) => {
+          res.resume()
+          res.on('end', () => resolve(res.statusCode ?? 0))
+        })
+        sent.on('error', reject)
+        sent.end(body)
+      })
+    for (let i = 0; i < MAX_FAILED_ATTEMPTS; i += 1) {
+      expect(await twoLines(`192.0.2.${String(i)}`)).toBe(404)
+    }
+    expect(await twoLines('192.0.2.99')).toBe(429)
+    expect((await joinVia(url, await open(), '203.0.113.7')).status).toBe(200)
+  })
+
+  it('does not let a stranger walk round the limit by forwarding a new address each time', async () => {
+    // What the stranger sends comes first; the proxy adds the address it saw them at last.
+    await enrolled()
+    const url = await behind('127.0.0.1')
+    for (let i = 0; i < MAX_FAILED_ATTEMPTS; i += 1) {
+      const from = `192.0.2.${String(i)}, 198.51.100.9`
+      expect((await joinVia(url, 'ABCDEFGHJK', from)).status).toBe(404)
+    }
+    expect((await joinVia(url, await open(), '192.0.2.99, 198.51.100.9')).status).toBe(429)
+  })
+
+  it('says once, and with no address, when the trusted proxy forwards none (review of #271)', async () => {
+    // The setting then changes nothing, and whoever runs the relay would not know.
+    await enrolled()
+    const told: string[] = []
+    const url = await behind('127.0.0.1', (line) => told.push(line))
+    const join = (headers: Record<string, string>) =>
+      call(url, identity(), {
+        method: 'POST',
+        path: `${ROUTES.pairings}/ABCDEFGHJK/viewer`,
+        body: { receiveKey: receiveKey() },
+        at: clock,
+        headers,
+      })
+    // A route that counts nothing does not read who sent it, so tells nothing either.
+    const fetched = await call(url, identity(), { method: 'GET', path: ROUTES.envelopes, at: clock })
+    expect(fetched.status).toBe(401)
+    expect((await join({ 'x-forwarded-for': '203.0.113.7' })).status).toBe(404)
+    expect(told).toEqual([])
+    expect((await join({})).status).toBe(404)
+    expect((await join({ 'x-forwarded-for': 'unknown' })).status).toBe(404)
+    expect(told).toHaveLength(1)
+    expect(told[0]).toMatch(/^A request came through the trusted proxy .* Said once\.$/)
+    expect(told[0]).not.toMatch(/\d+\.\d+\.\d+\.\d+/)
+  })
+
+  it('reads no forwarded address from a request the trusted proxy did not send', async () => {
+    // The relay is told of a proxy elsewhere, so these, from 127.0.0.1, are not its: every
+    // one is counted as 127.0.0.1, whatever it forwards, as with no proxy named at all.
+    await enrolled()
+    const url = await behind('192.0.2.1')
+    for (let i = 0; i < MAX_FAILED_ATTEMPTS; i += 1) {
+      expect((await joinVia(url, 'ABCDEFGHJK', `198.51.100.${String(i)}`)).status).toBe(404)
+    }
+    expect((await joinVia(url, await open(), '203.0.113.7')).status).toBe(429)
+  })
+})
+
+describe('the address a request is counted as (KV-268)', () => {
+  const proxy = isFrom('127.0.0.1')
+
+  it('is the connection’s, when no proxy is trusted, whatever the request forwards', () => {
+    expect(countedAddress('127.0.0.1', '203.0.113.7', null)).toBe('127.0.0.1')
+    expect(countedAddress('::ffff:127.0.0.1', undefined, null)).toBe('127.0.0.1')
+    expect(countedAddress(undefined, '203.0.113.7', proxy)).toBe('unknown')
+  })
+
+  it('is the connection’s, when it is not from the trusted proxy', () => {
+    expect(countedAddress('192.0.2.1', '203.0.113.7', proxy)).toBe('192.0.2.1')
+  })
+
+  it('is the last address forwarded, from the trusted proxy, however its address is written', () => {
+    expect(countedAddress('127.0.0.1', '198.51.100.1, 203.0.113.7', proxy)).toBe('203.0.113.7')
+    expect(countedAddress('::ffff:127.0.0.1', '203.0.113.7', proxy)).toBe('203.0.113.7')
+    expect(countedAddress('127.0.0.1', ['198.51.100.1', '203.0.113.7'], proxy)).toBe('203.0.113.7')
+    expect(countedAddress('127.0.0.1', ' 2001:DB8::1 ', proxy)).toBe('2001:db8::1')
+    expect(countedAddress('::1', '203.0.113.7', isFrom('0:0:0:0:0:0:0:1'))).toBe('203.0.113.7')
+  })
+
+  it('is the proxy’s, shared, when the proxy forwards no address last', () => {
+    for (const forwarded of [undefined, '', 'unknown', '203.0.113.7, ', '203.0.113.7, x']) {
+      expect(countedAddress('127.0.0.1', forwarded, proxy), String(forwarded)).toBe('127.0.0.1')
+    }
+  })
+
+  it('drops a port the proxy wrote beside an address (review of #271)', () => {
+    expect(forwardedAddress('203.0.113.7:51234')).toBe('203.0.113.7')
+    expect(forwardedAddress('[2001:db8::1]:443')).toBe('2001:db8::1')
+    expect(forwardedAddress(' [2001:DB8::1] ')).toBe('2001:db8::1')
+    expect(forwardedAddress('2001:db8::1')).toBe('2001:db8::1')
+    for (const entry of ['unknown', '', '203.0.113.7:', '203.0.113.7:123456', '[unknown]:443']) {
+      expect(forwardedAddress(entry), entry).toBeNull()
+    }
+    const withPort = countedAddress('127.0.0.1', '198.51.100.1, 203.0.113.7:51234', proxy)
+    expect(withPort).toBe('203.0.113.7')
+  })
+
+  it('takes no name for the proxy', () => {
+    expect(() => isFrom('localhost')).toThrow(/not an IP address/)
+  })
+})
+
 describe('the attempt ledger', () => {
   it('forgets an address that failed and never came back (review of #218)', () => {
     // Strangers reach it from as many addresses as they have; one that never returns
@@ -427,6 +608,51 @@ describe('the attempt ledger', () => {
     ledger.failed('198.51.100.1', 0)
     ledger.allowed('203.0.113.1', ATTEMPT_WINDOW_MS - 1)
     expect(ledger.size()).toBe(1)
+  })
+
+  it('counts an IPv6 address by its /64, one subscriber’s (review of #271)', () => {
+    const ledger = attemptLedger()
+    for (let i = 0; i < MAX_FAILED_ATTEMPTS; i += 1) {
+      ledger.failed(`2001:db8:1:2:${(i + 1).toString(16)}::1`, 0)
+    }
+    expect(ledger.size()).toBe(1)
+    expect(ledger.allowed('2001:db8:1:2:ffff:ffff:ffff:ffff', 1)).toBe(false)
+    expect(ledger.allowed('2001:db8:1:3::1', 1)).toBe(true)
+    expect(ledger.allowed('198.51.100.1', 1)).toBe(true)
+  })
+
+  it(`keeps ${MAX_ADDRESSES_COUNTED} addresses apart, and counts the rest as one (review of #271)`, () => {
+    // A stranger with more addresses than that fills it, and is back to sharing one
+    // limit, as everyone behind a proxy did before KV-268: bounded, and fail-closed.
+    const ledger = attemptLedger()
+    const nth = (n: number) => `10.${String(n >> 16)}.${String((n >> 8) & 255)}.${String(n & 255)}`
+    for (let n = 0; n < MAX_ADDRESSES_COUNTED; n += 1) ledger.failed(nth(n), 0)
+    expect(ledger.size()).toBe(MAX_ADDRESSES_COUNTED)
+    for (let n = 0; n < MAX_FAILED_ATTEMPTS; n += 1) {
+      ledger.failed(nth(MAX_ADDRESSES_COUNTED + n), 1)
+    }
+    expect(ledger.size()).toBe(MAX_ADDRESSES_COUNTED + 1)
+    expect(ledger.allowed(nth(MAX_ADDRESSES_COUNTED * 2), 2)).toBe(false)
+    // One it already held is still counted apart.
+    expect(ledger.allowed(nth(0), 2)).toBe(true)
+    // And once the window passes, a new address is counted apart again.
+    const later = ATTEMPT_WINDOW_MS + ATTEMPT_SWEEP_MS
+    expect(ledger.allowed(nth(MAX_ADDRESSES_COUNTED * 2), later)).toBe(true)
+    expect(ledger.size()).toBe(0)
+  })
+
+  it('reads an IPv6 address’s /64 however it is written', () => {
+    const prefix = '2001:db8:1:2::/64'
+    expect(counterKey('2001:db8:1:2:aaaa::1')).toBe(prefix)
+    expect(counterKey('2001:0db8:0001:0002:0000:0000:0000:0001')).toBe(prefix)
+    expect(counterKey('2001:db8:1:2::')).toBe(prefix)
+    expect(counterKey('2001:db8:1:2::1%eth0')).toBe(prefix)
+    expect(counterKey('2001:db8:1::2:3:4:5')).toBe('2001:db8:1:0::/64')
+    expect(counterKey('64:ff9b::192.0.2.1')).toBe('64:ff9b:0:0::/64')
+    expect(counterKey('::1')).toBe('0:0:0:0::/64')
+    expect(counterKey('::')).toBe('0:0:0:0::/64')
+    expect(counterKey('198.51.100.1')).toBe('198.51.100.1')
+    expect(counterKey('unknown')).toBe('unknown')
   })
 })
 

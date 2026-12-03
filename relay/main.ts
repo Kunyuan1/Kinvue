@@ -1,11 +1,11 @@
 import { link, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { uptime } from 'node:os'
 import { isAbsolute } from 'node:path'
-import { isIP } from 'node:net'
+import { BlockList, isIP } from 'node:net'
 import type { AddressInfo } from 'node:net'
 import { pathToFileURL } from 'node:url'
 import { ENROL_TOKEN_TTL_MS } from '@kinvue/core/sync/protocol'
-import { createRelayServer } from './server'
+import { createRelayServer, plainAddress } from './server'
 import { keepToOwnUser } from '@kinvue/core/session/replace'
 import { createRelayStore, DeviceEnrolledError, RELAY_FILE_MODE } from './store'
 
@@ -57,12 +57,22 @@ export interface RelayConfig {
    */
   port: number
   tls: { certFile: string; keyFile: string } | null
+  /** The reverse proxy's address, whose forwarded addresses are counted (KV-268), or null. */
+  trustedProxy: string | null
 }
 
 export const DEFAULT_HOST = '127.0.0.1'
 export const DEFAULT_PORT = 8787
 
 const LOOPBACK = new Set(['127.0.0.1', '::1', 'localhost'])
+
+/**
+ * Every address that is this machine, however it is written (review of #271): compared as
+ * `isFrom` compares the proxy, so a proxy address it would match is never refused here.
+ */
+const THIS_MACHINE = new BlockList()
+THIS_MACHINE.addSubnet('127.0.0.0', 8, 'ipv4')
+THIS_MACHINE.addAddress('::1', 'ipv6')
 
 /** Whether `host` is this machine only. */
 const isLoopback = (host: string): boolean =>
@@ -77,6 +87,11 @@ const isLoopback = (host: string): boolean =>
  * - `KINVUE_RELAY_HOST`, `KINVUE_RELAY_PORT`: where it listens; 127.0.0.1:8787 unless set.
  * - `KINVUE_RELAY_TLS_CERT`, `KINVUE_RELAY_TLS_KEY`: its certificate and key, PEM files.
  *   Both or neither; required off loopback.
+ * - `KINVUE_RELAY_TRUSTED_PROXY`: the reverse proxy's IP address, as the relay sees its
+ *   connections arrive (KV-268). Unset, failures at the open routes are counted by the
+ *   connection's address, the proxy's, and so one limit for everyone behind it. Set, a
+ *   request from that address is counted by the one it forwards. An address, never a
+ *   name: a name would be looked up, and could come to mean another machine.
  */
 export function configFrom(env: Record<string, string | undefined>): RelayConfig | string {
   // Set but empty is refused, never read as unset or as zero (review of #219): it is how a
@@ -88,6 +103,7 @@ export function configFrom(env: Record<string, string | undefined>): RelayConfig
     'KINVUE_RELAY_PORT',
     'KINVUE_RELAY_TLS_CERT',
     'KINVUE_RELAY_TLS_KEY',
+    'KINVUE_RELAY_TRUSTED_PROXY',
   ]
   const empty = named.find((name) => env[name] === '')
   if (empty !== undefined) return `${empty} is set but empty. Give it a value, or unset it.`
@@ -129,7 +145,26 @@ export function configFrom(env: Record<string, string | undefined>): RelayConfig
       '127.0.0.1 behind a reverse proxy that serves HTTPS.'
     )
   }
-  return { dataFile, host, port, tls }
+  const trustedProxy = env.KINVUE_RELAY_TRUSTED_PROXY ?? null
+  if (trustedProxy !== null) {
+    const plain = plainAddress(trustedProxy)
+    if (isIP(plain) === 0) {
+      return (
+        `KINVUE_RELAY_TRUSTED_PROXY is ${trustedProxy}, not an IP address. Give the address ` +
+        "the proxy's connections come from, for example 127.0.0.1."
+      )
+    }
+    // Listening on this machine only, nothing else can connect: a proxy named elsewhere
+    // would never match, and the setting would quietly do nothing.
+    if (isLoopback(host) && !THIS_MACHINE.check(plain, isIP(plain) === 6 ? 'ipv6' : 'ipv4')) {
+      return (
+        `KINVUE_RELAY_TRUSTED_PROXY is ${trustedProxy}, but the relay listens on ${host}, ` +
+        'which only this machine can reach, so no connection can come from it. Give the ' +
+        "address the proxy connects from here, for example 127.0.0.1, or unset it."
+      )
+    }
+  }
+  return { dataFile, host, port, tls, trustedProxy }
 }
 
 /** Another relay holds this file, or might. */
@@ -326,6 +361,7 @@ export async function startRelay(
       store,
       now,
       tls,
+      ...(config.trustedProxy === null ? {} : { trustedProxy: config.trustedProxy }),
       log: (entry) => out.log(JSON.stringify(entry)),
       // A request the relay failed, and a retention run that did (KV-225).
       tell: out.tell,

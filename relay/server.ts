@@ -8,7 +8,7 @@ import {
   type ServerResponse,
 } from 'node:http'
 import { createServer as createTlsServer } from 'node:https'
-import type { Socket } from 'node:net'
+import { BlockList, isIP, type Socket } from 'node:net'
 import {
   checkAck,
   checkEnrol,
@@ -72,14 +72,17 @@ import type { RelayStore, Role } from './store'
  * and an address that fails `MAX_FAILED_ATTEMPTS` times inside `ATTEMPT_WINDOW_MS` is
  * refused until the window passes. Behind a reverse proxy every request has the proxy's
  * address, and the limit is then one for everyone: fail-closed, which is the right way
- * round for the routes that let someone in.
+ * round for the routes that let someone in. Unless the relay is told the proxy's address
+ * (`trustedProxy`, KV-268): then a request from it is counted by the address it forwards,
+ * and a request from anywhere else by its own, whatever it says it forwards.
  *
  * **What it logs** (`log`): each request's method, its route with any id or key left out,
  * its status, and how long it took. Never a body, a key, a header or an address — a log is
  * where health data leaks from first (#46), and these hold nothing that needs one.
  *
  * **What it tells** (`tell`, KV-225): its own failures, for whoever runs it — a request
- * it could not carry out, a retention run that failed. Under the log's rule, and never
+ * it could not carry out, a retention run that failed, and once, a trusted proxy that
+ * forwards no address it can read (KV-268). Under the log's rule, and never
  * for anything a caller did: a request refused, or one cut off before it was whole, is
  * the caller's and tells nothing.
  *
@@ -111,6 +114,15 @@ export const ATTEMPT_WINDOW_MS = 10 * 60 * 1000
  * how often nonces are swept never changes it (second review of #218).
  */
 export const ATTEMPT_SWEEP_MS = 30 * 1000
+
+/**
+ * The most addresses the attempt ledger keeps apart (review of #271). Past it, an address
+ * it does not hold already is counted with every other such address, as one: as everyone
+ * behind a proxy was before KV-268. So a stranger with more addresses than this fills it
+ * and is back to sharing one limit, fail-closed, rather than growing the relay's memory
+ * for as long as they keep sending.
+ */
+export const MAX_ADDRESSES_COUNTED = 10_000
 
 /**
  * How long a request may take to send its headers. The whole request's limit is the
@@ -146,6 +158,12 @@ export interface RelayOptions {
    * terminates TLS (#46).
    */
   tls?: { cert: string | Buffer; key: string | Buffer }
+  /**
+   * The reverse proxy's address, as the relay sees its connections arrive (KV-268). Given,
+   * a request from it at an open route is counted by the address it forwards
+   * (`countedAddress`). Not, every request is counted by its connection's address.
+   */
+  trustedProxy?: string
 }
 
 /** The longest a failure's own words are quoted at, in characters: an error, not a transcript. */
@@ -234,10 +252,36 @@ export function routeOf(path: string): string {
 }
 
 /**
+ * The key an address is counted under (review of #271). An IPv6 address by its /64, which
+ * is how one subscriber is addressed: a home connection holds 2^64 of them, so counted one
+ * by one, a single line would never be locked out, and would add a key with every try.
+ * An IPv4 address, or anything else, as itself.
+ */
+export function counterKey(address: string): string {
+  if (isIP(address) !== 6) return address
+  // Only the first four groups are kept, and a dotted tail lies in the last two.
+  const [bare = ''] = address.split('%')
+  const [head = '', tail] = bare.replace(/\d{1,3}(?:\.\d{1,3}){3}$/, '0:0').split('::')
+  const heads = head === '' ? [] : head.split(':')
+  const tails = tail === undefined || tail === '' ? [] : tail.split(':')
+  const groups =
+    tail === undefined
+      ? heads
+      : [...heads, ...Array<string>(8 - heads.length - tails.length).fill('0'), ...tails]
+  const prefix = groups.slice(0, 4).map((group) => parseInt(group, 16).toString(16))
+  return `${prefix.join(':')}::/64`
+}
+
+/** Where the failures of addresses past `MAX_ADDRESSES_COUNTED` are counted, together. */
+const PAST_THE_CEILING = 'past the ceiling'
+
+/**
  * Failed attempts at the open routes, by address, inside the window. Strangers reach it by
  * design, from as many addresses as they like, so it is swept of every address whose
  * failures have all aged out — every `ATTEMPT_SWEEP_MS`, as the nonce ledger is — and not
- * only when that address comes back (review of #218). Exported for its test.
+ * only when that address comes back (review of #218); an IPv6 address is counted by its
+ * /64, and it holds at most `MAX_ADDRESSES_COUNTED` apart (review of #271). Exported for
+ * its test.
  */
 export function attemptLedger() {
   const failures = new Map<string, number[]>()
@@ -256,15 +300,92 @@ export function attemptLedger() {
     else failures.set(address, kept)
     return kept
   }
+  /** An address's key: its own, or past the ceiling, the one they all share. */
+  const keyOf = (address: string, now: number): string => {
+    sweep(now)
+    const key = counterKey(address)
+    return failures.has(key) || failures.size < MAX_ADDRESSES_COUNTED ? key : PAST_THE_CEILING
+  }
   return {
     allowed: (address: string, now: number): boolean =>
-      recent(address, now).length < MAX_FAILED_ATTEMPTS,
+      recent(keyOf(address, now), now).length < MAX_FAILED_ATTEMPTS,
     failed: (address: string, now: number): void => {
-      failures.set(address, [...recent(address, now), now])
+      const key = keyOf(address, now)
+      failures.set(key, [...recent(key, now), now])
     },
     /** How many addresses it holds. */
     size: (): number => failures.size,
   }
+}
+
+/** An address as one ledger key: an IPv4 address mapped into IPv6 is the IPv4 address. */
+export function plainAddress(address: string): string {
+  const lower = address.trim().toLowerCase()
+  return /^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/.exec(lower)?.[1] ?? lower
+}
+
+/**
+ * Whether a connection's address is `proxy`, however either is written: mapped or not,
+ * IPv6 compressed or not. Throws for a `proxy` that is not an IP address, which
+ * `relay/main.ts` refuses before it gets here.
+ */
+export function isFrom(proxy: string): (address: string) => boolean {
+  const familyOf = (address: string) => (isIP(address) === 6 ? 'ipv6' : 'ipv4')
+  const named = plainAddress(proxy)
+  if (isIP(named) === 0) throw new Error(`The trusted proxy ${proxy} is not an IP address.`)
+  const list = new BlockList()
+  list.addAddress(named, familyOf(named))
+  return (address) => {
+    const plain = plainAddress(address)
+    return isIP(plain) !== 0 && list.check(plain, familyOf(plain))
+  }
+}
+
+/**
+ * Who a request at an open route is counted as (KV-268). Its connection's address, unless
+ * that is the trusted proxy's: then the last address in `X-Forwarded-For`, which is the
+ * one the proxy itself added for the connection it took. Anything before it was sent by
+ * the client, which could name any address it liked and so walk round the limit.
+ *
+ * The header is read only from the trusted proxy, never from anyone else, for the same
+ * reason. And from the proxy, a header missing or with no address last is counted as the
+ * proxy, as every request was before: shared, and so fail-closed, and said once. One proxy
+ * only: a chain of them would need the relay to trust each hop, and #46 sets up one.
+ *
+ * **This trusts the proxy to write that last address itself** (review of #271). One that
+ * passes the client's header through unchanged — nginx's default, unless told
+ * `proxy_set_header X-Forwarded-For $remote_addr;` — hands the client the choice, and the
+ * relay cannot tell the difference: that fails open (T19). So does any account on the
+ * proxy's machine, which can connect as the proxy does.
+ */
+export function countedAddress(
+  remote: string | undefined,
+  forwarded: string | string[] | undefined,
+  fromProxy: ((address: string) => boolean) | null,
+  unread: () => void = () => {},
+): string {
+  if (remote === undefined) return 'unknown'
+  const own = plainAddress(remote)
+  if (fromProxy === null || !fromProxy(remote)) return own
+  // Node joins a repeated X-Forwarded-For with ', '; an array is joined the same way.
+  const header = Array.isArray(forwarded) ? forwarded.join(',') : (forwarded ?? '')
+  const last = forwardedAddress(header.split(',').at(-1) ?? '')
+  if (last !== null) return last
+  unread()
+  return own
+}
+
+/**
+ * One entry of `X-Forwarded-For` as an address, or null when it is none. Some proxies
+ * write the client's port beside it (review of #271): `203.0.113.7:51234`, or
+ * `[2001:db8::1]:443`. The port is dropped, never counted.
+ */
+export function forwardedAddress(entry: string): string | null {
+  const trimmed = entry.trim()
+  const bracketed = /^\[([^\]]+)\](?::\d{1,5})?$/.exec(trimmed)?.[1]
+  const withPort = /^(\d{1,3}(?:\.\d{1,3}){3}):\d{1,5}$/.exec(trimmed)?.[1]
+  const plain = plainAddress(bracketed ?? withPort ?? trimmed)
+  return isIP(plain) === 0 ? null : plain
 }
 
 /** A request's signing headers, read and checked for shape and time. */
@@ -457,9 +578,27 @@ export function createRelayServer({
   tell = () => {},
   headersTimeoutMs = HEADERS_TIMEOUT_MS,
   tls,
+  trustedProxy,
 }: RelayOptions): Server {
   const fresh = nonceLedger()
   const attempts = attemptLedger()
+  const fromProxy = trustedProxy === undefined ? null : isFrom(trustedProxy)
+  /**
+   * The trusted proxy forwarded no address the relay can read (review of #271): told
+   * once, since the setting then changes nothing and whoever runs the relay believes it
+   * does. Under the log's rule, it names no address.
+   */
+  let toldUnread = false
+  const unread = (): void => {
+    if (toldUnread) return
+    toldUnread = true
+    say(
+      () =>
+        'A request came through the trusted proxy (KINVUE_RELAY_TRUSTED_PROXY) with no ' +
+        'address last in X-Forwarded-For, so it was counted as the proxy, one limit for ' +
+        'everyone behind it. Check that the proxy sets the header. Said once.',
+    )
+  }
 
   /**
    * What a request says about who sent it and when, checked before a byte of its body is
@@ -543,7 +682,10 @@ export function createRelayServer({
     const path = (req.url ?? '').split('?')[0] ?? ''
     const joining = /^\/v1\/pairings\/([^/]+)\/viewer$/.exec(path)?.[1]
     const open = req.method === 'POST' && (path === ROUTES.enrol || joining !== undefined)
-    const address = req.socket.remoteAddress ?? 'unknown'
+    // Only the open routes count anything, so only they read who a request is from.
+    const address = open
+      ? countedAddress(req.socket.remoteAddress, req.headers['x-forwarded-for'], fromProxy, unread)
+      : ''
     if (open && !attempts.allowed(address, now())) throw new Refusal(429, 'too many attempts')
     /**
      * A refusal at an open route, counted against its address. What counts (reviews of
