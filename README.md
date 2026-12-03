@@ -471,9 +471,14 @@ KINVUE_RELAY_DATA=/var/lib/kinvue/relay.json node main.js start
   Wi-Fi mid-upload — says nothing here. A pipe closed behind either stream loses its lines
   and does not stop the relay.
 - **Running it for real is #46's**: backups, monitoring, a breach plan, and an owner. The
-  household runs it for itself, and ideally not on a viewer's machine (KV-35). Hardening
-  that is known to be owed before then is KV-226, and the threat model is to be revisited
-  now that the relay exists (KV-233).
+  household runs it for itself, and ideally not on a viewer's machine (KV-35). The threat
+  model was revisited against the relay as built (KV-233), and its rows T17 to T21 say
+  what that puts on #46: the token's file on Windows, where a mode protects nothing;
+  encrypted backups, and restoring only the newest; how long the log is kept, since it
+  shows when check-ins arrive; and whether it sits behind a reverse proxy, where the
+  relay counts failed attempts by the proxy's address, so a stranger's failures close
+  pairing to everyone and a limit at the proxy does not change that until #268
+  (`ARCHITECTURE.md`, *Threat model*).
 
 What it keeps, and for how long, is fixed in code — in `core/sync/protocol.ts`, where both
 ends of the protocol read it, or in `relay/server.ts` for what only the relay enforces:
