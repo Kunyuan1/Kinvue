@@ -555,7 +555,10 @@ export function createRelayServer({
      * about: that is a client with a bug, or a household that forgot a device was enrolled,
      * and locking them out helps no one. Nor a pairing someone joined first (KV-269): only
      * a caller who already holds its id can reach that, so it counts no guessing, and the
-     * one it would count is the viewer who was meant to join, retrying (T18).
+     * one it would count is the viewer who was meant to join, retrying (T18). With nothing
+     * counting it, the store answers it from a read, never a copy of the whole state, so
+     * being asked it without limit costs a signature, a small body and a turn in the
+     * store's queue, as any unknown key's request does (review of #270).
      */
     const failed = (status: number, reason: string): Refusal => {
       attempts.failed(address, now())

@@ -627,3 +627,55 @@ describe('the file', () => {
     await rm(dir, { force: true })
   })
 })
+
+describe('a join (review of #270)', () => {
+  /** How many whole copies of the state `run` made: only a change makes them. */
+  async function copiesIn(run: () => Promise<unknown>): Promise<number> {
+    const copy = vi.spyOn(globalThis, 'structuredClone')
+    try {
+      await run()
+      return copy.mock.calls.length
+    } finally {
+      copy.mockRestore()
+    }
+  }
+
+  it('refuses a pairing that is gone or taken without copying the state', async () => {
+    // Nothing counts a taken one (KV-269), so it must be cheap to be asked again and again.
+    const store = await enrolled()
+    const { pairing, expiresAt } = await store.openPairing(T0)
+    const first = { key: identity().key, receiveKey: receiveKey() }
+    expect((await store.join(pairing, first, T0)).kind).toBe('joined')
+    const other = { key: identity().key, receiveKey: receiveKey() }
+    expect(await copiesIn(() => store.join(pairing, other, T0))).toBe(0)
+    expect(await store.join(pairing, other, T0)).toEqual({ kind: 'taken' })
+    expect(await copiesIn(() => store.join('ABCDEFGHJK', other, T0))).toBe(0)
+    // Expired, though retention has not dropped it yet.
+    expect(await store.join(pairing, other, expiresAt)).toEqual({ kind: 'unknown' })
+  })
+
+  it('still takes a free pairing by a change, which checks it again', async () => {
+    const store = await enrolled()
+    const { pairing } = await store.openPairing(T0)
+    const keys = { key: identity().key, receiveKey: receiveKey() }
+    expect(await copiesIn(() => store.join(pairing, keys, T0))).toBeGreaterThan(0)
+    expect((await store.pairing(pairing, T0))?.viewer).toEqual(keys)
+  })
+
+  it('answers the same keys again with the device’s, and anyone else as taken', async () => {
+    // A viewer whose answer was lost asks again with the keys it stored. Told "taken", they
+    // would look exactly like T18's stranger, and #42 says that means "do not confirm".
+    const store = createRelayStore(path)
+    const deviceKeys = { key: device, receiveKey: receiveKey() }
+    await store.enrolDevice(deviceKeys.key, deviceKeys.receiveKey, T0)
+    const { pairing } = await store.openPairing(T0)
+    const keys = { key: identity().key, receiveKey: receiveKey() }
+    const joined = { kind: 'joined', device: deviceKeys }
+    expect(await store.join(pairing, keys, T0)).toEqual(joined)
+    expect(await store.join(pairing, keys, T0 + 1)).toEqual(joined)
+    // Their signing key with another receiving key is not the viewer the pairing holds.
+    const changed = { key: keys.key, receiveKey: receiveKey() }
+    expect(await store.join(pairing, changed, T0)).toEqual({ kind: 'taken' })
+    expect((await store.pairing(pairing, T0))?.viewer).toEqual(keys)
+  })
+})
