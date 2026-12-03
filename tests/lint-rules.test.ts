@@ -129,6 +129,16 @@ const ENABLED_FOR_JS = [
 /** The `core/` guard, on top of the above (KV-15, KV-129). */
 const ENABLED_IN_CORE = ['no-restricted-imports', 'no-restricted-syntax']
 
+/**
+ * `app/main`'s own, on top of the above: its IPC and window guard (KV-29), and the two
+ * type-aware rules for its promises (KV-135), the only rules anywhere that need types.
+ */
+const ENABLED_IN_MAIN = [
+  'no-restricted-syntax',
+  '@typescript-eslint/no-floating-promises',
+  '@typescript-eslint/no-misused-promises',
+]
+
 const eslint = new ESLint()
 
 /**
@@ -159,7 +169,8 @@ async function enabled(filePath: string): Promise<Set<string>> {
 describe('the enabled lint rule set (KV-134)', () => {
   it.each([
     ['core/', 'core/session/__lint_probe__.ts', [...ENABLED_FOR_TS, ...ENABLED_IN_CORE]],
-    ['app/main', 'app/main/__lint_probe__.ts', ENABLED_FOR_TS],
+    ['app/main', 'app/main/__lint_probe__.ts', [...ENABLED_FOR_TS, ...ENABLED_IN_MAIN]],
+    ['a folder in app/main', 'app/main/remote/__lint_probe__.ts', [...ENABLED_FOR_TS, ...ENABLED_IN_MAIN]],
     ['app/renderer', 'app/renderer/__lint_probe__.tsx', ENABLED_FOR_TS],
     ['tests/', 'tests/__lint_probe__.test.ts', ENABLED_FOR_TS],
     // The one JavaScript file `eslint .` lints, and the one tsc never sees.
@@ -172,6 +183,40 @@ describe('the enabled lint rule set (KV-134)', () => {
 })
 
 /**
+ * Type information only where it is asked for (KV-135). Everywhere else lints a file by
+ * its text alone, which is what lets `lint-boundary.test.ts` and the others lint a probe
+ * at a path that does not exist: under a project service, such a path is refused unless
+ * the config names it. And it keeps `core/`'s guard from depending on a TypeScript
+ * program it does not need.
+ */
+describe('type-aware linting, in app/main only (KV-135)', () => {
+  /** Whether `filePath` is linted with type information. */
+  async function typed(filePath: string): Promise<boolean> {
+    const config = (await eslint.calculateConfigForFile(filePath)) as
+      | { languageOptions?: { parserOptions?: { projectService?: unknown } } }
+      | undefined
+    if (config === undefined) throw new Error(`no ESLint config applies to ${filePath}`)
+    return config.languageOptions?.parserOptions?.projectService !== undefined
+  }
+
+  it.each([
+    'core/session/__lint_probe__.ts',
+    'core/ui/__lint_probe__.tsx',
+    'relay/__lint_probe__.ts',
+    'app/preload/__lint_probe__.ts',
+    'app/renderer/__lint_probe__.tsx',
+    'app/scripts/__lint_probe__.ts',
+    'tests/__lint_probe__.test.ts',
+  ])('lints %s without it', async (filePath) => {
+    expect(await typed(filePath)).toBe(false)
+  })
+
+  it('lints app/main with it', async () => {
+    expect(await typed('app/main/__lint_probe__.ts')).toBe(true)
+  })
+})
+
+/**
  * Rules whose options carry the enforcement (KV-134 review). An id at error
  * can still enforce nothing if a release flips its default — `ban-ts-comment`
  * allowing a bare `@ts-ignore`, `no-empty` allowing an empty `catch` — or if
@@ -180,11 +225,40 @@ describe('the enabled lint rule set (KV-134)', () => {
  */
 describe('what the option-shaped rules still report (KV-134)', () => {
   /** Rule ids reported at error for `source` in an ordinary app/main file. */
-  async function reported(source: string): Promise<string[]> {
-    const [result] = await eslint.lintText(source, { filePath: 'app/main/__lint_probe__.ts' })
+  async function reported(source: string, filePath = 'app/main/__lint_probe__.ts'): Promise<string[]> {
+    const [result] = await eslint.lintText(source, { filePath })
     if (result === undefined) throw new Error('ESLint returned no result')
     return result.messages.filter((m) => m.severity === 2).map((m) => m.ruleId ?? '(fatal)')
   }
+
+  // What app/main's own promises rest on (KV-135): a promise dropped, or handed to
+  // something that ignores what it returns, and a `void` that says it was meant.
+  /** A module whose `go` does `body` with `work`, an async function. */
+  const calling = (body: string): string =>
+    `export async function work(): Promise<void> {}\nexport function go(): void {\n  ${body}\n}\n`
+  const FLOATING = '@typescript-eslint/no-floating-promises'
+  const MISUSED = '@typescript-eslint/no-misused-promises'
+
+  it('reports a promise nobody awaits, in app/main', async () => {
+    expect(await reported(calling('work()'))).toEqual([FLOATING])
+  }, 30_000)
+
+  it('reports a promise handed to what ignores it, or tested as a condition, in app/main', async () => {
+    expect(await reported(calling('[1].forEach(work)'))).toEqual([MISUSED])
+    expect(await reported(calling('if (work()) return'))).toEqual([MISUSED])
+  })
+
+  it('allows a promise dropped on purpose with void, which app/main does', async () => {
+    expect(await reported(calling('void work()'))).toEqual([])
+  })
+
+  it('reports a dropped promise in a folder under app/main too', async () => {
+    expect(await reported(calling('work()'), 'app/main/remote/__lint_probe__.ts')).toEqual([FLOATING])
+  })
+
+  it('does not report a dropped promise outside app/main', async () => {
+    expect(await reported(calling('work()'), 'app/renderer/__lint_probe__.ts')).toEqual([])
+  })
 
   it('reports a bare @ts-ignore', async () => {
     expect(await reported('// @ts-ignore\nexport const x: number = 1\n')).toContain(

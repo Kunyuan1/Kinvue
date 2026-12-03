@@ -103,7 +103,7 @@ describe('the main-process guard (KV-29)', () => {
   })
 
   it('covers every file in app/main, not one', async () => {
-    const reports = await guard(`${IMPORT}ipcMain.handle('remote:pair', () => 1)`, 'app/main/remote/pair.ts')
+    const reports = await guard(`${IMPORT}ipcMain.handle('remote:pair', () => 1)`, 'app/main/remote/__lint_probe__.ts')
     expect(reports.join()).toContain(IPC)
   })
 

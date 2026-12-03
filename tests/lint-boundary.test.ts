@@ -127,8 +127,10 @@ beforeAll(async () => {
   // ESLint resolves the config on the first lint, not in its constructor, and
   // that load is most of this file's time. Taken here, under its own timeout,
   // so it cannot push whichever case runs first past Vitest's 5 s default and
-  // read as the guard breaking.
+  // read as the guard breaking. The first lint of an app/main path also builds
+  // its TypeScript program, which app/main's type-aware rules need (KV-135).
   await guard('', IN_CORE)
+  await guard('', OUTSIDE_CORE)
 }, 30_000)
 
 describe('the core/ import guard (KV-15)', () => {
