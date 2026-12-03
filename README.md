@@ -424,6 +424,7 @@ KINVUE_RELAY_DATA=/var/lib/kinvue/relay.json node main.js start
 | `KINVUE_RELAY_HOST` | `127.0.0.1` | Where it listens. Anything but this machine needs a certificate, or it refuses to start. |
 | `KINVUE_RELAY_PORT` | `8787` | Its port. |
 | `KINVUE_RELAY_TLS_CERT`, `KINVUE_RELAY_TLS_KEY` | — | Its certificate and key, PEM. Both or neither. Without them it serves plain HTTP on loopback, for a reverse proxy in front of it to serve HTTPS. |
+| `KINVUE_RELAY_TRUSTED_PROXY` | — | The reverse proxy's IP address, as the relay sees it connect: `127.0.0.1` for one on this machine. Set, failed attempts arriving through it are counted by the address it forwards; unset, they are all counted as the proxy, one limit for everyone (KV-268). An address, not a name. |
 
 - **The check-in device's one-time token** is issued once the relay is listening, while
   no device is enrolled, and is valid for 15 minutes. It is written to `<data>.token`,
@@ -441,13 +442,16 @@ KINVUE_RELAY_DATA=/var/lib/kinvue/relay.json node main.js start
   fetched. **On Windows none of this holds:** a file mode there sets at most read-only,
   so who can read these files is down to the folder they are in. Put it somewhere only
   the relay's user can open.
-- **Behind a reverse proxy, failed guesses lock everyone out for a while.** Ten failed
-  attempts at enrolment or at joining a pairing, from one address, inside ten minutes,
-  close those two routes to that address until the window passes. Behind a proxy every
-  request has the proxy's address, so ten failures from anyone close them for everyone:
-  a viewer trying to join gets `429` until then. That is deliberate — the routes that let
-  someone in fail closed — and it touches only those two. Check-ins, fetches and
-  everything else enrolled devices do are never locked out this way.
+- **Behind a reverse proxy, tell the relay the proxy's address.** Ten failed attempts at
+  enrolment or at joining a pairing, from one address, inside ten minutes, close those
+  two routes to that address until the window passes. Behind a proxy every request has
+  the proxy's address, so unless `KINVUE_RELAY_TRUSTED_PROXY` names it, ten failures from
+  anyone close them for everyone: a viewer trying to join gets `429` until then. Named,
+  the relay counts each request from it by the last address in `X-Forwarded-For`, which
+  the proxy has to set (nginx's `proxy_add_x_forwarded_for` does), and reads that header
+  from nobody else. Either way the routes that let someone in fail closed, and only those
+  two: check-ins, fetches and everything else enrolled devices do are never locked out
+  this way.
 - **A forged request costs it no body at all.** A request carries its body's hash in a
   signed header (`kinvue-body-sha256`), so the signature is checked before a byte of the
   body is read, and the body then has to match it. Under any key, the check-in device's
@@ -475,10 +479,9 @@ KINVUE_RELAY_DATA=/var/lib/kinvue/relay.json node main.js start
   model was revisited against the relay as built (KV-233), and its rows T17 to T21 say
   what that puts on #46: the token's file on Windows, where a mode protects nothing;
   encrypted backups, and restoring only the newest; how long the log is kept, since it
-  shows when check-ins arrive; and whether it sits behind a reverse proxy, where the
-  relay counts failed attempts by the proxy's address, so a stranger's failures close
-  pairing to everyone and a limit at the proxy does not change that until #268
-  (`ARCHITECTURE.md`, *Threat model*).
+  shows when check-ins arrive; and, behind a reverse proxy, setting
+  `KINVUE_RELAY_TRUSTED_PROXY`, without which a stranger's failures close pairing to
+  everyone (KV-268; `ARCHITECTURE.md`, *Threat model*).
 
 What it keeps, and for how long, is fixed in code — in `core/sync/protocol.ts`, where both
 ends of the protocol read it, or in `relay/server.ts` for what only the relay enforces:
@@ -491,7 +494,7 @@ ends of the protocol read it, or in `relay/server.ts` for what only the relay en
 | `MAX_DELIVERIES_KEPT_PER_VIEWER` | `core/sync/protocol.ts` | 256 fetch times per viewer, the newest kept; a fetch is recorded only when it hands over something new (KV-224) |
 | `ENROL_TOKEN_TTL_MS` · `PAIRING_TTL_MS` | `core/sync/protocol.ts` | 15 min for the device's token · 10 min for an open pairing |
 | `REQUEST_WINDOW_MS` | `core/sync/protocol.ts` | 5 min — how far a signed request's time may be from the relay's |
-| `MAX_FAILED_ATTEMPTS` in `ATTEMPT_WINDOW_MS` | `relay/server.ts` | 10 failures in 10 min from one address at the two open routes (the device's token, joining a pairing), then refused until the window passes. Behind a reverse proxy that is one limit for everyone |
+| `MAX_FAILED_ATTEMPTS` in `ATTEMPT_WINDOW_MS` | `relay/server.ts` | 10 failures in 10 min from one address at the two open routes (the device's token, joining a pairing), then refused until the window passes. Behind a reverse proxy that is one limit for everyone, unless `KINVUE_RELAY_TRUSTED_PROXY` names it |
 | `MAX_CONNECTIONS` | `relay/server.ts` | 64 open at once |
 | `EXPIRE_EVERY_MS` | `relay/server.ts` | 1 hour — how often retention runs |
 

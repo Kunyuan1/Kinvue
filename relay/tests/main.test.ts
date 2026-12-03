@@ -16,6 +16,7 @@ import {
   type RelayConfig,
   type Running,
 } from '../main'
+import { MAX_FAILED_ATTEMPTS } from '../server'
 import { call, identity, receiveKey } from './helpers'
 
 /** A `chmod` that can be made to be refused, as it is on a file this user does not own. */
@@ -53,6 +54,7 @@ describe('the configuration', () => {
       host: DEFAULT_HOST,
       port: DEFAULT_PORT,
       tls: null,
+      trustedProxy: null,
     })
   })
 
@@ -74,6 +76,36 @@ describe('the configuration', () => {
     })
   })
 
+  it.each(['127.0.0.1', '::1', '::ffff:127.0.0.1'])(
+    'trusts a proxy on this machine at %s, when it listens here (KV-268)',
+    (proxy) => {
+      expect(configFrom({ ...data, KINVUE_RELAY_TRUSTED_PROXY: proxy })).toMatchObject({
+        trustedProxy: proxy,
+      })
+    },
+  )
+
+  it('refuses a proxy named by anything but an address (KV-268)', () => {
+    // A name is looked up, and could come to mean another machine.
+    for (const proxy of ['localhost', 'proxy.example.org', '127.0.0.1/8', '127.0.0.1:443']) {
+      expect(configFrom({ ...data, KINVUE_RELAY_TRUSTED_PROXY: proxy }), proxy).toMatch(
+        /not an IP address/,
+      )
+    }
+  })
+
+  it('refuses a proxy that could never reach a relay listening on loopback (KV-268)', () => {
+    expect(configFrom({ ...data, KINVUE_RELAY_TRUSTED_PROXY: '192.168.1.20' })).toMatch(
+      /no connection can come from it/,
+    )
+    // Listening beyond this machine, with its certificate, a proxy elsewhere can reach it.
+    const tls = { KINVUE_RELAY_TLS_CERT: 'cert.pem', KINVUE_RELAY_TLS_KEY: 'key.pem' }
+    const anywhere = { ...data, ...tls, KINVUE_RELAY_HOST: '0.0.0.0' }
+    expect(configFrom({ ...anywhere, KINVUE_RELAY_TRUSTED_PROXY: '192.168.1.20' })).toMatchObject({
+      trustedProxy: '192.168.1.20',
+    })
+  })
+
   it('refuses one of the two without the other', () => {
     expect(configFrom({ ...data, KINVUE_RELAY_TLS_CERT: 'cert.pem' })).toMatch(/both/)
     expect(configFrom({ ...data, KINVUE_RELAY_TLS_KEY: 'key.pem' })).toMatch(/both/)
@@ -92,6 +124,7 @@ describe('the configuration', () => {
     'KINVUE_RELAY_PORT',
     'KINVUE_RELAY_TLS_CERT',
     'KINVUE_RELAY_TLS_KEY',
+    'KINVUE_RELAY_TRUSTED_PROXY',
   ])('refuses %s set but empty (review of #219)', (name) => {
     expect(configFrom({ ...data, [name]: '' })).toBe(
       `${name} is set but empty. Give it a value, or unset it.`,
@@ -150,7 +183,13 @@ describe('starting it', () => {
 
   beforeEach(async () => {
     dir = await mkdtemp(join(tmpdir(), 'kinvue-relay-main-'))
-    config = { dataFile: join(dir, 'relay.json'), host: '127.0.0.1', port: 0, tls: null }
+    config = {
+      dataFile: join(dir, 'relay.json'),
+      host: '127.0.0.1',
+      port: 0,
+      tls: null,
+      trustedProxy: null,
+    }
     running = []
     said = []
   })
@@ -195,6 +234,23 @@ describe('starting it', () => {
     expect(shownToken()).toBeUndefined()
     // Used, its file goes too.
     await expect(readFile(tokenFile(), 'utf8')).rejects.toThrow()
+  })
+
+  it('counts by the address its trusted proxy forwards, once told it (KV-268)', async () => {
+    config = { ...config, trustedProxy: '127.0.0.1' }
+    const relay = await start()
+    const enrol = (token: string | undefined, from: string) =>
+      call(relay.url, identity(), {
+        method: 'POST',
+        path: ROUTES.enrol,
+        body: { token, receiveKey: receiveKey() },
+        headers: { 'x-forwarded-for': from },
+      })
+    for (let i = 0; i < MAX_FAILED_ATTEMPTS; i += 1) {
+      expect((await enrol('n'.repeat(22), '198.51.100.9')).status).toBe(401)
+    }
+    expect((await enrol(shownToken(), '198.51.100.9')).status).toBe(429)
+    expect((await enrol(shownToken(), '203.0.113.7')).status).toBe(204)
   })
 
   it('writes the token beside the data, and logs only its path (reviews of #219)', async () => {
