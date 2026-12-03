@@ -76,7 +76,14 @@ describe('the configuration', () => {
     })
   })
 
-  it.each(['127.0.0.1', '::1', '::ffff:127.0.0.1'])(
+  it.each([
+    '127.0.0.1',
+    '127.1.2.3',
+    '::1',
+    '::ffff:127.0.0.1',
+    '0:0:0:0:0:0:0:1',
+    '::ffff:7f00:1',
+  ])(
     'trusts a proxy on this machine at %s, when it listens here (KV-268)',
     (proxy) => {
       expect(configFrom({ ...data, KINVUE_RELAY_TRUSTED_PROXY: proxy })).toMatchObject({
@@ -95,9 +102,11 @@ describe('the configuration', () => {
   })
 
   it('refuses a proxy that could never reach a relay listening on loopback (KV-268)', () => {
-    expect(configFrom({ ...data, KINVUE_RELAY_TRUSTED_PROXY: '192.168.1.20' })).toMatch(
-      /no connection can come from it/,
-    )
+    for (const proxy of ['192.168.1.20', '::2', '::ffff:c0a8:114']) {
+      expect(configFrom({ ...data, KINVUE_RELAY_TRUSTED_PROXY: proxy }), proxy).toMatch(
+        /no connection can come from it/,
+      )
+    }
     // Listening beyond this machine, with its certificate, a proxy elsewhere can reach it.
     const tls = { KINVUE_RELAY_TLS_CERT: 'cert.pem', KINVUE_RELAY_TLS_KEY: 'key.pem' }
     const anywhere = { ...data, ...tls, KINVUE_RELAY_HOST: '0.0.0.0' }

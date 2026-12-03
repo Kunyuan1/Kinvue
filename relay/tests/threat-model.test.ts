@@ -15,7 +15,12 @@ import {
   type Envelope,
 } from '@kinvue/core/sync/protocol'
 import { configFrom } from '../main'
-import { ATTEMPT_WINDOW_MS, createRelayServer, MAX_FAILED_ATTEMPTS } from '../server'
+import {
+  ATTEMPT_WINDOW_MS,
+  createRelayServer,
+  MAX_ADDRESSES_COUNTED,
+  MAX_FAILED_ATTEMPTS,
+} from '../server'
 import { createRelayStore, RELAY_FILE_MODE, type RelayStore } from '../store'
 import { call, identity, listening, receiveKey, sealed, type Answer, type Identity } from './helpers'
 
@@ -86,6 +91,7 @@ describe('the threat model (KV-36), revisited against the relay (KV-233)', () =>
       `${String(MAX_FAILED_ATTEMPTS)} failed attempts from one address inside ` +
         `${String(ATTEMPT_WINDOW_MS / MINUTE_MS)} minutes`,
     )
+    expect(row('T19')).toContain(`past ${String(MAX_ADDRESSES_COUNTED)} addresses`)
     expect(row('T20')).toContain(
       `at most ${String(ENVELOPE_RETENTION_MS / DAY_MS)} days of arrivals and ` +
         `${String(DELIVERY_RETENTION_MS / DAY_MS)} of fetches`,
