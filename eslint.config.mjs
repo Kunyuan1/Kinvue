@@ -40,17 +40,15 @@ export default tseslint.config(
      * promises are, not across `core/`, whose guard and its tests lint probes
      * by text at paths that do not exist (`tests/lint-boundary.test.ts`), nor
      * across the rest of `recommendedTypeChecked`, which is not what #135 was
-     * about. Those probe paths are named here for the same reason: a path no
-     * tsconfig includes is refused under a project service unless it is, and
-     * `app/tsconfig.json` is the project they get, as the real files do.
+     * about. Each file gets `app/tsconfig.json`'s program, the nearest one.
+     * The lint tests' probes under `app/main` are not on disk, so the project
+     * service refuses them; the tests allow their own paths over this config
+     * (`tests/lint-probe.ts`) rather than this config naming them.
      */
     files: ['app/main/**/*.ts'],
     languageOptions: {
       parserOptions: {
-        projectService: {
-          allowDefaultProject: ['app/main/__lint_probe__.ts', 'app/main/*/__lint_probe__.ts'],
-          defaultProject: 'app/tsconfig.json',
-        },
+        projectService: true,
         tsconfigRootDir: import.meta.dirname,
       },
     },

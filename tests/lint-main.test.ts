@@ -1,5 +1,5 @@
 import { beforeAll, describe, expect, it } from 'vitest'
-import { ESLint } from 'eslint'
+import { MAIN_PROBE, MAIN_PROBE_NESTED, probeLinter } from './lint-probe'
 
 /**
  * That the main-process guard still fires (KV-29).
@@ -14,10 +14,13 @@ import { ESLint } from 'eslint'
  *
  * Built like `tests/lint-boundary.test.ts`: linted as text at paths that do not
  * exist, refusing to call an unlinted file clean, and tied to the config — the
- * last test fails if a selector is added with no probe.
+ * last test fails if a selector is added with no probe. `app/main` is linted
+ * with type information (KV-135), so a probe here must use a path
+ * `tests/lint-probe.ts` allows, linted with its ESLint; any other made-up path
+ * under `app/main` fails as "was not linted".
  */
 
-const eslint = new ESLint()
+const eslint = probeLinter()
 const SYNTAX = 'no-restricted-syntax'
 
 /** What the guard reported for `source` linted as `filePath`; throws if it was never linted. */
@@ -31,8 +34,8 @@ async function guard(source: string, filePath: string): Promise<string[]> {
   return result.messages.filter((m) => m.ruleId === SYNTAX).map((m) => m.message)
 }
 
-/** A sibling module, the likely place for the next handler (a Phase 5 `remote.ts`). */
-const IN_MAIN = 'app/main/__lint_probe__.ts'
+/** A sibling module, standing in for the likely place for the next handler (a Phase 5 `remote.ts`). */
+const IN_MAIN = MAIN_PROBE
 const OUTSIDE_MAIN = 'app/renderer/__lint_probe__.ts'
 
 type Probe = [what: string, source: string, says: string]
@@ -103,7 +106,7 @@ describe('the main-process guard (KV-29)', () => {
   })
 
   it('covers every file in app/main, not one', async () => {
-    const reports = await guard(`${IMPORT}ipcMain.handle('remote:pair', () => 1)`, 'app/main/remote/__lint_probe__.ts')
+    const reports = await guard(`${IMPORT}ipcMain.handle('remote:pair', () => 1)`, MAIN_PROBE_NESTED)
     expect(reports.join()).toContain(IPC)
   })
 
