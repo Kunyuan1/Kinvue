@@ -7,8 +7,9 @@ import desktop from '../app/package.json'
 import lock from '../package-lock.json'
 
 /**
- * Electron and the SDK are pinned to exact versions (KV-131), and so is
- * electron-builder (KV-19), which packages, fuses and will sign the app.
+ * Electron and the SDK are pinned to exact versions (KV-131), and so are
+ * electron-builder (KV-19), which packages, fuses and will sign the app, and
+ * libsodium (KV-231), which signs and seals what the app shares.
  *
  * The comment in `.github/dependabot.yml` asks that nobody relax them back to
  * a range, and a comment is all that would stop it: restore a caret by hand,
@@ -17,13 +18,14 @@ import lock from '../package-lock.json'
  * `lint-boundary.test.ts` — a green run cannot tell "pinned" from "someone
  * relaxed it" — so it is asserted here instead.
  *
- * Why these three and nothing else is in the dependabot.yml comment: CI cannot
- * prove Electron's native ABI or the SDK's network behaviour, and never builds
- * the installer; the build covers everything else.
+ * Why these four and nothing else is in the dependabot.yml comment: CI cannot
+ * prove Electron's native ABI or the SDK's network behaviour, never builds the
+ * installer, and cannot tell a crypto release that keeps the keys from one that
+ * sends them somewhere; the build covers everything else.
  */
 
 type Deps = Record<string, string>
-// The three pins are the desktop app's, which since KV-38 is the `app` workspace: its
+// The pins are the desktop app's, which since KV-38 is the `app` workspace: its
 // manifest declares them, and the lockfile records them under its own path. Read, not
 // cast: a lockfile that records the workspace elsewhere fails the test below by name,
 // and every pin then reads as missing, rather than throwing at import (review of #214).
@@ -44,6 +46,13 @@ const PINNED: [name: string, declared: string | undefined, locked: string | unde
     '@smartspectra/node-sdk',
     (desktop.dependencies as Deps)['@smartspectra/node-sdk'],
     app.dependencies?.['@smartspectra/node-sdk'],
+  ],
+  // KV-231: it holds the device's keys while it signs and seals. The test vectors
+  // prove its bytes, not what else a release does with what it is handed.
+  [
+    'libsodium-wrappers',
+    (desktop.dependencies as Deps)['libsodium-wrappers'],
+    app.dependencies?.['libsodium-wrappers'],
   ],
 ]
 
@@ -95,6 +104,14 @@ describe('exact version pins (KV-131)', () => {
     const excluded = /minor-and-patch:[\s\S]*?exclude-patterns: \[([^\]]*)\]/.exec(yml)?.[1] ?? ''
     const pattern = name.startsWith('@smartspectra/') ? '"@smartspectra/*"' : `"${name}"`
     expect(excluded).toContain(pattern)
+  })
+
+  it("installs the libsodium build that is the wrappers' own release, not one a range picked", () => {
+    // The wrappers ask for `libsodium` with a caret, so a lockfile refresh could move
+    // the code that does the cryptography under a pinned wrapper. The two are
+    // released together, at one version; the build here must be the pin's.
+    const wrappers = (desktop.dependencies as Deps)['libsodium-wrappers']
+    expect(installed['node_modules/libsodium']?.version).toBe(wrappers)
   })
 })
 

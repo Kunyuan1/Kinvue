@@ -1,0 +1,118 @@
+import { beforeAll, describe, expect, it } from 'vitest'
+import sodium from 'libsodium-wrappers'
+import { fromSealed, MAX_SIGNED_BYTES, sealedLength } from '@kinvue/core/sync/envelope'
+import { DEVICE, ENVELOPES, VIEWER, type VectorKeys } from '@kinvue/core/sync/vectors'
+import { type DeviceSecrets, type Entry, publicKeys, sealEnvelope } from '../main/envelope-seal'
+
+/**
+ * The desktop's half of the test vectors (KV-231): what it signs is the vectors' signature
+ * to the byte, and what it seals opens, with the viewer's key only, to that signature and
+ * that text. Opened here with libsodium directly, as the caregiver client will (#42).
+ */
+
+const secretsOf = (keys: VectorKeys): DeviceSecrets => ({
+  signSeed: Buffer.from(keys.signSeed, 'hex'),
+  receiveSecret: Buffer.from(keys.receiveSecret, 'hex'),
+})
+const viewer = { key: VIEWER.key, receiveKey: VIEWER.receiveKey }
+const entryOf = (v: (typeof ENVELOPES)[number]): Entry => ({
+  stream: v.stream,
+  previous: v.previous,
+  record: v.record,
+})
+
+/** What `sealed` opens to with `keys`' receiving secret, or null if it does not. */
+function open(sealed: string, keys: VectorKeys): Uint8Array | null {
+  try {
+    return sodium.crypto_box_seal_open(
+      Buffer.from(sealed, 'base64url'),
+      Buffer.from(keys.receiveKey, 'base64url'),
+      Buffer.from(keys.receiveSecret, 'hex'),
+    )
+  } catch {
+    return null
+  }
+}
+
+beforeAll(async () => {
+  await sodium.ready
+})
+
+describe('the check-in device’s keys (KV-231)', () => {
+  it('are the vectors’ public keys, made from the vectors’ secrets', async () => {
+    expect(await publicKeys(secretsOf(DEVICE))).toEqual({
+      key: DEVICE.key,
+      receiveKey: DEVICE.receiveKey,
+    })
+  })
+
+  it('refuses a secret that is not 32 bytes', async () => {
+    const secrets = { ...secretsOf(DEVICE), signSeed: new Uint8Array(31) }
+    await expect(publicKeys(secrets)).rejects.toThrow(/signSeed: not 32 bytes/)
+  })
+})
+
+describe('sealing an envelope (KV-231)', () => {
+  it.each(ENVELOPES)('signs stream $stream with the vectors’ signature, to the byte', async (v) => {
+    const { envelope } = await sealEnvelope(secretsOf(DEVICE), viewer, entryOf(v))
+    const split = fromSealed(open(envelope.sealed, VIEWER) ?? new Uint8Array())
+    expect(Buffer.from(split?.signature ?? []).toString('base64url')).toBe(v.signature)
+    expect(Buffer.from(split?.signed ?? []).toString('utf8')).toBe(v.lines.join('\n'))
+  })
+
+  it.each(ENVELOPES)('signs stream $stream so the device’s public key verifies it', async (v) => {
+    const { envelope } = await sealEnvelope(secretsOf(DEVICE), viewer, entryOf(v))
+    const split = fromSealed(open(envelope.sealed, VIEWER) ?? new Uint8Array())
+    if (split === null) throw new Error('did not open')
+    const key = Buffer.from(DEVICE.key, 'base64url')
+    expect(sodium.crypto_sign_verify_detached(split.signature, split.signed, key)).toBe(true)
+  })
+
+  it.each(ENVELOPES)('seals stream $stream to $sealedLength bytes, for the relay as it is', async (v) => {
+    const { envelope } = await sealEnvelope(secretsOf(DEVICE), viewer, entryOf(v))
+    expect(Buffer.from(envelope.sealed, 'base64url').length).toBe(v.sealedLength)
+    expect(envelope).toMatchObject({ viewer: VIEWER.key, stream: v.stream })
+  })
+
+  it.each(ENVELOPES)('gives stream $stream’s link, which the next envelope names', async (v) => {
+    expect((await sealEnvelope(secretsOf(DEVICE), viewer, entryOf(v))).link).toBe(v.link)
+  })
+
+  it('opens only with the viewer’s key, not the device’s own', async () => {
+    const { envelope } = await sealEnvelope(secretsOf(DEVICE), viewer, entryOf(ENVELOPES[0]))
+    expect(open(envelope.sealed, VIEWER)).not.toBeNull()
+    expect(open(envelope.sealed, DEVICE)).toBeNull()
+  })
+
+  it('seals the same envelope to different bytes each time, each opening the same', async () => {
+    const seal = (): Promise<string> =>
+      sealEnvelope(secretsOf(DEVICE), viewer, entryOf(ENVELOPES[0])).then((s) => s.envelope.sealed)
+    const [a, b] = [await seal(), await seal()]
+    expect(a).not.toBe(b)
+    expect(Buffer.from(open(a, VIEWER) ?? [])).toEqual(Buffer.from(open(b, VIEWER) ?? []))
+  })
+
+  it.each([
+    ['a viewer key that is not one', { key: 'not-a-key' }, {}, /viewer: not a key/],
+    ['a receiving key that is not one', { receiveKey: 'x'.repeat(43) }, {}, /viewer: not a key/],
+    ['stream 0', {}, { stream: 0 }, /stream/],
+    ['a link out of shape', {}, { previous: 'ab' }, /previous: not a link/],
+  ] as [string, Partial<typeof viewer>, Partial<Entry>, RegExp][])(
+    'refuses %s rather than sealing it',
+    async (_what, to, entry, says) => {
+      await expect(
+        sealEnvelope(secretsOf(DEVICE), { ...viewer, ...to }, { ...entryOf(ENVELOPES[0]), ...entry }),
+      ).rejects.toThrow(says)
+    },
+  )
+
+  it('refuses a record too long for the relay to take, and seals one that just fits', async () => {
+    const overhead = Buffer.byteLength(ENVELOPES[0].lines.slice(0, 4).join('\n') + '\n', 'utf8')
+    const fits = { ...entryOf(ENVELOPES[0]), record: 'x'.repeat(MAX_SIGNED_BYTES - overhead) }
+    const sealed = await sealEnvelope(secretsOf(DEVICE), viewer, fits)
+    expect(Buffer.from(sealed.envelope.sealed, 'base64url').length).toBe(sealedLength(MAX_SIGNED_BYTES))
+    await expect(
+      sealEnvelope(secretsOf(DEVICE), viewer, { ...fits, record: fits.record + 'x' }),
+    ).rejects.toThrow(/too long/)
+  })
+})

@@ -15,13 +15,14 @@ updates:
     versioning-strategy: increase
     schedule:
       interval: weekly
-    # Five kinds of PR stand open on their own — the group, Electron, the SDK,
-    # electron-builder and `@types/node` — before any major. Past the limit
-    # Dependabot opens nothing more and says nothing, and the one dropped could
-    # be the Electron patch README says to launch (review of #160). Nine leaves
-    # four open majors on top of them, as eight did before electron-builder
-    # joined (review of #193); tests/pins.test.ts holds that room.
-    open-pull-requests-limit: 9
+    # Six kinds of PR stand open on their own — the group, Electron, the SDK,
+    # electron-builder, libsodium and `@types/node` — before any major. Past the
+    # limit Dependabot opens nothing more and says nothing, and the one dropped
+    # could be the Electron patch README says to launch (review of #160). Ten
+    # leaves four open majors on top of them, as eight did before
+    # electron-builder joined (review of #193) and nine before libsodium did
+    # (KV-231); tests/pins.test.ts holds that room.
+    open-pull-requests-limit: 10
     ignore:
       # `@types/node` is held to the Node major Electron ships (24 on Electron
       # 44), not the newest Node. Types a major ahead would let code compile
@@ -100,6 +101,14 @@ updates:
       # pass every check here. Its bumps are tried with `npm run dist` and the
       # unpacked app launched, as an Electron bump is.
       #
+      # libsodium is on the far side of it as well (KV-231). It holds the check-in
+      # device's private keys while it signs and seals, and runs in the caregiver
+      # client too, so the two must move together. The test vectors prove that a
+      # release still makes the same bytes, not that it does nothing else with
+      # the keys it is handed; that is read in the release, in a PR of its own.
+      # `libsodium` itself comes in under the wrappers, at their version, and
+      # tests/pins.test.ts holds it there.
+      #
       # `@types/node` is on the same side of it, and is left out too (KV-159,
       # review of #152): its ceiling *is* Electron's Node version. It stays a
       # caret range — the test holds it under that minor — but it arrives alone,
@@ -108,7 +117,8 @@ updates:
       minor-and-patch:
         update-types: ["minor", "patch"]
         exclude-patterns: [
-          "electron", "electron-builder", "@smartspectra/*", "@types/node",
+          "electron", "electron-builder", "@smartspectra/*", "libsodium-wrappers",
+          "@types/node",
         ]
 
   - package-ecosystem: github-actions
