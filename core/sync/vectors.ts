@@ -1,0 +1,111 @@
+/**
+ * Test vectors for the envelope and the signatures (KV-231): fixed keys, two envelopes in
+ * one viewer's stream, and one request, with what each must come to.
+ *
+ * Every app that signs, seals, opens or checks runs these, with its own library: the
+ * desktop (`app/tests/envelope-seal.test.ts`), the relay (`relay/tests/vectors.test.ts`),
+ * core itself for the bytes and the links (`core/tests/envelope.test.ts`), and the
+ * caregiver client when it is built (#42). Ed25519 signatures are deterministic, so a
+ * signature here is the only right one; a sealed box is not (a fresh key each time), so
+ * for those only the length is fixed, and that what is sealed opens to the signature and
+ * the signed text.
+ *
+ * Computed once with libsodium 0.8.4 and `node:crypto`, and written here as literals: a
+ * vector computed by the code it checks would agree with any mistake in it.
+ *
+ * **These private keys are public.** Counting bytes, so anyone can see they were never
+ * anyone's. Nothing may use them outside a test.
+ */
+
+/** One side's keys: the two secrets in hex, and the public keys they make. */
+export interface VectorKeys {
+  /** The Ed25519 seed: libsodium's `crypto_sign_seed_keypair` takes it, Node as PKCS#8. */
+  signSeed: string
+  /** The X25519 secret, used as it is: the public key is `crypto_scalarmult_base` of it. */
+  receiveSecret: string
+  key: string
+  receiveKey: string
+}
+
+export interface EnvelopeVector {
+  stream: number
+  previous: string
+  record: string
+  /** The signed text, line by line: `envelopeBytes` must join to exactly these. */
+  lines: string[]
+  /** The signed text's length in UTF-8 bytes. */
+  signedLength: number
+  /** The device's Ed25519 signature over the signed text, base64url. */
+  signature: string
+  /** SHA-256 of the signed text, hex: the next envelope's `previous`. */
+  link: string
+  /** The sealed box's length in bytes. */
+  sealedLength: number
+}
+
+export const DEVICE: VectorKeys = {
+  signSeed: '000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f',
+  receiveSecret: '202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f',
+  key: 'A6EHv_POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg',
+  receiveKey: 'NYBy1jZYgNGu6jKa35EhODhR7SGijjt16WXQ0s0WYlQ',
+}
+
+export const VIEWER: VectorKeys = {
+  signSeed: '404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f',
+  receiveSecret: '606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f',
+  key: 'JUO5L_EJVRFHatyDadtt3JM2ZaEZeN2hQE7hBmypVZ0',
+  receiveKey: 'Z13VdO13iTELPS52gfN5C0ZsdzsVIf7PNld5WDcepS8',
+}
+
+const FIRST_RECORD =
+  '{"kind":"check-in","at":"2026-12-01T09:14:00Z","verdict":"normal","note":"slept well — a walk after lunch"}'
+const SECOND_RECORD = '{"kind":"check-in","at":"2026-12-02T09:02:00Z","verdict":"elevated"}'
+const FIRST_LINK = '0000000000000000000000000000000000000000000000000000000000000000'
+const LINK_ONE = 'daef7554e7c9d4873199a9b1f531e2ec831c4f7910dfc0ee3cd72ec4062f71e1'
+
+/**
+ * Stream 1 and 2 of `VIEWER`'s stream, signed by `DEVICE`. The first record holds an em
+ * dash, three bytes in UTF-8, so a length counted in characters is caught.
+ */
+export const ENVELOPES: [EnvelopeVector, EnvelopeVector] = [
+  {
+    stream: 1,
+    previous: FIRST_LINK,
+    record: FIRST_RECORD,
+    lines: ['kinvue-envelope/1', VIEWER.key, '1', FIRST_LINK, FIRST_RECORD],
+    signedLength: 238,
+    signature:
+      'jqjUnkK6Ukb21MEBGbCRIhuUyb7NNnvcH2ImiYyXJ4cfgSmKfqNRj2i0GnSM9SYlflGPyy4XonbQx4uia4rfAw',
+    link: LINK_ONE,
+    sealedLength: 350,
+  },
+  {
+    stream: 2,
+    previous: LINK_ONE,
+    record: SECOND_RECORD,
+    lines: ['kinvue-envelope/1', VIEWER.key, '2', LINK_ONE, SECOND_RECORD],
+    signedLength: 197,
+    signature:
+      'lMlrC2fF3H_S00JtqOObfEFT3PrsByX04N9E03vVq9mVIpK5T6v2n2G6tKqSysMRBQ1xJR0E_ib4mbpXXENYDg',
+    link: '2b57f1761077bab6d2de51ff60556b4ad59aea39d3827be9c4e0abe4ce1dd103',
+    sealedLength: 309,
+  },
+]
+
+/**
+ * A request `DEVICE` signs to the relay, which the relay checks with `node:crypto`: the
+ * one place a libsodium signature meets another library's check.
+ */
+export const REQUEST = {
+  request: {
+    method: 'POST',
+    path: '/v1/envelopes',
+    at: 1764580440000,
+    nonce: 'bm9uY2Utbm9uY2Utbm9uY2U',
+    bodyHash: '00e117c0b667aec6c72af889a903c201cc31fb23c947b7c9509aee634eff89c9',
+  },
+  /** The body `bodyHash` is the SHA-256 of. */
+  body: '{"envelopes":[]}',
+  signature:
+    'D-_RM4o6-1NA9--kShjGRgLsHPOYYeZKobqlAUEIf6uNQ89Tv1bHlKCrlAyiTUK3hsl4LGwxvlZ1wlJ5cTi-AA',
+}

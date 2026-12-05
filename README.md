@@ -174,6 +174,8 @@ app/                     the desktop app (its package is still named `kinvue`, b
                          as one (KV-175)
     seal-loop.ts         the key and the history sealed once the OS key is on disk; no
                          Electron (KV-175, KV-19)
+    envelope-seal.ts     an envelope signed and sealed to one viewer with libsodium,
+                         for the outbox to come (KV-231, #41)
     vitals.ts            SmartSpectra capture → one Vitals object   ← KV-1, highest risk.
                          The only module that imports the SDK; what is worth testing is
                          split out of it, beside it:
@@ -267,6 +269,10 @@ core/                    `@kinvue/core`. Plain TypeScript, no dependencies: no E
                          pain note per viewer, seeded records never (KV-37)
   sync/protocol.ts       how the devices and the relay talk: signed requests, envelopes
                          the relay cannot open, and the retention KV-33 sets (KV-39)
+  sync/envelope.ts       what an envelope signs, how each links to the one before,
+                         and how what is sealed is laid out (KV-231)
+  sync/vectors.ts        fixed keys and envelopes with the signatures and lengths every
+                         app that signs, seals or checks must arrive at (KV-231)
   tests/                 core's: scoring, baseline, the store, export and restore,
                          people, protection, check-in, time, validation. Plain node.
     fixtures/            files made by an earlier build, which this one must still open
@@ -823,9 +829,13 @@ a push to it (KV-54).
 
   Electron and the SDK are pinned to exact versions in `app/package.json` so that npm will
   not pick up a new one on its own: a caret would let `npm update` move one inside
-  lockfile churn, with none of those checks (KV-131). A test fails if either pin is
-  relaxed. They are the only two pinned, because they are the only two whose risk CI
-  cannot see — a native ABI and a network surface.
+  lockfile churn, with none of those checks (KV-131). A test fails if a pin is relaxed.
+  Four are pinned, each because its risk is one CI cannot see: Electron and the SDK, a
+  native ABI and a network surface; electron-builder, an installer CI never builds
+  (KV-19); and libsodium, which holds the device's keys while it signs and seals, where
+  the test vectors prove the bytes but not what else a release does with the keys
+  (KV-231). Each arrives in a Dependabot PR of its own; read a libsodium bump's release
+  notes before merging it.
 
   Two things about Dependabot since the workspaces (KV-229). Its PR for a pinned package
   writes the pin exactly in `app/package.json` and as a caret (`^45.2.3`) in the

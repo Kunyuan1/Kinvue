@@ -12,9 +12,11 @@
  * drift apart.
  *
  * **No cryptography in this file.** Requests are signed with each device's Ed25519 key,
- * but the signing and the checking are done by whoever holds a crypto library — the relay
- * with `node:crypto` — over the bytes `requestBytes` gives. That keeps `@kinvue/core`
- * free of dependencies, and leaves the choice of library to each app.
+ * but the signing and the checking are done by whoever holds a crypto library — the
+ * devices with libsodium, the relay with `node:crypto` (KV-231) — over the bytes
+ * `requestBytes` gives. That keeps `@kinvue/core` free of dependencies. What an envelope
+ * signs is in `envelope.ts`, and the vectors every app checks itself against in
+ * `vectors.ts`.
  */
 
 const MINUTE_MS = 60 * 1000
