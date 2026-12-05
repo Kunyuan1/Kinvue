@@ -1,5 +1,5 @@
 import { beforeAll, describe, expect, it } from 'vitest'
-import { ESLint } from 'eslint'
+import { MAIN_PROBE, probeLinter } from './lint-probe'
 
 /**
  * That the `core/` import guard still fires (KV-129).
@@ -22,14 +22,16 @@ import { ESLint } from 'eslint'
  * that is not a regression. That is deliberate — a linter bump is exactly when
  * someone should read this config.
  *
- * Linted as text at paths that do not exist: the config is not type-aware,
- * so a path only has to match `core/**` for the rules to apply. If `core/`
- * ever moves to `projectService`, `lintText` at a missing path will start
- * erroring rather than degrading, and `guard` will say so. Nothing is written
- * to disk, and nothing here imports `core/`.
+ * Linted as text at paths that do not exist: `core/` is not type-aware, so a
+ * path only has to match `core/**` for the rules to apply. If `core/` ever
+ * moves to `projectService`, `lintText` at a missing path will start erroring
+ * rather than degrading, and `guard` will say so. `app/main` already is
+ * type-aware (KV-135), so the control there must be a probe path
+ * `tests/lint-probe.ts` allows, linted with its ESLint. Nothing is written to
+ * disk, and nothing here imports `core/`.
  */
 
-const eslint = new ESLint()
+const eslint = probeLinter()
 
 const IMPORTS = 'no-restricted-imports'
 const SYNTAX = 'no-restricted-syntax'
@@ -57,7 +59,7 @@ async function guard(source: string, filePath: string): Promise<string[]> {
 const IN_CORE = 'core/session/__lint_probe__.ts'
 /** The config's `core/**` glob covers `.tsx` too, though nothing there uses it yet. */
 const IN_CORE_TSX = 'core/ui/__lint_probe__.tsx'
-const OUTSIDE_CORE = 'app/main/__lint_probe__.ts'
+const OUTSIDE_CORE = MAIN_PROBE
 /** relay/ has an import guard of its own, with the same groups and its own reasons (KV-39). */
 const IN_RELAY = 'relay/__lint_probe__.ts'
 
@@ -127,8 +129,10 @@ beforeAll(async () => {
   // ESLint resolves the config on the first lint, not in its constructor, and
   // that load is most of this file's time. Taken here, under its own timeout,
   // so it cannot push whichever case runs first past Vitest's 5 s default and
-  // read as the guard breaking.
+  // read as the guard breaking. The first lint of an app/main path also builds
+  // its TypeScript program, which app/main's type-aware rules need (KV-135).
   await guard('', IN_CORE)
+  await guard('', OUTSIDE_CORE)
 }, 30_000)
 
 describe('the core/ import guard (KV-15)', () => {

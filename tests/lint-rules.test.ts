@@ -1,5 +1,6 @@
-import { describe, expect, it } from 'vitest'
+import { beforeAll, describe, expect, it } from 'vitest'
 import { ESLint } from 'eslint'
+import { MAIN_PROBE, MAIN_PROBE_NESTED, probeLinter } from './lint-probe'
 
 /**
  * That no lint rule enabled today quietly stops being enabled (KV-134).
@@ -129,7 +130,24 @@ const ENABLED_FOR_JS = [
 /** The `core/` guard, on top of the above (KV-15, KV-129). */
 const ENABLED_IN_CORE = ['no-restricted-imports', 'no-restricted-syntax']
 
+/**
+ * `app/main`'s own, on top of the above: its IPC and window guard (KV-29), and the two
+ * type-aware rules for its promises (KV-135), the only rules anywhere that need types.
+ */
+const ENABLED_IN_MAIN = [
+  'no-restricted-syntax',
+  '@typescript-eslint/no-floating-promises',
+  '@typescript-eslint/no-misused-promises',
+]
+
+/** The shipped config as it is, read here but never linted with: see `probes`. */
 const eslint = new ESLint()
+/**
+ * The same, allowing `app/main`'s probe paths, which are not on disk. Every lint in this
+ * file goes through it: typescript-eslint keeps one project service per process, made
+ * with the options of the first lint that needs one (`lint-probe.ts`).
+ */
+const probes = probeLinter()
 
 /**
  * The rule ids set to **error** for `filePath`.
@@ -159,7 +177,8 @@ async function enabled(filePath: string): Promise<Set<string>> {
 describe('the enabled lint rule set (KV-134)', () => {
   it.each([
     ['core/', 'core/session/__lint_probe__.ts', [...ENABLED_FOR_TS, ...ENABLED_IN_CORE]],
-    ['app/main', 'app/main/__lint_probe__.ts', ENABLED_FOR_TS],
+    ['app/main', 'app/main/__lint_probe__.ts', [...ENABLED_FOR_TS, ...ENABLED_IN_MAIN]],
+    ['a folder in app/main', 'app/main/remote/__lint_probe__.ts', [...ENABLED_FOR_TS, ...ENABLED_IN_MAIN]],
     ['app/renderer', 'app/renderer/__lint_probe__.tsx', ENABLED_FOR_TS],
     ['tests/', 'tests/__lint_probe__.test.ts', ENABLED_FOR_TS],
     // The one JavaScript file `eslint .` lints, and the one tsc never sees.
@@ -172,25 +191,122 @@ describe('the enabled lint rule set (KV-134)', () => {
 })
 
 /**
+ * Type information only where it is asked for (KV-135). Everywhere else lints a file by
+ * its text alone, which is what lets `lint-boundary.test.ts` and the others lint a probe
+ * at a path that does not exist: under a project service, such a path is refused unless
+ * it is allowed (`lint-probe.ts`). And it keeps `core/`'s guard from depending on a
+ * TypeScript program it does not need.
+ */
+describe('type-aware linting, in app/main only (KV-135)', () => {
+  /**
+   * Whether `filePath` is linted with type information: by `projectService`, or by
+   * `project`, the older way to ask for it. Either set to `false` asks for none
+   * (review of #275).
+   */
+  async function typed(filePath: string): Promise<boolean> {
+    const config = (await eslint.calculateConfigForFile(filePath)) as
+      | { languageOptions?: { parserOptions?: { projectService?: unknown; project?: unknown } } }
+      | undefined
+    if (config === undefined) throw new Error(`no ESLint config applies to ${filePath}`)
+    const options = config.languageOptions?.parserOptions
+    return Boolean(options?.projectService) || Boolean(options?.project)
+  }
+
+  it.each([
+    'core/session/__lint_probe__.ts',
+    'core/ui/__lint_probe__.tsx',
+    'relay/__lint_probe__.ts',
+    'app/preload/__lint_probe__.ts',
+    'app/renderer/__lint_probe__.tsx',
+    'app/scripts/__lint_probe__.ts',
+    'tests/__lint_probe__.test.ts',
+  ])('lints %s without it', async (filePath) => {
+    expect(await typed(filePath)).toBe(false)
+  })
+
+  it.each(['app/main/__lint_probe__.ts', 'app/main/remote/__lint_probe__.ts'])('lints %s with it', async (filePath) => {
+    expect(await typed(filePath)).toBe(true)
+  })
+})
+
+
+/** Rule ids reported at error for `source` linted as `filePath`. */
+async function reported(source: string, filePath = MAIN_PROBE): Promise<string[]> {
+  const [result] = await probes.lintText(source, { filePath })
+  if (result === undefined) throw new Error('ESLint returned no result')
+  return result.messages.filter((m) => m.severity === 2).map((m) => m.ruleId ?? '(fatal)')
+}
+
+/**
+ * What app/main's own promises rest on (KV-135): a promise dropped, or handed to
+ * something that ignores what it returns, and a `void` that says it was meant.
+ *
+ * Linted at a real file (review of #275), so these run in the TypeScript program the
+ * real files are linted in, not the default project a made-up path gets
+ * (`lint-probe.ts`). That is the only program it can be: the default project admits
+ * just the two probe paths, so a real file linted with types at all was found in its
+ * configured project. `lintText` checks the text given, not the file on disk, which is
+ * left alone. Any file in `app/main` will do: if this one moves, every case fails as
+ * "(fatal)", and another can take its place.
+ */
+describe("app/main's promise rules (KV-135)", () => {
+  const REAL_MAIN = 'app/main/env.ts'
+  /** A module whose `go` does `body` with `work`, an async function. */
+  const calling = (body: string): string =>
+    `export async function work(): Promise<void> {}\nexport function go(): void {\n  ${body}\n}\n`
+  const inMain = (body: string): Promise<string[]> => reported(calling(body), REAL_MAIN)
+  const FLOATING = '@typescript-eslint/no-floating-promises'
+  const MISUSED = '@typescript-eslint/no-misused-promises'
+
+  beforeAll(async () => {
+    // The first lint of each builds its TypeScript program, which takes seconds:
+    // taken here, so no case pays it and fails Vitest's 5 s default when run alone.
+    await reported('export {}', REAL_MAIN)
+    await reported('export {}', MAIN_PROBE_NESTED)
+  }, 30_000)
+
+  it('reports a promise nobody awaits', async () => {
+    expect(await inMain('work()')).toEqual([FLOATING])
+  })
+
+  it('reports a promise handed to what ignores it, or tested as a condition', async () => {
+    expect(await inMain('[1].forEach(work)')).toEqual([MISUSED])
+    expect(await inMain('if (work()) return')).toEqual([MISUSED])
+  })
+
+  it('allows a promise dropped on purpose with void, which app/main does', async () => {
+    expect(await inMain('void work()')).toEqual([])
+  })
+
+  it('reports a dropped promise in a folder under app/main too', async () => {
+    // No such folder exists yet, so this one is a probe path.
+    expect(await reported(calling('work()'), MAIN_PROBE_NESTED)).toEqual([FLOATING])
+  })
+
+  it('does not report a dropped promise outside app/main', async () => {
+    expect(await reported(calling('work()'), 'app/renderer/__lint_probe__.ts')).toEqual([])
+  })
+})
+
+/**
  * Rules whose options carry the enforcement (KV-134 review). An id at error
  * can still enforce nothing if a release flips its default — `ban-ts-comment`
  * allowing a bare `@ts-ignore`, `no-empty` allowing an empty `catch` — or if
  * this repo's own `argsIgnorePattern` is widened. So these are checked the way
- * `lint-boundary.test.ts` checks the import guard: by what they report.
+ * `lint-boundary.test.ts` checks the import guard: by what they report, in an
+ * ordinary app/main file.
  */
 describe('what the option-shaped rules still report (KV-134)', () => {
-  /** Rule ids reported at error for `source` in an ordinary app/main file. */
-  async function reported(source: string): Promise<string[]> {
-    const [result] = await eslint.lintText(source, { filePath: 'app/main/__lint_probe__.ts' })
-    if (result === undefined) throw new Error('ESLint returned no result')
-    return result.messages.filter((m) => m.severity === 2).map((m) => m.ruleId ?? '(fatal)')
-  }
+  beforeAll(async () => {
+    // The config load, and app/main's TypeScript program: as above.
+    await reported('export {}')
+  }, 30_000)
 
   it('reports a bare @ts-ignore', async () => {
     expect(await reported('// @ts-ignore\nexport const x: number = 1\n')).toContain(
       '@typescript-eslint/ban-ts-comment',
     )
-  }, 30_000)
+  })
 
   it('reports an empty catch', async () => {
     expect(

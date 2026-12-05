@@ -8,13 +8,9 @@ import tseslint from 'typescript-eslint'
 export default tseslint.config(
   { ignores: ['**/out/**', '**/dist/**', '**/release/**', '**/node_modules/**'] },
   js.configs.recommended,
-  // The non-type-aware preset: there is no `projectService`, so no rule that
-  // needs type information runs — `no-floating-promises` and
-  // `no-misused-promises` among them, which `app/main`'s `void` promises and
-  // its "returned rather than swallowed" comments currently hold by hand.
-  // Whether to turn them on for `app/main/**` is #135, undecided. Until then
-  // this is a known gap, not an oversight. `tests/lint-rules.test.ts` pins
-  // which rules this does run (KV-134).
+  // The non-type-aware preset, for every file: no rule here needs type
+  // information. The two that do are added for `app/main/**` alone, below
+  // (KV-135). `tests/lint-rules.test.ts` pins which rules run where (KV-134).
   ...tseslint.configs.recommended,
   // The one CommonJS file: run by Electron itself as its main process, which
   // takes no TypeScript, to load the SDK the way the main bundle does (KV-127).
@@ -26,6 +22,40 @@ export default tseslint.config(
       globals: { require: 'readonly', process: 'readonly', console: 'readonly' },
     },
     rules: { '@typescript-eslint/no-require-imports': 'off' },
+  },
+  {
+    /**
+     * The main process's promises, held by lint rather than by comment (KV-135).
+     *
+     * `app/main` is where the async lifecycle lives — capture start and
+     * teardown, the history's writes, the window's — and a dropped `await`
+     * there is a silent, hardware-adjacent bug. Its files said which promises
+     * were dropped on purpose (`void`) and which rejections were "returned
+     * rather than swallowed", and nothing checked either. Now a promise that
+     * is neither awaited, returned, caught nor marked `void` fails lint, and
+     * so does one handed to something that ignores what it returns.
+     *
+     * Only here, and only these two. They need type information, which means
+     * a TypeScript program for every file they lint: worth it where the
+     * promises are, not across `core/`, whose guard and its tests lint probes
+     * by text at paths that do not exist (`tests/lint-boundary.test.ts`), nor
+     * across the rest of `recommendedTypeChecked`, which is not what #135 was
+     * about. Each file gets `app/tsconfig.json`'s program, the nearest one.
+     * The lint tests' probes under `app/main` are not on disk, so the project
+     * service refuses them; the tests allow their own paths over this config
+     * (`tests/lint-probe.ts`) rather than this config naming them.
+     */
+    files: ['app/main/**/*.ts'],
+    languageOptions: {
+      parserOptions: {
+        projectService: true,
+        tsconfigRootDir: import.meta.dirname,
+      },
+    },
+    rules: {
+      '@typescript-eslint/no-floating-promises': 'error',
+      '@typescript-eslint/no-misused-promises': 'error',
+    },
   },
   {
     files: ['**/*.ts', '**/*.tsx'],
