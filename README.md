@@ -271,8 +271,10 @@ core/                    `@kinvue/core`. Plain TypeScript, no dependencies: no E
                          the relay cannot open, and the retention KV-33 sets (KV-39)
   sync/envelope.ts       what an envelope signs, how each links to the one before,
                          and how what is sealed is laid out (KV-231)
-  sync/vectors.ts        fixed keys and envelopes with the signatures and lengths every
-                         app that signs, seals or checks must arrive at (KV-231)
+  sync/pairing.ts        what a joining viewer commits to, and the six-digit code both
+                         screens show, from four keys and two values (KV-276)
+  sync/vectors.ts        fixed keys, envelopes and a pairing, with the signatures,
+                         lengths, commitment and code every app must arrive at (KV-231)
   tests/                 core's: scoring, baseline, the store, export and restore,
                          people, protection, check-in, time, validation. Plain node.
     fixtures/            files made by an earlier build, which this one must still open
@@ -287,10 +289,12 @@ relay/                   `@kinvue/relay`: the household's relay (KV-39), on Node
                          viewer they were sealed to; acknowledgements; when each viewer
                          fetched; a viewer's sharing ended. Who gets in: the device by
                          the household's one-time token, a viewer by a pairing the
-                         device opened and confirmed. Failed attempts limited per
-                         address; logs with no key, id or body
+                         device opened, which commits before it reveals (KV-276), and
+                         confirmed. Failed attempts limited per address; logs with no
+                         key, id or body
   store.ts               what it holds, in one file: keys, sealed envelopes, fetch times,
-                         and briefly a token's hash or an open pairing
+                         and briefly a token's hash or an open pairing; a version 2
+                         file is upgraded, its open pairings dropped (KV-276)
   keys.ts                checking a request's Ed25519 signature, with node:crypto
   tests/                 over real HTTP, with real signatures
   dist/main.js           the bundle `npm run build` makes and `npm run relay` runs
@@ -449,8 +453,8 @@ KINVUE_RELAY_DATA=/var/lib/kinvue/relay.json node main.js start
   so who can read these files is down to the folder they are in. Put it somewhere only
   the relay's user can open.
 - **Behind a reverse proxy, tell the relay the proxy's address, and have the proxy write
-  the header.** Ten failed attempts at enrolment or at joining a pairing, from one
-  address, inside ten minutes, close those two routes to that address until the window
+  the header.** Ten failed attempts at enrolment or at joining or revealing in a pairing,
+  from one address, inside ten minutes, close those routes to that address until the window
   passes. Behind a proxy every request has the proxy's address, so unless
   `KINVUE_RELAY_TRUSTED_PROXY` names it, ten failures from anyone close them for
   everyone: a viewer trying to join gets `429` until then. Named, the relay counts each
@@ -507,7 +511,7 @@ ends of the protocol read it, or in `relay/server.ts` for what only the relay en
 | `MAX_DELIVERIES_KEPT_PER_VIEWER` | `core/sync/protocol.ts` | 256 fetch times per viewer, the newest kept; a fetch is recorded only when it hands over something new (KV-224) |
 | `ENROL_TOKEN_TTL_MS` · `PAIRING_TTL_MS` | `core/sync/protocol.ts` | 15 min for the device's token · 10 min for an open pairing |
 | `REQUEST_WINDOW_MS` | `core/sync/protocol.ts` | 5 min — how far a signed request's time may be from the relay's |
-| `MAX_FAILED_ATTEMPTS` in `ATTEMPT_WINDOW_MS` | `relay/server.ts` | 10 failures in 10 min from one address at the two open routes (the device's token, joining a pairing), then refused until the window passes. Behind a reverse proxy that is one limit for everyone, unless `KINVUE_RELAY_TRUSTED_PROXY` names it |
+| `MAX_FAILED_ATTEMPTS` in `ATTEMPT_WINDOW_MS` | `relay/server.ts` | 10 failures in 10 min from one address at the open routes (the device's token; joining a pairing, and revealing in one), then refused until the window passes. Behind a reverse proxy that is one limit for everyone, unless `KINVUE_RELAY_TRUSTED_PROXY` names it |
 | `MAX_ADDRESSES_COUNTED` | `relay/server.ts` | 10000 addresses the attempt ledger counts apart, an IPv6 address by its /64. Past it, a new address is counted with every other new one, as one: bounded memory, fail-closed |
 | `MAX_CONNECTIONS` | `relay/server.ts` | 64 open at once |
 | `EXPIRE_EVERY_MS` | `relay/server.ts` | 1 hour — how often retention runs |

@@ -14,7 +14,7 @@ import {
   RELAY_FILE_VERSION,
   UnreadableRelayFileError,
 } from '../store'
-import { identity, receiveKey, sealed } from './helpers'
+import { commitmentOf, identity, pairingValue, receiveKey, sealed } from './helpers'
 
 /**
  * What reached the disk, in order (KV-223): each flush of a file and each rename, by the
@@ -102,6 +102,24 @@ const viewerEntry = (receive: string) => ({
 })
 
 const waiting = (stream: number) => ({ stream, sealed: sealed(`stream ${stream}`), postedAt: 0 })
+
+/** A commitment in its shape. A file is read without opening it, so any will do there. */
+const COMMITTED = 'c'.repeat(64)
+
+/** A pairing's viewer in a relay file: joined with a commitment, nothing revealed (KV-276). */
+const joinedBy = (key: string, receive: string) => ({
+  key,
+  receiveKey: receive,
+  commitment: COMMITTED,
+  value: null,
+})
+
+/** A pairing in a relay file, at whichever step `viewer` and `deviceValue` put it. */
+const pairingEntry = (viewer: unknown, deviceValue: string | null = null, expiresAt = 0) => ({
+  expiresAt,
+  viewer,
+  deviceValue,
+})
 
 async function enrolled() {
   const store = createRelayStore(path)
@@ -458,8 +476,30 @@ describe('the file', () => {
     // What letting someone in leaves for a while (KV-39).
     ['a device with one of its two keys', fileOf({ device: ann, deviceReceiveKey: null })],
     ['a token kept as itself, not its hash', fileOf({ tokens: { [sealed('token')]: 0 } })],
-    ['a pairing id not in base32', fileOf({ pairings: { 'abc': { expiresAt: 0, viewer: null } } })],
+    ['a pairing id not in base32', fileOf({ pairings: { abc: pairingEntry(null) } })],
     ['a pairing that is not an object', fileOf({ pairings: { ABCDEFGHJK: 7 } })],
+    // Each step needs the one before (KV-276).
+    [
+      'a pairing joined with no commitment',
+      fileOf({ pairings: { ABCDEFGHJK: pairingEntry({ ...joinedBy(ann, SHARED), commitment: undefined }) } }),
+    ],
+    [
+      'a commitment not in hex',
+      fileOf({ pairings: { ABCDEFGHJK: pairingEntry({ ...joinedBy(ann, SHARED), commitment: 'C'.repeat(64) }) } }),
+    ],
+    ['the device’s value before anyone joined', fileOf({ pairings: { ABCDEFGHJK: pairingEntry(null, pairingValue()) } })],
+    [
+      'the viewer’s value before the device’s',
+      fileOf({ pairings: { ABCDEFGHJK: pairingEntry({ ...joinedBy(ann, SHARED), value: pairingValue() }) } }),
+    ],
+    [
+      'a device value not in its shape',
+      fileOf({ pairings: { ABCDEFGHJK: pairingEntry(joinedBy(ann, SHARED), 'x') } }),
+    ],
+    [
+      'a pairing with no place for the device’s value',
+      fileOf({ pairings: { ABCDEFGHJK: { expiresAt: 0, viewer: null } } }),
+    ],
     // Every key a different key, as `takenBy` holds at every way in (second review of #218).
     ['the device’s two keys one key', fileOf({ device: ann, deviceReceiveKey: ann })],
     [
@@ -481,7 +521,7 @@ describe('the file', () => {
         device: DEVICE_KEY,
         deviceReceiveKey: DEVICE_RECEIVE,
         pairings: {
-          ABCDEFGHJK: { expiresAt: 0, viewer: { key: ann, receiveKey: DEVICE_RECEIVE } },
+          ABCDEFGHJK: pairingEntry(joinedBy(ann, DEVICE_RECEIVE)),
         },
       }),
     ],
@@ -495,14 +535,14 @@ describe('the file', () => {
         {},
         {
           pairings: {
-            ABCDEFGHJK: { expiresAt: 0, viewer: { key: ann, receiveKey: receiveKey() } },
+            ABCDEFGHJK: pairingEntry(joinedBy(ann, receiveKey())),
           },
         },
       ),
     ],
     [
       'a pairing joined by half a viewer',
-      fileOf({ pairings: { ABCDEFGHJK: { expiresAt: 0, viewer: { key: ann } } } }),
+      fileOf({ pairings: { ABCDEFGHJK: pairingEntry({ key: ann }) } }),
     ],
   ])('refuses a file with %s, and repairs nothing', async (what, text) => {
     await writeFile(path, text, 'utf8')
@@ -517,13 +557,62 @@ describe('the file', () => {
   })
 
   it('refuses a file an older relay wrote, and says so (review of #218)', async () => {
-    const older = fileOf({ version: RELAY_FILE_VERSION - 1 })
+    // Version 1, which no relay ever ran. Version 2 is upgraded (KV-276).
+    const older = fileOf({ version: 1 })
     await writeFile(path, older, 'utf8')
     await expect(createRelayStore(path).roleOf(ann)).rejects.toThrow(/written by an older relay/)
   })
 
-  it('reads as version 2: the device’s receiving key, tokens and pairings', () => {
-    expect(RELAY_FILE_VERSION).toBe(2)
+  it('reads as version 3: a pairing’s commitment and both sides’ values (KV-276)', () => {
+    expect(RELAY_FILE_VERSION).toBe(3)
+  })
+
+  it('upgrades a version 2 file: everything kept but its open pairings (KV-276)', async () => {
+    const joiner = { key: identity().key, receiveKey: receiveKey() }
+    const v2 = fileOf({
+      version: 2,
+      device: DEVICE_KEY,
+      deviceReceiveKey: DEVICE_RECEIVE,
+      viewers: { [ann]: viewerEntry(SHARED) },
+      ended: { [identity().key]: 0 },
+      // As version 2 wrote it: joined, with no commitment, so no code this relay would take.
+      pairings: { ABCDEFGHJK: { expiresAt: T0 + 1, viewer: joiner } },
+    })
+    await writeFile(path, v2, 'utf8')
+    const store = createRelayStore(path)
+    expect(await store.roleOf(ann)).toBe('viewer')
+    expect(await store.roleOf(DEVICE_KEY)).toBe('device')
+    expect(await store.pairing('ABCDEFGHJK', T0)).toBeNull()
+    // Read, not rewritten: the upgrade reaches the disk with the next change.
+    expect(await readFile(path, 'utf8')).toBe(v2)
+    await store.revoke(ann, T0)
+    const written = JSON.parse(await readFile(path, 'utf8')) as Record<string, unknown>
+    expect(written).toMatchObject({ version: 3, pairings: {}, device: DEVICE_KEY })
+  })
+
+  it('refuses a version 2 file for what is wrong with it, not for its version', async () => {
+    const broken = fileOf({ version: 2, device: 'x', deviceReceiveKey: receiveKey() })
+    await writeFile(path, broken, 'utf8')
+    await expect(createRelayStore(path).roleOf(ann)).rejects.toThrow(/^The relay file: device/)
+    expect(await readFile(path, 'utf8')).toBe(broken)
+  })
+
+  it('reads a pairing at every step: joined, the device’s value added, the viewer’s revealed', async () => {
+    const steps = [
+      pairingEntry(null, null, T0 + 1),
+      pairingEntry(joinedBy(identity().key, receiveKey()), null, T0 + 1),
+      pairingEntry(joinedBy(identity().key, receiveKey()), pairingValue(), T0 + 1),
+      pairingEntry({ ...joinedBy(identity().key, receiveKey()), value: pairingValue() }, pairingValue(), T0 + 1),
+    ]
+    for (const entry of steps) {
+      await writeFile(path, fileOf({ pairings: { ABCDEFGHJK: entry } }), 'utf8')
+      expect(await createRelayStore(path).pairing('ABCDEFGHJK', T0)).toEqual({
+        pairing: 'ABCDEFGHJK',
+        expiresAt: T0 + 1,
+        viewer: entry.viewer,
+        deviceValue: entry.deviceValue,
+      })
+    }
   })
 
   it('flushes its file to the disk before renaming it into place (KV-223)', async () => {
@@ -590,7 +679,7 @@ describe('the file', () => {
     const store = createRelayStore(path)
     const { pairing } = await store.openPairing(T0)
     const keys = { key: ann, receiveKey: receiveKey() }
-    expect(await store.join(pairing, keys, T0)).toEqual({ kind: 'unknown' })
+    expect(await store.join(pairing, keys, COMMITTED, T0)).toEqual({ kind: 'unknown' })
   })
 
   it('reads a file with an ended viewer rejoining by a pairing', async () => {
@@ -599,7 +688,7 @@ describe('the file', () => {
       device: DEVICE_KEY,
       deviceReceiveKey: DEVICE_RECEIVE,
       ended: { [ann]: 0 },
-      pairings: { ABCDEFGHJK: { expiresAt: T0 + 1, viewer: { key: ann, receiveKey: SHARED } } },
+      pairings: { ABCDEFGHJK: pairingEntry(joinedBy(ann, SHARED), null, T0 + 1) },
     })
     await writeFile(path, file, 'utf8')
     expect(await createRelayStore(path).roleOf(ann)).toBe('ended')
@@ -611,9 +700,13 @@ describe('the file', () => {
     const store = await enrolled()
     const { pairing } = await store.openPairing(T0)
     const bill = { key: identity().key, receiveKey: receiveKey() }
-    expect((await store.join(pairing, bill, T0)).kind).toBe('joined')
+    const value = pairingValue()
+    const commitment = commitmentOf(pairing, bill, value)
+    expect((await store.join(pairing, bill, commitment, T0)).kind).toBe('joined')
     await expect(store.enrolViewer(bill.key, receiveKey(), T0)).rejects.toThrow(/already/)
     await expect(store.enrolViewer(identity().key, bill.receiveKey, T0)).rejects.toThrow(/already/)
+    expect(await store.addDeviceValue(pairing, pairingValue(), T0)).toBe('added')
+    expect(await store.reveal(pairing, bill.key, value, T0)).toBe('revealed')
     expect(await store.confirm(pairing, T0)).toBe('enrolled')
   })
 
@@ -628,38 +721,42 @@ describe('the file', () => {
   })
 })
 
-describe('a join (review of #270)', () => {
-  /** How many whole copies of the state `run` made: only a change makes them. */
-  async function copiesIn(run: () => Promise<unknown>): Promise<number> {
-    const copy = vi.spyOn(globalThis, 'structuredClone')
-    try {
-      await run()
-      return copy.mock.calls.length
-    } finally {
-      copy.mockRestore()
-    }
+/** How many whole copies of the state `run` made: only a change makes them. */
+async function copiesIn(run: () => Promise<unknown>): Promise<number> {
+  const copy = vi.spyOn(globalThis, 'structuredClone')
+  try {
+    await run()
+    return copy.mock.calls.length
+  } finally {
+    copy.mockRestore()
   }
+}
 
+describe('a join (review of #270)', () => {
   it('refuses a pairing that is gone or taken without copying the state', async () => {
     // Nothing counts a taken one (KV-269), so it must be cheap to be asked again and again.
     const store = await enrolled()
     const { pairing, expiresAt } = await store.openPairing(T0)
     const first = { key: identity().key, receiveKey: receiveKey() }
-    expect((await store.join(pairing, first, T0)).kind).toBe('joined')
+    expect((await store.join(pairing, first, COMMITTED, T0)).kind).toBe('joined')
     const other = { key: identity().key, receiveKey: receiveKey() }
-    expect(await copiesIn(() => store.join(pairing, other, T0))).toBe(0)
-    expect(await store.join(pairing, other, T0)).toEqual({ kind: 'taken' })
-    expect(await copiesIn(() => store.join('ABCDEFGHJK', other, T0))).toBe(0)
+    expect(await copiesIn(() => store.join(pairing, other, COMMITTED, T0))).toBe(0)
+    expect(await store.join(pairing, other, COMMITTED, T0)).toEqual({ kind: 'taken' })
+    expect(await copiesIn(() => store.join('ABCDEFGHJK', other, COMMITTED, T0))).toBe(0)
     // Expired, though retention has not dropped it yet.
-    expect(await store.join(pairing, other, expiresAt)).toEqual({ kind: 'unknown' })
+    expect(await store.join(pairing, other, COMMITTED, expiresAt)).toEqual({ kind: 'unknown' })
   })
 
   it('still takes a free pairing by a change, which checks it again', async () => {
     const store = await enrolled()
     const { pairing } = await store.openPairing(T0)
     const keys = { key: identity().key, receiveKey: receiveKey() }
-    expect(await copiesIn(() => store.join(pairing, keys, T0))).toBeGreaterThan(0)
-    expect((await store.pairing(pairing, T0))?.viewer).toEqual(keys)
+    expect(await copiesIn(() => store.join(pairing, keys, COMMITTED, T0))).toBeGreaterThan(0)
+    expect((await store.pairing(pairing, T0))?.viewer).toEqual({
+      ...keys,
+      commitment: COMMITTED,
+      value: null,
+    })
   })
 
   it('answers the same keys again with the device’s, and anyone else as taken', async () => {
@@ -670,12 +767,132 @@ describe('a join (review of #270)', () => {
     await store.enrolDevice(deviceKeys.key, deviceKeys.receiveKey, T0)
     const { pairing } = await store.openPairing(T0)
     const keys = { key: identity().key, receiveKey: receiveKey() }
-    const joined = { kind: 'joined', device: deviceKeys }
-    expect(await store.join(pairing, keys, T0)).toEqual(joined)
-    expect(await store.join(pairing, keys, T0 + 1)).toEqual(joined)
+    const joined = { kind: 'joined', device: deviceKeys, deviceValue: null }
+    expect(await store.join(pairing, keys, COMMITTED, T0)).toEqual(joined)
+    expect(await store.join(pairing, keys, COMMITTED, T0 + 1)).toEqual(joined)
     // Their signing key with another receiving key is not the viewer the pairing holds.
     const changed = { key: keys.key, receiveKey: receiveKey() }
-    expect(await store.join(pairing, changed, T0)).toEqual({ kind: 'taken' })
-    expect((await store.pairing(pairing, T0))?.viewer).toEqual(keys)
+    expect(await store.join(pairing, changed, COMMITTED, T0)).toEqual({ kind: 'taken' })
+    expect((await store.pairing(pairing, T0))?.viewer).toMatchObject(keys)
+    // Their keys with another commitment are not answered again (KV-276).
+    expect(await store.join(pairing, keys, 'd'.repeat(64), T0)).toEqual({ kind: 'recommitted' })
+    expect((await store.pairing(pairing, T0))?.viewer?.commitment).toBe(COMMITTED)
+    // Once the device adds its value, asking again is how the viewer is given it.
+    const value = pairingValue()
+    await store.addDeviceValue(pairing, value, T0)
+    expect(await store.join(pairing, keys, COMMITTED, T0)).toEqual({ ...joined, deviceValue: value })
+  })
+})
+
+describe('a pairing commits before it reveals (KV-276)', () => {
+  const viewerKeys = () => ({ key: identity().key, receiveKey: receiveKey() })
+
+  /** A pairing opened on an enrolled relay, and the viewer about to join it. */
+  async function opened() {
+    const store = await enrolled()
+    const { pairing, expiresAt } = await store.openPairing(T0)
+    const keys = viewerKeys()
+    const value = pairingValue()
+    return { store, pairing, expiresAt, keys, value, commitment: commitmentOf(pairing, keys, value) }
+  }
+
+  it('takes the device’s value only once someone has committed', async () => {
+    const { store, pairing, keys, commitment } = await opened()
+    const value = pairingValue()
+    expect(await store.addDeviceValue(pairing, value, T0)).toBe('nobody-joined')
+    expect((await store.pairing(pairing, T0))?.deviceValue).toBeNull()
+    await store.join(pairing, keys, commitment, T0)
+    expect(await store.addDeviceValue(pairing, value, T0)).toBe('added')
+    expect((await store.pairing(pairing, T0))?.deviceValue).toBe(value)
+  })
+
+  it('takes the device’s same value again, and no other', async () => {
+    const { store, pairing, keys, commitment } = await opened()
+    await store.join(pairing, keys, commitment, T0)
+    const value = pairingValue()
+    await store.addDeviceValue(pairing, value, T0)
+    expect(await store.addDeviceValue(pairing, value, T0)).toBe('added')
+    expect(await store.addDeviceValue(pairing, pairingValue(), T0)).toBe('set-already')
+    expect((await store.pairing(pairing, T0))?.deviceValue).toBe(value)
+  })
+
+  it('takes no device value for a pairing gone or never opened', async () => {
+    const { store, pairing, expiresAt, keys, commitment } = await opened()
+    await store.join(pairing, keys, commitment, T0)
+    expect(await store.addDeviceValue('ABCDEFGHJK', pairingValue(), T0)).toBe('unknown')
+    expect(await store.addDeviceValue(pairing, pairingValue(), expiresAt)).toBe('unknown')
+  })
+
+  it('takes no reveal before the device’s value', async () => {
+    const { store, pairing, keys, value, commitment } = await opened()
+    await store.join(pairing, keys, commitment, T0)
+    expect(await store.reveal(pairing, keys.key, value, T0)).toBe('too-early')
+    expect((await store.pairing(pairing, T0))?.viewer?.value).toBeNull()
+  })
+
+  it('takes the reveal that opens the commitment, from the viewer who made it', async () => {
+    const { store, pairing, keys, value, commitment } = await opened()
+    await store.join(pairing, keys, commitment, T0)
+    await store.addDeviceValue(pairing, pairingValue(), T0)
+    expect(await store.reveal(pairing, identity().key, value, T0)).toBe('not-joined')
+    expect(await store.reveal(pairing, keys.key, pairingValue(), T0)).toBe('mismatch')
+    expect((await store.pairing(pairing, T0))?.viewer?.value).toBeNull()
+    expect(await store.reveal(pairing, keys.key, value, T0)).toBe('revealed')
+    expect((await store.pairing(pairing, T0))?.viewer?.value).toBe(value)
+    // Asked again, as after a lost answer.
+    expect(await store.reveal(pairing, keys.key, value, T0)).toBe('revealed')
+  })
+
+  it('opens a commitment only for the pairing it was made for', async () => {
+    const { store, pairing, keys, value } = await opened()
+    await store.join(pairing, keys, commitmentOf('ABCDEFGHJK', keys, value), T0)
+    await store.addDeviceValue(pairing, pairingValue(), T0)
+    expect(await store.reveal(pairing, keys.key, value, T0)).toBe('mismatch')
+  })
+
+  it('takes no reveal for a pairing gone or never opened', async () => {
+    const { store, pairing, expiresAt, keys, value, commitment } = await opened()
+    await store.join(pairing, keys, commitment, T0)
+    await store.addDeviceValue(pairing, pairingValue(), T0)
+    expect(await store.reveal('ABCDEFGHJK', keys.key, value, T0)).toBe('unknown')
+    expect(await store.reveal(pairing, keys.key, value, expiresAt)).toBe('unknown')
+  })
+
+  it('refuses a reveal without copying the state, as a join is', async () => {
+    // Only an unknown pairing is counted at the route, so the rest must be cheap to ask.
+    const { store, pairing, keys, value, commitment } = await opened()
+    await store.join(pairing, keys, commitment, T0)
+    expect(await copiesIn(() => store.reveal(pairing, keys.key, value, T0))).toBe(0)
+    await store.addDeviceValue(pairing, pairingValue(), T0)
+    expect(await copiesIn(() => store.reveal(pairing, identity().key, value, T0))).toBe(0)
+    expect(await copiesIn(() => store.reveal(pairing, keys.key, pairingValue(), T0))).toBe(0)
+    expect(await copiesIn(() => store.reveal(pairing, keys.key, value, T0))).toBeGreaterThan(0)
+    expect(await copiesIn(() => store.reveal(pairing, keys.key, value, T0))).toBe(0)
+  })
+
+  it('confirms only once the viewer has revealed', async () => {
+    const { store, pairing, keys, value, commitment } = await opened()
+    expect(await store.confirm(pairing, T0)).toBe('not-revealed')
+    await store.join(pairing, keys, commitment, T0)
+    expect(await store.confirm(pairing, T0)).toBe('not-revealed')
+    await store.addDeviceValue(pairing, pairingValue(), T0)
+    expect(await store.confirm(pairing, T0)).toBe('not-revealed')
+    expect(await store.roleOf(keys.key)).toBeNull()
+    await store.reveal(pairing, keys.key, value, T0)
+    expect(await store.confirm(pairing, T0)).toBe('enrolled')
+    expect(await store.roleOf(keys.key)).toBe('viewer')
+    expect(await store.pairing(pairing, T0)).toBeNull()
+  })
+
+  it('keeps every step across a restart', async () => {
+    const { store, pairing, keys, value, commitment } = await opened()
+    await store.join(pairing, keys, commitment, T0)
+    const deviceValue = pairingValue()
+    await store.addDeviceValue(pairing, deviceValue, T0)
+    await store.reveal(pairing, keys.key, value, T0)
+    expect(await createRelayStore(path).pairing(pairing, T0)).toMatchObject({
+      viewer: { ...keys, commitment, value },
+      deviceValue,
+    })
   })
 })
