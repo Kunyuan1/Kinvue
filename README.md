@@ -834,8 +834,9 @@ a push to it (KV-54).
   native ABI and a network surface; electron-builder, an installer CI never builds
   (KV-19); and libsodium, which holds the device's keys while it signs and seals, where
   the test vectors prove the bytes but not what else a release does with the keys
-  (KV-231). Each arrives in a Dependabot PR of its own; read a libsodium bump's release
-  notes before merging it.
+  (KV-231). Each arrives in a Dependabot PR of its own; libsodium's moves its two
+  packages, `libsodium-wrappers` and the `libsodium` build under it, both pinned to one
+  version. Read a libsodium bump's release notes before merging it.
 
   Two things about Dependabot since the workspaces (KV-229). Its PR for a pinned package
   writes the pin exactly in `app/package.json` and as a caret (`^45.2.3`) in the

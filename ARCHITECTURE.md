@@ -2188,13 +2188,17 @@ bug. It would look like a forgery, or teach people that a failed check is normal
   key, so the first line differs from a request's (`kinvue-relay/1`), and a signature
   over one can never pass as the other.
 - **The chain.** An envelope's link is the SHA-256 of its signed text, in lowercase hex,
-  and the next envelope carries it; stream 1 links to 64 zeros. Each link covers the one
-  before it, so one signature fixes the whole chain behind an envelope.
+  and the next envelope carries it; stream 1 links to 64 zeros, and no other stream does.
+  Each link covers the one before it, so one signature fixes the whole chain behind an
+  envelope. A stream and link out of step are refused where the envelope is made and
+  where it is read (`envelopeProblem`), so a chain restarted partway is an outbox bug
+  that fails at the device, not a check the viewer learns to see fail.
 - **What is sealed:** the 64-byte signature, then the signed text, split by position. A
   sealed envelope is 112 bytes longer than its text, and the longest text the relay still
   takes is `MAX_SIGNED_BYTES`, checked before sealing rather than learned from a refusal.
 - **The library is libsodium, on both apps**, through `libsodium-wrappers`, pinned exactly,
-  with `libsodium` held at the same version and each bump arriving alone. It is
+  and so is the `libsodium` build under it, at the same version, the two arriving in one
+  Dependabot PR of their own. It is
   libsodium's own build, compiled to WebAssembly: no native code to build, no install
   script (#147), and the same package in Electron's main process and in the caregiver
   client's webview (KV-34). That makes one implementation, not two that must match. Its
@@ -2209,7 +2213,9 @@ bug. It would look like a forgery, or teach people that a failed check is normal
     code and an install script, for speed nothing here needs.
 - **The test vectors** (`core/sync/vectors.ts`): fixed keys, two chained envelopes and one
   request, with their signatures, links and sealed lengths computed once and written as
-  literals. Each app runs them with its own library:
+  literals. Their private keys are published, so lint refuses the module anywhere but
+  under `tests/` (`kinvue/test-vectors`): a fallback that signed with them would make
+  check-ins anyone can forge. Each app runs them with its own library:
   - core checks the bytes and the links;
   - the desktop checks that it signs to the same bytes, and seals what opens to them;
   - the relay checks that `node:crypto` accepts libsodium's signatures;
@@ -2224,6 +2230,12 @@ bug. It would look like a forgery, or teach people that a failed check is normal
   there and the dashboard says so, because a plain history exposes only itself. A plain
   signing key is T13's forgery, to every viewer, and the person would never see it. Built
   with #40.
+
+  In use, the keys are less contained than on disk. Signing zeroes the JavaScript copy of
+  the private key, but libsodium-wrappers passes the seed and the key through its
+  WebAssembly heap and frees that memory without zeroing it, so they stay in the main
+  process's memory until overwritten. The renderer cannot reach it. Anything that can
+  read the main process's memory can, as it can read the history there once decrypted.
 - **The viewer's keys** are in the phone's Keychain or Keystore (KV-34), through #179's
   plugin.
 - **The pairing code is KV-276's.** Raised while scoping this ticket: the relay sees the

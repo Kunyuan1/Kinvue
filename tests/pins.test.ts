@@ -54,7 +54,19 @@ const PINNED: [name: string, declared: string | undefined, locked: string | unde
     (desktop.dependencies as Deps)['libsodium-wrappers'],
     app.dependencies?.['libsodium-wrappers'],
   ],
+  // The build that does the cryptography, under the wrappers. They ask for it with a
+  // caret, so it is pinned directly, or a bump of the wrappers alone leaves it behind.
+  ['libsodium', (desktop.dependencies as Deps).libsodium, app.dependencies?.libsodium],
 ]
+
+/** dependabot.yml's groups other than the routine one, by name, with their patterns. */
+const ownGroups = (yml: string): Map<string, string[]> =>
+  new Map(
+    [...yml.matchAll(/^ {6}([\w-]+):\n {8}patterns: \[([^\]]*)\]/gm)].map(([, name = '', list = '']) => [
+      name,
+      list.split(',').map((p) => p.trim()).filter((p) => p !== ''),
+    ]),
+  )
 
 describe('exact version pins (KV-131)', () => {
   it('reads them from the app workspace in the lockfile', () => {
@@ -88,10 +100,16 @@ describe('exact version pins (KV-131)', () => {
   it('leaves room for four open majors beside every PR that arrives alone (review of #193)', () => {
     // Each package left out of the group is a PR of its own, standing open
     // beside the group's; past the limit Dependabot opens nothing and says
-    // nothing. Pinning another package must raise the limit with it.
+    // nothing. Pinning another package must raise the limit with it. Packages
+    // that share a group of their own arrive as that group's one PR.
     const yml = readFileSync(join(__dirname, '../.github/dependabot.yml'), 'utf8')
     const excluded = /minor-and-patch:[\s\S]*?exclude-patterns: \[([^\]]*)\]/.exec(yml)?.[1] ?? ''
-    const alone = excluded.split(',').filter((p) => p.trim() !== '').length
+    const grouped = [...ownGroups(yml).values()]
+    const alone =
+      excluded
+        .split(',')
+        .map((p) => p.trim())
+        .filter((p) => p !== '' && !grouped.some((g) => g.includes(p))).length + grouped.length
     const limit = Number(/open-pull-requests-limit: (\d+)/.exec(yml)?.[1])
     expect(alone).toBeGreaterThan(0)
     expect(limit - (alone + 1)).toBeGreaterThanOrEqual(4)
@@ -106,12 +124,17 @@ describe('exact version pins (KV-131)', () => {
     expect(excluded).toContain(pattern)
   })
 
-  it("installs the libsodium build that is the wrappers' own release, not one a range picked", () => {
-    // The wrappers ask for `libsodium` with a caret, so a lockfile refresh could move
-    // the code that does the cryptography under a pinned wrapper. The two are
-    // released together, at one version; the build here must be the pin's.
-    const wrappers = (desktop.dependencies as Deps)['libsodium-wrappers']
-    expect(installed['node_modules/libsodium']?.version).toBe(wrappers)
+  it("pins libsodium at the wrappers' own release, and moves the two in one PR", () => {
+    // The two are released together, at one version, and the wrappers take
+    // `libsodium` with a caret: bumped alone, the wrappers leave the lockfile's
+    // `libsodium` where it was (review of #277). So both are pinned (above), to
+    // the same version, and share a group, which comes before the routine one
+    // because a package goes to the first group it matches.
+    const deps = desktop.dependencies as Deps
+    expect(deps.libsodium).toBe(deps['libsodium-wrappers'])
+    const yml = readFileSync(join(__dirname, '../.github/dependabot.yml'), 'utf8')
+    expect(ownGroups(yml).get('libsodium')).toEqual(['"libsodium"', '"libsodium-wrappers"'])
+    expect(yml.indexOf('\n      libsodium:\n')).toBeLessThan(yml.indexOf('\n      minor-and-patch:\n'))
   })
 })
 

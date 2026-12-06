@@ -50,6 +50,18 @@ describe('the check-in device’s keys (KV-231)', () => {
     const secrets = { ...secretsOf(DEVICE), signSeed: new Uint8Array(31) }
     await expect(publicKeys(secrets)).rejects.toThrow(/signSeed: not 32 bytes/)
   })
+
+  it('refuses a missing secret itself, rather than leaving it to libsodium', async () => {
+    const secrets = { receiveSecret: secretsOf(DEVICE).receiveSecret } as DeviceSecrets
+    await expect(publicKeys(secrets)).rejects.toThrow(/signSeed: not 32 bytes/)
+  })
+
+  it('takes a stored record with more fields than the two secrets', async () => {
+    const stored = { ...secretsOf(DEVICE), createdAt: 1764580440000 }
+    expect((await publicKeys(stored)).key).toBe(DEVICE.key)
+    const { link } = await sealEnvelope(stored, viewer, entryOf(ENVELOPES[0]))
+    expect(link).toBe(ENVELOPES[0].link)
+  })
 })
 
 describe('sealing an envelope (KV-231)', () => {
@@ -78,6 +90,14 @@ describe('sealing an envelope (KV-231)', () => {
     expect((await sealEnvelope(secretsOf(DEVICE), viewer, entryOf(v))).link).toBe(v.link)
   })
 
+  it('signs the viewer it seals to, whatever else the entry carries', async () => {
+    const row = { ...entryOf(ENVELOPES[0]), viewer: DEVICE.key }
+    const { envelope, link } = await sealEnvelope(secretsOf(DEVICE), viewer, row)
+    const split = fromSealed(open(envelope.sealed, VIEWER) ?? new Uint8Array())
+    expect(Buffer.from(split?.signed ?? []).toString('utf8')).toBe(ENVELOPES[0].lines.join('\n'))
+    expect(link).toBe(ENVELOPES[0].link)
+  })
+
   it('opens only with the viewer’s key, not the device’s own', async () => {
     const { envelope } = await sealEnvelope(secretsOf(DEVICE), viewer, entryOf(ENVELOPES[0]))
     expect(open(envelope.sealed, VIEWER)).not.toBeNull()
@@ -94,9 +114,11 @@ describe('sealing an envelope (KV-231)', () => {
 
   it.each([
     ['a viewer key that is not one', { key: 'not-a-key' }, {}, /viewer: not a key/],
-    ['a receiving key that is not one', { receiveKey: 'x'.repeat(43) }, {}, /viewer: not a key/],
+    ['a receiving key that is not one', { receiveKey: 'x'.repeat(43) }, {}, /receiveKey not a key/],
     ['stream 0', {}, { stream: 0 }, /stream/],
     ['a link out of shape', {}, { previous: 'ab' }, /previous: not a link/],
+    ['stream 1 linking to an envelope', {}, { previous: ENVELOPES[1].link }, /stream 1 links/],
+    ['a later stream linking to nothing', {}, { stream: 2 }, /only stream 1/],
   ] as [string, Partial<typeof viewer>, Partial<Entry>, RegExp][])(
     'refuses %s rather than sealing it',
     async (_what, to, entry, says) => {

@@ -4,11 +4,10 @@ import {
   envelopeBytes,
   type EnvelopeContents,
   fitsSealed,
-  isLink,
   linkInput,
   toSeal,
 } from '@kinvue/core/sync/envelope'
-import { type Envelope, isKey, isStream, type Keys } from '@kinvue/core/sync/protocol'
+import { type Envelope, isKey, type Keys } from '@kinvue/core/sync/protocol'
 
 /**
  * Signing and sealing an envelope on the check-in device (KV-231), for the outbox to use
@@ -21,7 +20,12 @@ import { type Envelope, isKey, isStream, type Keys } from '@kinvue/core/sync/pro
  * hash the relay already uses for a request's body (ARCHITECTURE.md, KV-231).
  *
  * Nothing here keeps a key. Where the device's secrets live is decided in ARCHITECTURE.md
- * and built with #40; this takes them for one call and wipes what it derives from them.
+ * and built with #40; this takes them for one call. It zeroes the JavaScript copy of the
+ * private key it derives, and that is all it can zero: libsodium-wrappers copies every
+ * input and output through its WebAssembly heap and frees them without zeroing, so the
+ * seed and the derived key stay in that memory until something overwrites them (review
+ * of #277). Writing into the heap from here to clear them would be a fix of our own inside
+ * the library, so it is not done.
  */
 
 /** The check-in device's two secrets, 32 bytes each. */
@@ -52,8 +56,14 @@ const ready = async (): Promise<typeof sodium> => {
   return sodium
 }
 
+/**
+ * By name, not by walking the object: a missing secret is refused here rather than by
+ * libsodium, and a stored record with more fields than these two is still the secrets
+ * (review of #277).
+ */
 function checkSecrets(secrets: DeviceSecrets): void {
-  for (const [name, secret] of Object.entries(secrets)) {
+  for (const name of ['signSeed', 'receiveSecret'] as const) {
+    const secret: unknown = secrets[name]
     if (!(secret instanceof Uint8Array) || secret.length !== SECRET_BYTES) {
       throw new Error(`${name}: not ${SECRET_BYTES} bytes`)
     }
@@ -72,14 +82,22 @@ export async function publicKeys(secrets: DeviceSecrets): Promise<Keys> {
   }
 }
 
-/** An envelope's link: the SHA-256 of its signed text, in hex (core's `linkInput`). */
+/**
+ * An envelope's link: the SHA-256 of its signed text, in hex (core's `linkInput`). Throws
+ * on contents that are not an envelope, as `linkInput` does.
+ */
 export const linkOf = (contents: EnvelopeContents): string =>
   createHash('sha256').update(linkInput(contents), 'utf8').digest('hex')
 
 /**
  * Signs `entry` as an envelope to `viewer` and seals it to their receiving key. Throws,
  * rather than sealing something the viewer would refuse or the relay would not take: a
- * key that is not one, a stream or link out of shape, or a record too long to send.
+ * key that is not one, a stream or link out of shape or out of step with each other
+ * (core's `envelopeProblem`), or a record too long to send.
+ *
+ * The viewer signed is `viewer.key` and nothing else: `entry` is read field by field, so
+ * an outbox row that also carries a `viewer` cannot put a different one into the signed
+ * text than the envelope is addressed and sealed to (review of #277).
  */
 export async function sealEnvelope(
   secrets: DeviceSecrets,
@@ -87,10 +105,13 @@ export async function sealEnvelope(
   entry: Entry,
 ): Promise<Sealed> {
   checkSecrets(secrets)
-  if (!isKey(viewer.key) || !isKey(viewer.receiveKey)) throw new Error('viewer: not a key')
-  if (!isStream(entry.stream)) throw new Error('stream: not a whole number from 1')
-  if (!isLink(entry.previous)) throw new Error('previous: not a link')
-  const contents: EnvelopeContents = { viewer: viewer.key, ...entry }
+  if (!isKey(viewer.receiveKey)) throw new Error('viewer: receiveKey not a key')
+  const contents: EnvelopeContents = {
+    viewer: viewer.key,
+    stream: entry.stream,
+    previous: entry.previous,
+    record: entry.record,
+  }
   const signed = Buffer.from(envelopeBytes(contents), 'utf8')
   if (!fitsSealed(signed.length)) throw new Error('record: too long to seal and send')
 

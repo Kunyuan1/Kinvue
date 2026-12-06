@@ -63,8 +63,23 @@ describe('what an envelope signs (KV-231)', () => {
     ['previous', { previous: 'f'.repeat(64) }],
     ['record', { record: '{}' }],
   ])('signs the %s, so a signature cannot be moved off it', (_field, change) => {
-    const contents = contentsOf(ENVELOPES[0])
+    const contents = contentsOf(ENVELOPES[1])
     expect(envelopeBytes({ ...contents, ...change })).not.toBe(envelopeBytes(contents))
+  })
+
+  // Nothing signs or links contents it would write ambiguously, or a chain that restarts
+  // partway (review of #277): `linkInput` is the same text, so the link refuses them too.
+  it.each([
+    ['a viewer holding a line break', { viewer: `${VIEWER.key}\nx` }, 'viewer'],
+    ['stream 0', { stream: 0 }, 'stream'],
+    ['a stream that is not whole', { stream: 1.5 }, 'stream'],
+    ['a link holding a line break', { previous: `${'0'.repeat(63)}\n` }, 'previous: not a link'],
+    ['stream 1 linking to an envelope', { stream: 1 }, 'stream 1 links to FIRST_LINK'],
+    ['a later stream linking to nothing', { previous: FIRST_LINK }, 'only stream 1'],
+  ])('refuses to write %s', (_what, change, says) => {
+    const contents = { ...contentsOf(ENVELOPES[1]), ...change }
+    expect(() => envelopeBytes(contents)).toThrow(says)
+    expect(() => linkInput(contents)).toThrow(says)
   })
 })
 
@@ -103,6 +118,8 @@ describe('reading an envelope back (KV-231)', () => {
     ['a stream with a sign', with_(2, '+1'), 'stream'],
     ['a short link', with_(3, 'ab'), 'previous'],
     ['a link in capitals', with_(3, ENVELOPES[1].link.toUpperCase()), 'previous'],
+    ['stream 1 linking to an envelope', with_(3, ENVELOPES[1].link), 'stream 1 links'],
+    ['a later stream linking to nothing', with_(2, '2'), 'only stream 1'],
     ['four lines', lines.slice(0, 4).join('\n'), 'fewer than five'],
   ])('refuses %s', (_what, text, says) => {
     const read = readEnvelope(text)

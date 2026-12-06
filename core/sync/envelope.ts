@@ -50,12 +50,15 @@ export interface EnvelopeContents {
  * the record last. Every field is in it, so a signature cannot be moved to another viewer,
  * another place in the stream, or another history. The record is last because it is the
  * one field that may hold anything; the four lines before it are a key, a number and two
- * fixed-length hex strings, so where the record starts is never in doubt.
+ * fixed-length hex strings, so where the record starts is never in doubt. Throws on
+ * contents that are not an envelope (`envelopeProblem`), so nothing signs or links one.
  */
-export const envelopeBytes = (contents: EnvelopeContents): string =>
-  [ENVELOPE, contents.viewer, String(contents.stream), contents.previous, contents.record].join(
-    '\n',
-  )
+export function envelopeBytes(contents: EnvelopeContents): string {
+  const problem = envelopeProblem(contents)
+  if (problem !== null) throw new Error(problem)
+  return [ENVELOPE, contents.viewer, String(contents.stream), contents.previous, contents.record]
+    .join('\n')
+}
 
 /**
  * What an envelope's link is the SHA-256 of: its own signed text, as UTF-8. The next
@@ -69,6 +72,24 @@ export const isLink = (value: unknown): value is string =>
   typeof value === 'string' && /^[0-9a-f]{64}$/.test(value)
 
 /**
+ * Why `contents` is not an envelope, or null if it is. Each field before the record has
+ * one shape, none of which holds a line break, so none can move where the record starts.
+ * And the link must agree with the stream: a chain restarted partway, or a first envelope
+ * that names one before it, is refused where it is made, not left for the viewer's chain
+ * check to find (review of #277).
+ */
+export function envelopeProblem(contents: EnvelopeContents): string | null {
+  if (!isKey(contents.viewer)) return 'viewer: not a key'
+  if (!isStream(contents.stream)) return 'stream: not a whole number from 1'
+  if (!isLink(contents.previous)) return 'previous: not a link'
+  const first = contents.previous === FIRST_LINK
+  if (contents.stream === 1 && !first) return 'previous: stream 1 links to FIRST_LINK'
+  if (contents.stream !== 1 && first) return 'previous: only stream 1 links to FIRST_LINK'
+  if (typeof contents.record !== 'string') return 'record: not text'
+  return null
+}
+
+/**
  * The contents of signed envelope text, or why it is not one: for the viewer's device,
  * once the signature has checked out. One spelling only — a stream number written `01`
  * is refused, not read as 1 — so two texts never mean the same envelope.
@@ -76,13 +97,12 @@ export const isLink = (value: unknown): value is string =>
 export function readEnvelope(text: string): EnvelopeContents | string {
   const lines = text.split('\n')
   if (lines.length < 5) return 'envelope: fewer than five lines'
-  const [tag, viewer, stream, previous] = lines
+  const [tag, viewer = '', stream = '', previous = ''] = lines
   if (tag !== ENVELOPE) return `envelope: does not start ${ENVELOPE}`
-  if (!isKey(viewer)) return 'viewer: not a key'
   const number = Number(stream)
-  if (!isStream(number) || String(number) !== stream) return 'stream: not a whole number from 1'
-  if (!isLink(previous)) return 'previous: not a link'
-  return { viewer, stream: number, previous, record: lines.slice(4).join('\n') }
+  if (String(number) !== stream) return 'stream: not a whole number from 1'
+  const contents = { viewer, stream: number, previous, record: lines.slice(4).join('\n') }
+  return envelopeProblem(contents) ?? contents
 }
 
 /** An Ed25519 signature's length, in bytes. */

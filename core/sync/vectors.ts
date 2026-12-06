@@ -14,7 +14,8 @@
  * vector computed by the code it checks would agree with any mistake in it.
  *
  * **These private keys are public.** Counting bytes, so anyone can see they were never
- * anyone's. Nothing may use them outside a test.
+ * anyone's. Nothing may use them outside a test, and lint holds that: `kinvue/test-vectors`
+ * in eslint.config.mjs refuses this module anywhere but under `tests/` (review of #277).
  */
 
 /** One side's keys: the two secrets in hex, and the public keys they make. */
