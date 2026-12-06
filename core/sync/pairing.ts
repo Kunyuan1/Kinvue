@@ -10,8 +10,8 @@ import type { Keys } from './protocol'
  * pairs until two codes match, in seconds for six digits. So each side adds a random
  * value, and the exchange commits before it reveals (`protocol.ts` has the order). The
  * relay must then fix what it hands each side before it learns the other side's value,
- * which leaves it one guess at `CODE_DIGITS` digits' odds per pairing, and a wrong guess
- * shows. Bluetooth's numeric comparison and ZRTP are built the same way.
+ * which leaves it one guess at `CODE_DIGITS` digits' odds per pairing the household opens.
+ * Bluetooth's numeric comparison and ZRTP are built the same way.
  *
  * **No cryptography here**, as in `protocol.ts` and `envelope.ts`: this gives the text,
  * and whoever holds the platform's SHA-256 hashes it — `node:crypto` on the desktop and the
@@ -94,10 +94,17 @@ export function codeOf(digest: Uint8Array): string {
   return (first % CODE_SPACE).toString().padStart(CODE_DIGITS, '0')
 }
 
-/** The code as a screen shows it and a person reads it: two groups of three, `123 456`. */
+/** A code as `codeOf` gives it: exactly `CODE_DIGITS` digits. */
+const IS_CODE = new RegExp(`^\\d{${CODE_DIGITS}}$`)
+
+/** Where a code is split on screen: in half, the longer half first should it be odd. */
+const SPLIT_AT = Math.ceil(CODE_DIGITS / 2)
+
+/**
+ * The code as a screen shows it and a person reads it: in two halves, `123 456`. Split
+ * from `CODE_DIGITS`, so a change to it cannot show a lopsided `123 45678` (review of #279).
+ */
 export function showCode(code: string): string {
-  if (!new RegExp(`^\\d{${CODE_DIGITS}}$`).test(code)) {
-    throw new Error(`a code is ${CODE_DIGITS} digits`)
-  }
-  return `${code.slice(0, 3)} ${code.slice(3)}`
+  if (!IS_CODE.test(code)) throw new Error(`a code is ${CODE_DIGITS} digits`)
+  return `${code.slice(0, SPLIT_AT)} ${code.slice(SPLIT_AT)}`
 }

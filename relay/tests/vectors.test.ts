@@ -62,6 +62,7 @@ describe('a pairing’s commitment, opened by the relay (KV-276)', () => {
       pairings: {
         [PAIRING.pairing]: { expiresAt: Date.now() + 60_000, viewer, deviceValue: PAIRING.deviceValue },
       },
+      closedPairings: {},
     }
     await writeFile(path, JSON.stringify(file), 'utf8')
     return { store: createRelayStore(path), done: () => rm(dir, { recursive: true, force: true }) }

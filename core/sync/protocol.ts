@@ -99,15 +99,19 @@ export const ROUTES = {
  * random value only after it has that commitment; the viewer reveals its value only after
  * it has the device's. The code is derived from all four keys and both values
  * (`pairing.ts`). A relay in the middle must fix the keys and values it hands each side
- * before it learns the other side's value, so it gets one guess at the code's odds, and a
- * wrong guess shows as two codes that differ. It cannot then try again unseen: a pairing
- * takes one viewer, and a new one shows as a new pairing on the device.
+ * before it learns the other side's value, so it gets one guess at the code's odds per
+ * pairing. Another guess costs another pairing the household opens: a pairing takes one
+ * viewer, and only the device opens one. A miss need not show as two codes that differ —
+ * the relay learns it from the reveal first, and can stall the pairing instead — so a
+ * pairing that stalls once the viewer could show its code is closed and said so, as a
+ * mismatch is, and never reopened by itself (review of #279; ARCHITECTURE.md, KV-276).
  *
  * What that rests on is each device keeping what it was given before it gave its own:
  * the device checks the reveal against the commitment it held *before* it sent its value,
- * not one the relay hands it later, and the viewer derives the code from the device value
- * it was given *before* it revealed. The relay checks the order too, but as the honest
- * path's hygiene: a relay in the middle is the party the order is against.
+ * not one the relay hands it later, and derives the code from its own value as it kept it;
+ * the viewer derives the code from the device value it was given *before* it revealed.
+ * The relay checks the order too, but as the honest path's hygiene: a relay in the middle
+ * is the party the order is against.
  *
  * The routes a key not yet enrolled may use are these: enrolment, and a viewer's join and
  * reveal. Each is signed by that key, which proves it is held, and each is one-shot — a
@@ -145,8 +149,11 @@ export interface Opened {
  * the same two keys and the same commitment, it is answered again, so a viewer whose
  * answer was lost can ask, and a viewer waiting for the device's value asks this way until
  * it is there; 409 means someone else joined (review of #270), or these keys joined with
- * another commitment. A 404 counts against the address as a guess does, so a client never
- * retries one by itself (ARCHITECTURE.md, T18).
+ * another commitment. A 404 "that pairing has closed" means it ended — closed, replaced,
+ * confirmed or expired — in the last `PAIRING_TTL_MS`, and is not counted, so a viewer
+ * polling when the household closes it is not locked out (review of #279). Any other 404
+ * counts against the address as a guess does, so a client never retries one by itself
+ * (ARCHITECTURE.md, T18).
  */
 export interface Join {
   receiveKey: string
@@ -180,7 +187,8 @@ export interface DeviceValue {
  * POST /v1/pairings/:id/reveal, signed by the viewer who joined: the value their
  * commitment was over. Refused (409) before the device has added its value, and refused
  * (422) when it does not open the commitment. Sent again with the same value, it is taken
- * again. An unknown pairing counts against the address, as at the join (T18).
+ * again. An unknown pairing counts against the address, and one that has closed does
+ * not, as at the join (T18).
  */
 export interface Reveal {
   value: string
@@ -193,11 +201,14 @@ export interface JoinedViewer extends Keys {
   value: string | null
 }
 
-/** GET /v1/pairings/:id: who has joined, for the device's half of the code. */
+/**
+ * GET /v1/pairings/:id: who has joined, for the device's half of the code. Not the
+ * device's own value: the device derives the code from the copy it kept, never one the
+ * relay hands back, which a relay in the middle could choose after seeing both reveals
+ * (review of #279). A device that lost its copy closes the pairing.
+ */
 export interface Pairing extends Opened {
   viewer: JoinedViewer | null
-  /** The device's own value, once it has added it. */
-  deviceValue: string | null
 }
 
 /** What a request signs. `bodyHash` is the SHA-256 of the body's bytes, in hex. */

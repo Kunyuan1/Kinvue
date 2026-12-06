@@ -71,13 +71,14 @@ import type { RelayStore, Role } from './store'
  * **Three routes take a key nobody enrolled yet**: the check-in device redeeming the
  * household's token, and a viewer joining a pairing and revealing its value (KV-39,
  * KV-276; the protocol says why each is safe to open). Each is signed by that key, and each
- * is one-shot, so none spends a nonce. They are the ones a stranger can reach, so failures there are counted per address,
- * and an address that fails `MAX_FAILED_ATTEMPTS` times inside `ATTEMPT_WINDOW_MS` is
- * refused until the window passes. Behind a reverse proxy every request has the proxy's
- * address, and the limit is then one for everyone: fail-closed, which is the right way
- * round for the routes that let someone in. Unless the relay is told the proxy's address
- * (`trustedProxy`, KV-268): then a request from it is counted by the address it forwards,
- * and a request from anywhere else by its own, whatever it says it forwards.
+ * is one-shot, so none spends a nonce. They are the ones a stranger can reach, so failures
+ * there are counted per address, and an address that fails `MAX_FAILED_ATTEMPTS` times
+ * inside `ATTEMPT_WINDOW_MS` is refused until the window passes. Behind a reverse proxy
+ * every request has the proxy's address, and the limit is then one for everyone:
+ * fail-closed, which is the right way round for the routes that let someone in. Unless the
+ * relay is told the proxy's address (`trustedProxy`, KV-268): then a request from it is
+ * counted by the address it forwards, and a request from anywhere else by its own,
+ * whatever it says it forwards.
  *
  * **What it logs** (`log`): each request's method, its route with any id or key left out,
  * its status, and how long it took. Never a body, a key, a header or an address — a log is
@@ -407,6 +408,13 @@ interface Claim {
 const BAD_SIGNATURE = 'bad signature'
 
 /**
+ * A join or reveal at a pairing that ended in the last `PAIRING_TTL_MS` (review of #279): a
+ * 404, as an unknown one is, but worded apart and never counted, since only an id that
+ * existed is remembered and whoever asks at one is not guessing.
+ */
+const CLOSED = 'that pairing has closed'
+
+/**
  * A request that ended before it was whole: the caller hung up, or lost its network, or
  * Node cut it for taking too long (review of #253). Not a refusal — there is nobody left
  * to answer — and not the relay's failure, so it is never told: these lines are what
@@ -635,8 +643,8 @@ export function createRelayServer({
   /**
    * Who signed this request, and what they are here, checked on its headers alone: the
    * signature is over the body's hash as the request states it, so a forgery is refused
-   * without a byte of its body read (review of #256). `open` is for the two routes a key
-   * not yet enrolled may use: there its role is null. Elsewhere a key nobody enrolled is
+   * without a byte of its body read (review of #256). `open` is for the three routes a
+   * key not yet enrolled may use: there its role is null. Elsewhere a key nobody enrolled is
    * refused here too, before its body.
    */
   async function signer(req: IncomingMessage, claimed: Claim, open: boolean) {
@@ -745,6 +753,9 @@ export function createRelayServer({
       const { receiveKey, commitment } = value as Join
       const result = await store.join(joining, { key, receiveKey }, commitment, at)
       if (result.kind === 'unknown') throw failed(404, 'no such pairing')
+      // Not counted (review of #279): a viewer polling its join, or its device, when the
+      // pairing closed is not guessing at an id. The relay remembers only ids that existed.
+      if (result.kind === 'closed') throw new Refusal(404, CLOSED)
       if (result.kind === 'taken') throw new Refusal(409, 'someone joined it already')
       if (result.kind === 'recommitted') {
         throw new Refusal(409, 'joined already, with another commitment')
@@ -756,13 +767,16 @@ export function createRelayServer({
     }
     if (revealing !== undefined && req.method === 'POST') {
       // Counted as the join is: an unknown pairing is a guess. The rest come from a caller
-      // who holds the id, and are a client's bug or the device not ready yet (KV-276).
+      // who holds the id, and are a client's bug, the device not ready yet, or a pairing
+      // that closed before a reveal's answer came back (KV-276, review of #279).
       if (!isPairingId(revealing)) throw failed(404, 'no such pairing')
       const value = parseJson(body)
       const problem = checkPairingValue(value)
       if (problem !== null) throw new Refusal(400, problem)
       const result = await store.reveal(revealing, key, (value as Reveal).value, at)
       if (result === 'unknown') throw failed(404, 'no such pairing')
+      if (result === 'closed') throw new Refusal(404, CLOSED)
+      if (result === 'nobody-joined') throw new Refusal(409, 'nobody has joined it')
       if (result === 'not-joined') throw new Refusal(409, 'someone else joined it')
       if (result === 'too-early') throw new Refusal(409, 'the device has not added its value')
       if (result === 'mismatch') throw new Refusal(422, 'does not open the commitment')

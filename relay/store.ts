@@ -35,7 +35,7 @@ import {
  * with when, so a viewer coming back after any gap is told it ended rather than that it is
  * unknown — told is what makes their app delete its copy (KV-31). While someone is being
  * let in, briefly: an enrolment token's hash and an open pairing's keys (KV-39), each gone
- * at its expiry.
+ * at its expiry, and an ended pairing's id for `PAIRING_TTL_MS` after (review of #279).
  *
  * **Retention is enforced here, and is the operator's policy, not a control** (KV-33, T3,
  * T4): an envelope older than 14 days and a fetch older than 30 are dropped on every
@@ -146,6 +146,13 @@ interface RelayState {
   tokens: Record<string, number>
   /** Open pairings, by id. One at a time: opening another closes the last. */
   pairings: Record<string, PairingEntry>
+  /**
+   * Pairings that ended — closed, replaced, confirmed or expired — by id, with until when
+   * each is remembered: `PAIRING_TTL_MS` after it ended (review of #279). Only the id, no
+   * keys. A viewer still polling its join, or asking its reveal again, is told the pairing
+   * closed rather than that it never existed, and is not counted as a guess for it.
+   */
+  closedPairings: Record<string, number>
 }
 
 export type Role = 'device' | 'viewer' | 'ended'
@@ -168,6 +175,8 @@ export type JoinResult =
   | { kind: 'joined'; device: Keys; deviceValue: string | null }
   /** No such pairing, or it expired. */
   | { kind: 'unknown' }
+  /** It ended in the last `PAIRING_TTL_MS`: not a guess at an id (review of #279). */
+  | { kind: 'closed' }
   /** Someone joined it already: one pairing, one viewer. */
   | { kind: 'taken' }
   /** These keys joined it already, with another commitment: one pairing, one commitment. */
@@ -182,11 +191,20 @@ export type JoinResult =
 export type DeviceValueResult = 'added' | 'unknown' | 'nobody-joined' | 'set-already'
 
 /**
- * The viewer's value revealed, or why not: no such pairing; the key is not the viewer who
- * joined; the device has not added its value yet; or the value does not open the
- * commitment.
+ * The viewer's value revealed, or why not: no such pairing; it ended; nobody has joined it; someone
+ * else joined it; the device has not added its value yet; or the value does not open the
+ * commitment. Nobody and someone else are kept apart (review of #279): the second is what
+ * the caregiver app reads as "do not confirm", and a reveal after a join that never arrived
+ * is the first.
  */
-export type RevealResult = 'revealed' | 'unknown' | 'not-joined' | 'too-early' | 'mismatch'
+export type RevealResult =
+  | 'revealed'
+  | 'unknown'
+  | 'closed'
+  | 'nobody-joined'
+  | 'not-joined'
+  | 'too-early'
+  | 'mismatch'
 
 export type ConfirmResult = 'enrolled' | 'unknown' | 'not-revealed' | 'key-in-use'
 
@@ -271,6 +289,7 @@ const empty = (): RelayState => ({
   ended: {},
   tokens: {},
   pairings: {},
+  closedPairings: {},
 })
 
 const hashOf = (token: string): string => createHash('sha256').update(token).digest('hex')
@@ -362,6 +381,14 @@ function problemWith(value: unknown): string | null {
       return `pairings.${id}: the viewer's value before the device's`
     }
   }
+  if (typeof state.closedPairings !== 'object' || state.closedPairings === null) {
+    return 'closedPairings: not an object'
+  }
+  for (const [id, until] of Object.entries(state.closedPairings as Record<string, unknown>)) {
+    if (!isPairingId(id) || !isNumber(until)) return `closedPairings: ${id} is not an id and a time`
+    // Ended or open, never both: `joinOf` would answer from whichever it read first.
+    if (Object.hasOwn(state.pairings, id)) return `${id}: both open and closed`
+  }
   if (typeof state.viewers !== 'object' || state.viewers === null) return 'viewers: not an object'
   for (const [key, entry] of Object.entries(state.viewers as Record<string, unknown>)) {
     if (!isKey(key)) return `viewers: ${key} is not a key`
@@ -429,15 +456,46 @@ function problemWith(value: unknown): string | null {
 }
 
 /**
+ * Why a version 2 file's pairings are not version 2's, or null when they are: checked
+ * against what that version held before they are dropped (review of #279), so a corrupt
+ * section is refused like any other rather than quietly written out clean.
+ */
+function v2PairingsProblem(pairings: unknown): string | null {
+  if (typeof pairings !== 'object' || pairings === null) return 'pairings: not an object'
+  for (const [id, entry] of Object.entries(pairings as Record<string, unknown>)) {
+    if (!isPairingId(id)) return `pairings: ${id} is not a pairing id`
+    const pairing = entry as { expiresAt?: unknown; viewer?: unknown } | null
+    if (pairing === null || typeof pairing !== 'object') return `pairings.${id}: not an object`
+    if (!isNumber(pairing.expiresAt)) return `pairings.${id}.expiresAt: not a time`
+    const viewer = pairing.viewer as Partial<Keys> | null
+    if (viewer === null) continue
+    if (typeof viewer !== 'object' || !isKey(viewer.key) || !isKey(viewer.receiveKey)) {
+      return `pairings.${id}.viewer: not two keys`
+    }
+  }
+  return null
+}
+
+/**
  * A version 2 file as version 3 (KV-276): the same, without its open pairings. They were
  * joined without a commitment, so none could reach a code this relay would let the device
- * confirm; the device opens another. Anything else is returned as it came, for `load` to
- * read or refuse.
+ * confirm; the device opens another. Each is remembered as ended, as one closed here would
+ * be, so a viewer still asking at it is not counted as guessing. Anything else is returned
+ * as it came, for `load` to read or refuse.
  */
 function upgraded(parsed: unknown): unknown {
   if (typeof parsed !== 'object' || parsed === null) return parsed
   if ((parsed as { version?: unknown }).version !== 2) return parsed
-  return { ...parsed, version: RELAY_FILE_VERSION, pairings: {} }
+  const { pairings } = parsed as { pairings?: unknown }
+  const problem = v2PairingsProblem(pairings)
+  if (problem !== null) throw new UnreadableRelayFileError(`The relay file: ${problem}.`)
+  const closedPairings = Object.fromEntries(
+    Object.entries(pairings as Record<string, { expiresAt: number }>).map(([id, pairing]) => [
+      id,
+      pairing.expiresAt + PAIRING_TTL_MS,
+    ]),
+  )
+  return { ...parsed, version: RELAY_FILE_VERSION, pairings: {}, closedPairings }
 }
 
 async function load(path: string): Promise<RelayState> {
@@ -493,7 +551,9 @@ function joinOf(
 ): JoinResult | null {
   const pairing = openOf(state, id, at)
   const device = deviceOf(state)
-  if (pairing === undefined || device === null) return { kind: 'unknown' }
+  if (pairing === undefined || device === null) {
+    return closedOf(state, id, at) ? { kind: 'closed' } : { kind: 'unknown' }
+  }
   const { viewer } = pairing
   if (viewer === null) return null
   const same = viewer.key === keys.key && viewer.receiveKey === keys.receiveKey
@@ -504,10 +564,45 @@ function joinOf(
   return { kind: 'joined', device, deviceValue: pairing.deviceValue }
 }
 
+/**
+ * A device value's answer when it needs nothing written, or null when it is to be written:
+ * read first, as a join and a reveal are, so its refusals and its repeat copy nothing
+ * (review of #279).
+ */
+function deviceValueOf(
+  state: RelayState,
+  id: string,
+  value: string,
+  at: number,
+): DeviceValueResult | null {
+  const pairing = openOf(state, id, at)
+  if (pairing === undefined) return 'unknown'
+  // After the commitment, never before it (KV-276): that order is the point.
+  if (pairing.viewer === null) return 'nobody-joined'
+  if (pairing.deviceValue === null) return null
+  return pairing.deviceValue === value ? 'added' : 'set-already'
+}
+
 /** An open pairing by id, or undefined when there is none or it has expired. */
 function openOf(state: RelayState, id: string, at: number): PairingEntry | undefined {
   const pairing = Object.hasOwn(state.pairings, id) ? state.pairings[id] : undefined
   return pairing === undefined || pairing.expiresAt <= at ? undefined : pairing
+}
+
+/**
+ * Whether pairing `id` ended within the last `PAIRING_TTL_MS`: remembered as ended, or still
+ * held but past its expiry, which `pruned` has yet to turn into the same.
+ */
+function closedOf(state: RelayState, id: string, at: number): boolean {
+  if (Object.hasOwn(state.closedPairings, id)) return (state.closedPairings[id] ?? at) > at
+  const pairing = Object.hasOwn(state.pairings, id) ? state.pairings[id] : undefined
+  return pairing !== undefined && pairing.expiresAt <= at && at < pairing.expiresAt + PAIRING_TTL_MS
+}
+
+/** A pairing ended at `at`: gone, and its id remembered for `PAIRING_TTL_MS` (review of #279). */
+function endPairing(state: RelayState, id: string, at: number): void {
+  delete state.pairings[id]
+  state.closedPairings[id] = at + PAIRING_TTL_MS
 }
 
 /** Whether `value` opens the commitment `viewer` joined pairing `id` with. */
@@ -529,9 +624,12 @@ function revealOf(
   at: number,
 ): RevealResult | null {
   const pairing = openOf(state, id, at)
-  if (pairing === undefined || deviceOf(state) === null) return 'unknown'
+  if (pairing === undefined || deviceOf(state) === null) {
+    return closedOf(state, id, at) ? 'closed' : 'unknown'
+  }
   const { viewer } = pairing
-  if (viewer === null || viewer.key !== key) return 'not-joined'
+  if (viewer === null) return 'nobody-joined'
+  if (viewer.key !== key) return 'not-joined'
   if (pairing.deviceValue === null) return 'too-early'
   if (!opens(id, viewer, value)) return 'mismatch'
   return viewer.value === value ? 'revealed' : null
@@ -562,7 +660,14 @@ function pruned(state: RelayState, at: number): boolean {
   }
   for (const [id, pairing] of Object.entries(state.pairings)) {
     if (pairing.expiresAt <= at) {
-      delete state.pairings[id]
+      // Remembered from when it expired, not from now (review of #279).
+      endPairing(state, id, pairing.expiresAt)
+      changed = true
+    }
+  }
+  for (const [id, until] of Object.entries(state.closedPairings)) {
+    if (until <= at) {
+      delete state.closedPairings[id]
       changed = true
     }
   }
@@ -811,6 +916,9 @@ export function createRelayStore(path: string): RelayStore {
       change<Opened>(at, (draft) => {
         const pairing = pairingId()
         const expiresAt = at + PAIRING_TTL_MS
+        for (const id of Object.keys(draft.pairings)) endPairing(draft, id, at)
+        // Open or ended, never both, should a new id ever repeat one still remembered.
+        delete draft.closedPairings[pairing]
         draft.pairings = { [pairing]: { expiresAt, viewer: null, deviceValue: null } }
         return { result: { pairing, expiresAt }, then: 'write' }
       }),
@@ -836,18 +944,18 @@ export function createRelayStore(path: string): RelayStore {
       })
     },
 
-    addDeviceValue: (id, value, at) =>
-      change<DeviceValueResult>(at, (draft) => {
+    addDeviceValue: async (id, value, at) => {
+      const read = await view((state) => deviceValueOf(state, id, value, at))
+      if (read !== null) return read
+      return change<DeviceValueResult>(at, (draft) => {
+        const settled = deviceValueOf(draft, id, value, at)
+        if (settled !== null) return { result: settled, then: 'keep' }
         const pairing = openOf(draft, id, at)
         if (pairing === undefined) return { result: 'unknown', then: 'keep' }
-        // After the commitment, never before it (KV-276): that order is the point.
-        if (pairing.viewer === null) return { result: 'nobody-joined', then: 'keep' }
-        if (pairing.deviceValue !== null) {
-          return { result: pairing.deviceValue === value ? 'added' : 'set-already', then: 'keep' }
-        }
         pairing.deviceValue = value
         return { result: 'added', then: 'write' }
-      }),
+      })
+    },
 
     reveal: async (id, viewer, value, at) => {
       const read = await view((state) => revealOf(state, id, viewer, value, at))
@@ -867,7 +975,8 @@ export function createRelayStore(path: string): RelayStore {
         const pairing = openOf(state, id, at)
         if (pairing === undefined) return null
         const viewer = pairing.viewer === null ? null : { ...pairing.viewer }
-        return { pairing: id, expiresAt: pairing.expiresAt, viewer, deviceValue: pairing.deviceValue }
+        // Never the device's own value back (review of #279): see `Pairing`.
+        return { pairing: id, expiresAt: pairing.expiresAt, viewer }
       }),
 
     confirm: (id, at) =>
@@ -876,8 +985,10 @@ export function createRelayStore(path: string): RelayStore {
         if (pairing === undefined) return { result: 'unknown', then: 'keep' }
         const { viewer } = pairing
         // Only once the commitment is opened (KV-276): before then neither screen has a code.
-        if (viewer === null || viewer.value === null) return { result: 'not-revealed', then: 'keep' }
-        delete draft.pairings[id]
+        if (viewer === null || viewer.value === null) {
+          return { result: 'not-revealed', then: 'keep' }
+        }
+        endPairing(draft, id, at)
         // Checked again here, on its own terms (review of #218): `join` checked when they
         // joined, but enrolling over a viewer already there would reset their stream and
         // drop their mailbox, and that should not rest on there being one pairing at a time.
@@ -897,7 +1008,7 @@ export function createRelayStore(path: string): RelayStore {
     closePairing: (id, at) =>
       change(at, (draft) => {
         if (!Object.hasOwn(draft.pairings, id)) return { result: false, then: 'keep' }
-        delete draft.pairings[id]
+        endPairing(draft, id, at)
         return { result: true, then: 'write' }
       }),
   }

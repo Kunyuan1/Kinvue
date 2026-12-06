@@ -293,8 +293,9 @@ relay/                   `@kinvue/relay`: the household's relay (KV-39), on Node
                          confirmed. Failed attempts limited per address; logs with no
                          key, id or body
   store.ts               what it holds, in one file: keys, sealed envelopes, fetch times,
-                         and briefly a token's hash or an open pairing; a version 2
-                         file is upgraded, its open pairings dropped (KV-276)
+                         and briefly a token's hash, an open pairing, or an ended
+                         pairing's id; a version 2 file is upgraded, its open pairings
+                         dropped (KV-276)
   keys.ts                checking a request's Ed25519 signature, with node:crypto
   tests/                 over real HTTP, with real signatures
   dist/main.js           the bundle `npm run build` makes and `npm run relay` runs
@@ -466,7 +467,7 @@ KINVUE_RELAY_DATA=/var/lib/kinvue/relay.json node main.js start
   which replaces whatever the client sent. On a server other people have accounts on,
   any of them can connect to the relay as the proxy does. A proxy that forwards no
   address the relay can read is counted as itself, and the relay says so once on
-  standard error. IPv6 is counted by /64. Only those two routes are ever locked:
+  standard error. IPv6 is counted by /64. Only those open routes are ever locked:
   check-ins, fetches and everything else enrolled devices do never are.
 - **A forged request costs it no body at all.** A request carries its body's hash in a
   signed header (`kinvue-body-sha256`), so the signature is checked before a byte of the

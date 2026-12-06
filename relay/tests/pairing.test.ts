@@ -216,7 +216,6 @@ describe('a viewer, enrolled by a pairing the device confirms (KV-31)', () => {
     // The device gets the viewer's keys and commitment, and nothing it could not commit to.
     expect((await seenBy(pairing)).json).toMatchObject({
       viewer: { key: ann.key, receiveKey: annReceive, commitment, value: null },
-      deviceValue: null,
     })
     // Then it adds its value, and the viewer, asking again, is given it.
     const deviceValue = pairingValue()
@@ -227,9 +226,11 @@ describe('a viewer, enrolled by a pairing the device confirms (KV-31)', () => {
     })
     // Then the viewer reveals, and the device has everything for its half of the code.
     expect((await revealAs(ann, pairing)).status).toBe(204)
-    expect((await seenBy(pairing)).json).toMatchObject({
+    // Its own value is not handed back: it derives the code from the copy it kept.
+    expect((await seenBy(pairing)).json).toEqual({
+      pairing,
+      expiresAt: expect.any(Number) as unknown,
       viewer: { key: ann.key, receiveKey: annReceive, commitment, value: annValue },
-      deviceValue,
     })
     // Joined is not enrolled: nothing until the codes matched and the device said so.
     expect((await fetchAs(ann)).status).toBe(401)
@@ -423,6 +424,17 @@ describe('a pairing commits before it reveals (KV-276)', () => {
     expect((await revealAs(ann, pairing)).status).toBe(204)
   })
 
+  it('says nobody joined, not someone else, to a reveal with no join before it', async () => {
+    // A join that never arrived is not an intruder; "someone else joined it" is what the
+    // caregiver app reads as "do not confirm" (T18, review of #279).
+    await enrolled()
+    const pairing = await open()
+    expect(await revealAs(identity(), pairing)).toEqual({
+      status: 409,
+      json: { error: 'nobody has joined it' },
+    })
+  })
+
   it('takes a reveal only from the viewer who committed', async () => {
     const { pairing, ann } = await joined()
     await addValue(pairing)
@@ -483,6 +495,49 @@ describe('a pairing commits before it reveals (KV-276)', () => {
     await addValue(pairing)
     expect(await store.roleOf(ann.key)).toBeNull()
     expect((await revealAs(ann, pairing)).status).toBe(204)
+  })
+
+  it('tells a viewer polling a pairing the device closed that it closed, and never counts it (review of #279)', async () => {
+    const { pairing, ann } = await joined()
+    const closed = await call(base, device, {
+      method: 'DELETE',
+      path: `${ROUTES.pairings}/${pairing}`,
+      at: clock,
+    })
+    expect(closed.status).toBe(204)
+    for (let i = 0; i < MAX_FAILED_ATTEMPTS + 2; i += 1) {
+      expect(await joinAs(ann, pairing)).toEqual({
+        status: 404,
+        json: { error: 'that pairing has closed' },
+      })
+      expect((await revealAs(ann, pairing)).status).toBe(404)
+    }
+    // Still free to try the next pairing the household opens.
+    expect((await joinAs(identity(), await open())).status).toBe(200)
+  })
+
+  it('tells a viewer asking its reveal again after the confirm that it closed, uncounted', async () => {
+    const { pairing, ann } = await joined()
+    await addValue(pairing)
+    await revealAs(ann, pairing)
+    expect((await confirm(pairing)).status).toBe(204)
+    for (let i = 0; i < MAX_FAILED_ATTEMPTS + 2; i += 1) {
+      expect(await revealAs(ann, pairing)).toEqual({
+        status: 404,
+        json: { error: 'that pairing has closed' },
+      })
+    }
+    expect((await joinAs(identity(), await open())).status).toBe(200)
+  })
+
+  it('counts an id that closed as unknown once ten minutes have passed', async () => {
+    const { pairing, ann } = await joined()
+    await open()
+    clock += PAIRING_TTL_MS
+    for (let i = 0; i < MAX_FAILED_ATTEMPTS; i += 1) {
+      expect(await joinAs(ann, pairing)).toEqual({ status: 404, json: { error: 'no such pairing' } })
+    }
+    expect((await joinAs(identity(), pairing)).status).toBe(429)
   })
 
   it('confirms only once the viewer has revealed', async () => {
