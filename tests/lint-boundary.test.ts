@@ -35,6 +35,8 @@ const eslint = probeLinter()
 
 const IMPORTS = 'no-restricted-imports'
 const SYNTAX = 'no-restricted-syntax'
+/** The test vectors' own rule (review of #277): a name of its own, beside the guards. */
+const VECTORS = 'kinvue/test-vectors'
 
 /**
  * What the guard reported for `source` linted as `filePath`.
@@ -52,7 +54,7 @@ async function guard(source: string, filePath: string): Promise<string[]> {
     throw new Error(`${filePath} was not linted: ${unlinted.map((m) => m.message).join('; ')}`)
   }
   return result.messages
-    .filter((m) => m.ruleId === IMPORTS || m.ruleId === SYNTAX)
+    .filter((m) => m.ruleId === IMPORTS || m.ruleId === SYNTAX || m.ruleId === VECTORS)
     .map((m) => m.message)
 }
 
@@ -228,5 +230,56 @@ describe('the relay/ import guard (KV-39)', () => {
 
   it.each(RELAY_ONLY)('does not report %s from app/', async (_what, source) => {
     expect(await guard(source, OUTSIDE_CORE)).toEqual([])
+  })
+})
+
+/**
+ * The test vectors stay in the tests (review of #277). Their private keys are published,
+ * so code that signs with them makes check-ins anyone can forge, and only lint stops a
+ * fallback importing them: core exports the module, for the tests of three workspaces.
+ */
+describe('the test vectors guard', () => {
+  const SAYS = 'Only tests import the test vectors'
+  const BY_NAME = "import { DEVICE } from '@kinvue/core/sync/vectors'"
+  const IN_SYNC = 'core/sync/__lint_probe__.ts'
+
+  it.each([
+    ['by name from app/main', BY_NAME, MAIN_PROBE],
+    ['by name from the renderer', BY_NAME, 'app/renderer/__lint_probe__.tsx'],
+    ['by name from the relay', BY_NAME, IN_RELAY],
+    ['by name from core', BY_NAME, IN_CORE],
+    ['by a sibling path in core/sync', "import { DEVICE } from './vectors'", IN_SYNC],
+    ['by a path with the extension', "import { DEVICE } from '../sync/vectors.ts'", IN_CORE],
+    ['as a type', "import type { VectorKeys } from '@kinvue/core/sync/vectors'", MAIN_PROBE],
+    ['as a re-export', "export { DEVICE } from '@kinvue/core/sync/vectors'", MAIN_PROBE],
+    ['as a star re-export', "export * from '@kinvue/core/sync/vectors'", MAIN_PROBE],
+    [
+      'through a dynamic import()',
+      "export const load = async () => await import('@kinvue/core/sync/vectors')",
+      MAIN_PROBE,
+    ],
+    [
+      'through import x = require()',
+      "import v = require('@kinvue/core/sync/vectors')\nexport { v }",
+      MAIN_PROBE,
+    ],
+  ])('reports the vectors imported %s', async (_how, source, filePath) => {
+    const reports = await guard(source, filePath)
+    expect(reports.some((m) => m.includes(SAYS)), reports.join(' | ')).toBe(true)
+  })
+
+  it.each([
+    ['app/tests/__lint_probe__.ts'],
+    ['core/tests/__lint_probe__.ts'],
+    ['relay/tests/__lint_probe__.ts'],
+  ])('does not report them in %s', async (filePath) => {
+    expect(await guard(BY_NAME, filePath)).toEqual([])
+  })
+
+  it('does not report the modules beside them', async () => {
+    const envelope = "import { envelopeBytes } from '@kinvue/core/sync/envelope'"
+    expect(await guard(envelope, MAIN_PROBE)).toEqual([])
+    expect(await guard("import { isKey } from './protocol'", IN_SYNC)).toEqual([])
+    expect(await guard("import { x } from './vectors-notes'", IN_SYNC)).toEqual([])
   })
 })

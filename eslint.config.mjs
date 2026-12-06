@@ -2,8 +2,45 @@
 // version numbers do not match and should not be made to: asking for
 // `@eslint/js` at `eslint`'s version fails to install when that release does
 // not exist (KV-134).
+import { dirname, resolve } from 'node:path'
 import js from '@eslint/js'
 import tseslint from 'typescript-eslint'
+
+/**
+ * Refuses the test vectors' module outside a test, in every spelling that loads it: by
+ * package name, or by a relative path that resolves to it, from an import, a re-export, a
+ * dynamic `import()` or `import x = require()`. The block that turns it on, at the end,
+ * says why.
+ */
+const testVectors = {
+  meta: {
+    type: 'problem',
+    schema: [],
+    messages: {
+      banned:
+        'Only tests import the test vectors (core/sync/vectors): their private keys are ' +
+        'published, so anything signed with them can be forged by anyone.',
+    },
+  },
+  create(context) {
+    const VECTORS = /\/core\/sync\/vectors(\.ts)?$/
+    const check = (node) => {
+      if (node?.type !== 'Literal' || typeof node.value !== 'string') return
+      const spec = node.value
+      const path = spec.startsWith('.')
+        ? resolve(dirname(context.filename), spec).split('\\').join('/')
+        : `/${spec.replace(/^@kinvue\//, '')}`
+      if (VECTORS.test(path)) context.report({ node, messageId: 'banned' })
+    }
+    return {
+      ImportDeclaration: (node) => check(node.source),
+      ExportNamedDeclaration: (node) => check(node.source),
+      ExportAllDeclaration: (node) => check(node.source),
+      ImportExpression: (node) => check(node.source),
+      TSExternalModuleReference: (node) => check(node.expression),
+    }
+  },
+}
 
 export default tseslint.config(
   { ignores: ['**/out/**', '**/dist/**', '**/release/**', '**/node_modules/**'] },
@@ -405,5 +442,24 @@ export default tseslint.config(
         },
       ],
     },
+  },
+  {
+    /**
+     * The test vectors stay in the tests (review of #277).
+     *
+     * `core/sync/vectors.ts` holds private keys that are published, so a check-in signed
+     * with them can be forged by anyone. Core exports it, because the tests of three
+     * workspaces import it by package name, so nothing but this keeps a fallback in #40
+     * from importing `DEVICE.signSeed`: it would typecheck, build and pass.
+     *
+     * A rule of its own rather than one more `no-restricted-imports` pattern: a later
+     * block's options for a rule replace an earlier block's, and the core/ and relay/
+     * guards above cover their own tests, which import the vectors as they should.
+     * `tests/lint-boundary.test.ts` checks it fires.
+     */
+    files: ['**/*.ts', '**/*.tsx'],
+    ignores: ['**/tests/**'],
+    plugins: { kinvue: { rules: { 'test-vectors': testVectors } } },
+    rules: { 'kinvue/test-vectors': 'error' },
   },
 )

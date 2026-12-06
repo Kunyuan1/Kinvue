@@ -508,7 +508,9 @@ against, with that check-in marked and the usual it was compared with drawn behi
   which every such reader uses: an empty or unknown zone makes `Intl` throw, and the chart,
   drawn above the cards, would have taken them with it. The renderer only draws: a small
   hand-written SVG rather than a chart library, keeping the runtime dependencies at three
-  (decided by the owner), with a hover readout and a table view of the same points.
+  (decided by the owner), with a hover readout and a table view of the same points. A
+  fourth came later for something no hand could write: libsodium, for the sealed box
+  KV-33 chose (KV-231).
 
 ---
 
@@ -2175,6 +2177,72 @@ holds it:
   it — backups, monitoring, breach response, ownership — is #46, and comes before a real
   household uses it.
 
+**The bytes, the library and the keys (KV-231).** Decided 2026-12-05. KV-33 named the
+construction; this fixes how, once, in `core/`, so that the desktop app sealing and the
+caregiver client opening cannot disagree by a byte. A disagreement would not look like a
+bug. It would look like a forgery, or teach people that a failed check is normal.
+
+- **What an envelope signs** (`core/sync/envelope.ts`): `kinvue-envelope/1`, the viewer's
+  key, the stream number, the previous envelope's link and the record, one per line,
+  record last, as UTF-8. The check-in device signs its requests to the relay with the same
+  key, so the first line differs from a request's (`kinvue-relay/1`), and a signature
+  over one can never pass as the other.
+- **The chain.** An envelope's link is the SHA-256 of its signed text, in lowercase hex,
+  and the next envelope carries it; stream 1 links to 64 zeros, and no other stream does.
+  Each link covers the one before it, so one signature fixes the whole chain behind an
+  envelope. A stream and link out of step are refused where the envelope is made and
+  where it is read (`envelopeProblem`), so a chain restarted partway is an outbox bug
+  that fails at the device, not a check the viewer learns to see fail.
+- **What is sealed:** the 64-byte signature, then the signed text, split by position. A
+  sealed envelope is 112 bytes longer than its text, and the longest text the relay still
+  takes is `MAX_SIGNED_BYTES`, checked before sealing rather than learned from a refusal.
+- **The library is libsodium, on both apps**, through `libsodium-wrappers`, pinned exactly,
+  and so is the `libsodium` build under it, at the same version, the two arriving in one
+  Dependabot PR of their own. It is
+  libsodium's own build, compiled to WebAssembly: no native code to build, no install
+  script (#147), and the same package in Electron's main process and in the caregiver
+  client's webview (KV-34). That makes one implementation, not two that must match. Its
+  standard build has no SHA-256, so the chain's hash comes from the platform: `node:crypto`
+  on the desktop and WebCrypto on the phone, the SHA-256 every request's body hash already
+  needs. The relay keeps `node:crypto`. It only checks signatures, which Node does
+  natively, and the vectors show libsodium's signatures pass that check.
+  - *Not taken:* `@noble/*` — audited and pure JavaScript, but it has no sealed box. One
+    would be assembled from X25519, XSalsa20-Poly1305 and a BLAKE2b nonce, the home-made
+    construction KV-33 rules out. The `-sumo` build, for its SHA-256: several times the
+    size for one hash the platform already has. Native bindings on the desktop: compiled
+    code and an install script, for speed nothing here needs.
+- **The test vectors** (`core/sync/vectors.ts`): fixed keys, two chained envelopes and one
+  request, with their signatures, links and sealed lengths computed once and written as
+  literals. Their private keys are published, so lint refuses the module anywhere but
+  under `tests/` (`kinvue/test-vectors`): a fallback that signed with them would make
+  check-ins anyone can forge. Each app runs them with its own library:
+  - core checks the bytes and the links;
+  - the desktop checks that it signs to the same bytes, and seals what opens to them;
+  - the relay checks that `node:crypto` accepts libsodium's signatures;
+  - the caregiver client runs them when it is built (#42).
+- **Where the check-in device's keys are kept.** Its Ed25519 seed and X25519 secret are
+  made in the main process and stay there, in a file of their own beside the history,
+  encrypted with `safeStorage` as the history is (KV-175). They are never sent to the
+  renderer and never written into an export. An export travels, and one that carried them
+  would let whoever holds a copy sign as the device to every viewer. A replacement device
+  makes new keys, and its viewers are approved again (KV-33). **Where the operating system
+  holds no key, Linux's `basic_text`, sharing is not offered.** The history is kept plain
+  there and the dashboard says so, because a plain history exposes only itself. A plain
+  signing key is T13's forgery, to every viewer, and the person would never see it. Built
+  with #40.
+
+  In use, the keys are less contained than on disk. Signing zeroes the JavaScript copy of
+  the private key, but libsodium-wrappers passes the seed and the key through its
+  WebAssembly heap and frees that memory without zeroing it, so they stay in the main
+  process's memory until overwritten. The renderer cannot reach it. Anything that can
+  read the main process's memory can, as it can read the history there once decrypted.
+- **The viewer's keys** are in the phone's Keychain or Keystore (KV-34), through #179's
+  plugin.
+- **The pairing code is KV-276's.** Raised while scoping this ticket: the relay sees the
+  device's keys before the viewer's, and both before the code is compared, so it could
+  try key pairs until two short codes match. KV-276 has the viewer commit before the
+  device adds a random value of its own, which keeps a short code safe.
+
 ### The caregiver's client (KV-34)
 
 Decided 2026-10-01, revised in review of #178. **The caregiver's client is the dashboard's
@@ -3142,7 +3210,7 @@ to check a card against. Integrity is protected as deliberately as confidentiali
 | T10 | **The SDK's own traffic reveals the routine:** the licence meter carries each session's times and per-metric datapoint counts to the vendor, today, whatever Kinvue builds | The SDK vendor; whoever breaches it | Not mitigable in the app: a capture cannot run without it (KV-65). Established from the runtime's own schema, not by decrypting the traffic; *when* each report is sent is only partly known, but a report carrying the session's times says when the check-in happened whenever it arrives. `README.md` says so. Under KV-19 each household registers its own key, so the meter arrives under that household's registration rather than pooled under a developer's: the vendor can tie the routine to a named account (review of #192). Under KV-35's scope the vendor's terms are the household's own, accepted by whoever registered; the person measured is someone else, and no screen tells them what the meter reports — telling them at the device is owed, and not yet built. | #19, #35 | **Accepted, disclosed in the docs only; telling the person measured is open (KV-35)** |
 | T11 | The pain note, the most personal field, reaches people the person did not mean it for | Any viewer | Off by default; turned on per viewer by the person; the note field says who will read it as they type (KV-32). | #31, #37, #40 | Decided |
 | T12 | Data the person deleted, or withdrew, survives elsewhere | Any copy holder | Deletion travels as a tombstone; a revoked viewer's app deletes its copy on next contact, and one that never reconnects keeps it — a limit; partial deletion is tested as a flow because it looks like success. | #21, #45, #175 | Decided (KV-21: a tombstone wins over a copy coming back through restore or sync); #21, #45 to build. A rollback of the store file restores records and tombstones together — T7's limit |
-| T13 | **A delivered card is altered, fabricated, replayed or dropped**, so a viewer reads a day that did not happen, or misses one that did | The relay; a network attacker; whoever breaches the relay | A per-viewer envelope — viewer id, stream number, previous envelope's hash, record — signed by the check-in device (Ed25519) and verified on the viewer's device before it is shown, so drops, renumbering, replays and reordering show, and a gap is shown as one (with #44); the pairing code derived from all four public keys; the daily summary composed from verified records only (KV-33). **Rests on the check-in device's signing key**, which is protected only as T7's data is: malware running as the person can sign forgeries. | #33, #39, #40, #42, #43, #175 | Decided; rests on #175 |
+| T13 | **A delivered card is altered, fabricated, replayed or dropped**, so a viewer reads a day that did not happen, or misses one that did | The relay; a network attacker; whoever breaches the relay | A per-viewer envelope — viewer id, stream number, previous envelope's hash, record — signed by the check-in device (Ed25519) and verified on the viewer's device before it is shown, so drops, renumbering, replays and reordering show, and a gap is shown as one (with #44); the pairing code derived from all four public keys; the daily summary composed from verified records only (KV-33). **Rests on the check-in device's signing key**, which is protected only as T7's data is: malware running as the person can sign forgeries. **Kept (KV-231):** in the main process, encrypted with `safeStorage`, never in an export; sharing is not offered where the operating system holds no key. The pairing code's length is safe only once the exchange commits before it reveals (KV-276). | #33, #39, #40, #42, #43, #175, #231, #276 | Decided; rests on #175 |
 | T14 | **The check-in device is lost, broken, wiped or replaced**, and with it every share's authority: nothing can be revoked, and the person cannot see who still holds their check-ins | Accident; theft | A printed recovery card that can see who has access and end every share, never approve anyone new; using it is delayed 72 hours and announced to every viewer, and can be cancelled from the check-in device if it still exists, so a card misused to cut the person off alerts every caregiver instead of silencing them (KV-33). A replacement device starts fresh, each viewer approved again at it. **The history is recovered only if it was exported:** a restored export brings back the history and its baseline as of that export (KV-21); without one it goes with the device — a backup of the encrypted file cannot be read under another account or on another machine (KV-175) — and the baseline restarts from zero. | #33, #40, #45, #21 | Decided; #40, #45 to build; history loss a limit, unless exported (KV-21) |
 | T15 | **The SmartSpectra API key at rest.** In development it is plain text in `.env`, beside `sessions.json`; an installed copy keeps the household's own key in `userData`, beside the history (KV-19). A stolen key means vendor account abuse and billing, and reaches the metered record of when check-ins happen (T10) | The same actors as T7 | **Built (KV-19):** a packaged install never carries a key, and ignores `SMARTSPECTRA_API_KEY` in its environment; the household's own is asked for on first run and held encrypted with the operating system's key, as the history is (KV-175), and kept unencrypted, said so, where there is no key store. | #19, #175 | Done (KV-19): the household's key, sealed; the vendor can tie the meter to it (T10) |
 | T16 | **An exported history, read where it was put.** A complete, identified physiological history in plain JSON, copied by the person to a USB stick, a synced folder or an email (KV-21) — outside `userData`, so outside even T7's account boundary | Whoever finds or receives the file; the services it passes through | The screen that makes an export says it is the whole history, unprotected, and that it should be kept as carefully as the device. Restoring never deletes, so a file altered on its way can add check-ins, which are checked, but cannot remove any (review of #185). **Decided (KV-175):** an optional passphrase (scrypt, then AES-256-GCM), the container keeping its `kind` with its `version` raised, so a build that knows no protection says the file is newer. **Built** (KV-175): exporting asks first; a plain export's screen still says it is unprotected. | #21, #175 | Done (KV-175): an optional passphrase. A plain export remains a limit, said on its screen |

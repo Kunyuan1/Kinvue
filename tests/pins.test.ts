@@ -7,8 +7,9 @@ import desktop from '../app/package.json'
 import lock from '../package-lock.json'
 
 /**
- * Electron and the SDK are pinned to exact versions (KV-131), and so is
- * electron-builder (KV-19), which packages, fuses and will sign the app.
+ * Electron and the SDK are pinned to exact versions (KV-131), and so are
+ * electron-builder (KV-19), which packages, fuses and will sign the app, and
+ * libsodium (KV-231), which signs and seals what the app shares.
  *
  * The comment in `.github/dependabot.yml` asks that nobody relax them back to
  * a range, and a comment is all that would stop it: restore a caret by hand,
@@ -17,13 +18,14 @@ import lock from '../package-lock.json'
  * `lint-boundary.test.ts` — a green run cannot tell "pinned" from "someone
  * relaxed it" — so it is asserted here instead.
  *
- * Why these three and nothing else is in the dependabot.yml comment: CI cannot
- * prove Electron's native ABI or the SDK's network behaviour, and never builds
- * the installer; the build covers everything else.
+ * Why these four and nothing else is in the dependabot.yml comment: CI cannot
+ * prove Electron's native ABI or the SDK's network behaviour, never builds the
+ * installer, and cannot tell a crypto release that keeps the keys from one that
+ * sends them somewhere; the build covers everything else.
  */
 
 type Deps = Record<string, string>
-// The three pins are the desktop app's, which since KV-38 is the `app` workspace: its
+// The pins are the desktop app's, which since KV-38 is the `app` workspace: its
 // manifest declares them, and the lockfile records them under its own path. Read, not
 // cast: a lockfile that records the workspace elsewhere fails the test below by name,
 // and every pin then reads as missing, rather than throwing at import (review of #214).
@@ -45,7 +47,26 @@ const PINNED: [name: string, declared: string | undefined, locked: string | unde
     (desktop.dependencies as Deps)['@smartspectra/node-sdk'],
     app.dependencies?.['@smartspectra/node-sdk'],
   ],
+  // KV-231: it holds the device's keys while it signs and seals. The test vectors
+  // prove its bytes, not what else a release does with what it is handed.
+  [
+    'libsodium-wrappers',
+    (desktop.dependencies as Deps)['libsodium-wrappers'],
+    app.dependencies?.['libsodium-wrappers'],
+  ],
+  // The build that does the cryptography, under the wrappers. They ask for it with a
+  // caret, so it is pinned directly, or a bump of the wrappers alone leaves it behind.
+  ['libsodium', (desktop.dependencies as Deps).libsodium, app.dependencies?.libsodium],
 ]
+
+/** dependabot.yml's groups other than the routine one, by name, with their patterns. */
+const ownGroups = (yml: string): Map<string, string[]> =>
+  new Map(
+    [...yml.matchAll(/^ {6}([\w-]+):\n {8}patterns: \[([^\]]*)\]/gm)].map(([, name = '', list = '']) => [
+      name,
+      list.split(',').map((p) => p.trim()).filter((p) => p !== ''),
+    ]),
+  )
 
 describe('exact version pins (KV-131)', () => {
   it('reads them from the app workspace in the lockfile', () => {
@@ -79,10 +100,16 @@ describe('exact version pins (KV-131)', () => {
   it('leaves room for four open majors beside every PR that arrives alone (review of #193)', () => {
     // Each package left out of the group is a PR of its own, standing open
     // beside the group's; past the limit Dependabot opens nothing and says
-    // nothing. Pinning another package must raise the limit with it.
+    // nothing. Pinning another package must raise the limit with it. Packages
+    // that share a group of their own arrive as that group's one PR.
     const yml = readFileSync(join(__dirname, '../.github/dependabot.yml'), 'utf8')
     const excluded = /minor-and-patch:[\s\S]*?exclude-patterns: \[([^\]]*)\]/.exec(yml)?.[1] ?? ''
-    const alone = excluded.split(',').filter((p) => p.trim() !== '').length
+    const grouped = [...ownGroups(yml).values()]
+    const alone =
+      excluded
+        .split(',')
+        .map((p) => p.trim())
+        .filter((p) => p !== '' && !grouped.some((g) => g.includes(p))).length + grouped.length
     const limit = Number(/open-pull-requests-limit: (\d+)/.exec(yml)?.[1])
     expect(alone).toBeGreaterThan(0)
     expect(limit - (alone + 1)).toBeGreaterThanOrEqual(4)
@@ -95,6 +122,19 @@ describe('exact version pins (KV-131)', () => {
     const excluded = /minor-and-patch:[\s\S]*?exclude-patterns: \[([^\]]*)\]/.exec(yml)?.[1] ?? ''
     const pattern = name.startsWith('@smartspectra/') ? '"@smartspectra/*"' : `"${name}"`
     expect(excluded).toContain(pattern)
+  })
+
+  it("pins libsodium at the wrappers' own release, and moves the two in one PR", () => {
+    // The two are released together, at one version, and the wrappers take
+    // `libsodium` with a caret: bumped alone, the wrappers leave the lockfile's
+    // `libsodium` where it was (review of #277). So both are pinned (above), to
+    // the same version, and share a group, which comes before the routine one
+    // because a package goes to the first group it matches.
+    const deps = desktop.dependencies as Deps
+    expect(deps.libsodium).toBe(deps['libsodium-wrappers'])
+    const yml = readFileSync(join(__dirname, '../.github/dependabot.yml'), 'utf8')
+    expect(ownGroups(yml).get('libsodium')).toEqual(['"libsodium"', '"libsodium-wrappers"'])
+    expect(yml.indexOf('\n      libsodium:\n')).toBeLessThan(yml.indexOf('\n      minor-and-patch:\n'))
   })
 })
 

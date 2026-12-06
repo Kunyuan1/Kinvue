@@ -15,13 +15,15 @@ updates:
     versioning-strategy: increase
     schedule:
       interval: weekly
-    # Five kinds of PR stand open on their own — the group, Electron, the SDK,
-    # electron-builder and `@types/node` — before any major. Past the limit
-    # Dependabot opens nothing more and says nothing, and the one dropped could
-    # be the Electron patch README says to launch (review of #160). Nine leaves
-    # four open majors on top of them, as eight did before electron-builder
-    # joined (review of #193); tests/pins.test.ts holds that room.
-    open-pull-requests-limit: 9
+    # Six kinds of PR stand open on their own — the group, Electron, the SDK,
+    # electron-builder, libsodium (one PR for its two packages, in a group of
+    # its own) and `@types/node` — before any major. Past the
+    # limit Dependabot opens nothing more and says nothing, and the one dropped
+    # could be the Electron patch README says to launch (review of #160). Ten
+    # leaves four open majors on top of them, as eight did before
+    # electron-builder joined (review of #193) and nine before libsodium did
+    # (KV-231); tests/pins.test.ts holds that room.
+    open-pull-requests-limit: 10
     ignore:
       # `@types/node` is held to the Node major Electron ships (24 on Electron
       # 44), not the newest Node. Types a major ahead would let code compile
@@ -100,15 +102,34 @@ updates:
       # pass every check here. Its bumps are tried with `npm run dist` and the
       # unpacked app launched, as an Electron bump is.
       #
+      # libsodium is on the far side of it as well (KV-231). It holds the check-in
+      # device's private keys while it signs and seals, and runs in the caregiver
+      # client too, so the two must move together. The test vectors prove that a
+      # release still makes the same bytes, not that it does nothing else with
+      # the keys it is handed; that is read in the release, in a PR of its own.
+      #
+      # That PR moves two packages: the wrappers, and `libsodium`, the build
+      # that does the cryptography. They are released together, at one
+      # version, but the wrappers ask for `libsodium` with a caret, so a bump
+      # of the wrappers alone leaves the lockfile's `libsodium` where it was
+      # (tried on a real lockfile, review of #277). So `libsodium` is pinned
+      # directly too, and the two share the `libsodium` group below, which
+      # comes first: a package goes to the first group it matches.
+      # tests/pins.test.ts holds them to one version, and counts the group as
+      # one PR.
+      #
       # `@types/node` is on the same side of it, and is left out too (KV-159,
       # review of #152): its ceiling *is* Electron's Node version. It stays a
       # caret range — the test holds it under that minor — but it arrives alone,
       # so a bump past the ceiling turns only its own PR red and never holds up
       # the rest of the group.
+      libsodium:
+        patterns: ["libsodium", "libsodium-wrappers"]
       minor-and-patch:
         update-types: ["minor", "patch"]
         exclude-patterns: [
-          "electron", "electron-builder", "@smartspectra/*", "@types/node",
+          "electron", "electron-builder", "@smartspectra/*", "libsodium",
+          "libsodium-wrappers", "@types/node",
         ]
 
   - package-ecosystem: github-actions
