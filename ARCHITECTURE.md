@@ -2232,8 +2232,22 @@ bug. It would look like a forgery, or teach people that a failed check is normal
   makes new keys, and its viewers are approved again (KV-33). **Where the operating system
   holds no key, Linux's `basic_text`, sharing is not offered.** The history is kept plain
   there and the dashboard says so, because a plain history exposes only itself. A plain
-  signing key is T13's forgery, to every viewer, and the person would never see it. Built
-  with #40.
+  signing key is T13's forgery, to every viewer, and the person would never see it.
+  **Built in KV-280** (`app/main/device-keys.ts`), ahead of the rest of #40:
+  - **Made only when asked for**, never at start, so a household that never shares has no
+    keys file.
+  - **Never made before the operating system's key is on disk.** The household's
+    SmartSpectra key is held in memory through that gap and asked again after a crash.
+    These cannot be: once the relay knows their public halves, a crash would leave an
+    enrolled device nothing can sign for. So until the key lands they are not made, and
+    the store says so (`not-yet`).
+  - **A file that will not open is kept and never replaced** — locked, or answered for
+    and still unreadable, or not one this app wrote. New keys are a new device, which the
+    relay does not know and every viewer must approve again; that is the recovery card's
+    (#45), not something a store does on its own.
+  - **Not reachable from the page**: no IPC handler gives them, and lint already keeps the
+    renderer and the preload from importing anything in `app/main`. Nothing calls the
+    store yet; #40's screens and relay client are its first callers.
 
   In use, the keys are less contained than on disk. Signing zeroes the JavaScript copy of
   the private key, but libsodium-wrappers passes the seed and the key through its

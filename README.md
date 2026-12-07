@@ -176,6 +176,8 @@ app/                     the desktop app (its package is still named `kinvue`, b
                          Electron (KV-175, KV-19)
     envelope-seal.ts     an envelope signed and sealed to one viewer with libsodium,
                          for the outbox to come (KV-231, #41)
+    device-keys.ts       the check-in device's own keys: made when asked, sealed, never
+                         plain and never replaced; for pairing to come (KV-280, #40)
     vitals.ts            SmartSpectra capture → one Vitals object   ← KV-1, highest risk.
                          The only module that imports the SDK; what is worth testing is
                          split out of it, beside it:
