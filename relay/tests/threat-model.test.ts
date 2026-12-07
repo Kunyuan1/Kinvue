@@ -24,6 +24,9 @@ import {
 import { createRelayStore, RELAY_FILE_MODE, type RelayStore } from '../store'
 import { call, identity, listening, receiveKey, sealed, type Answer, type Identity } from './helpers'
 
+/** A commitment in its shape, for a join nothing will reveal (KV-276). */
+const ANY_COMMITMENT = 'c'.repeat(64)
+
 /**
  * The threat model's rows for the relay as built (KV-233), held to the relay. A row
  * states the relay's numbers and quotes its refusals as #40's screens will meet them, so
@@ -133,7 +136,7 @@ describe('the rows, held to a running relay', () => {
     call(base, who, {
       method: 'POST',
       path: `${ROUTES.pairings}/${pairing}/viewer`,
-      body: { receiveKey: receiveKey() },
+      body: { receiveKey: receiveKey(), commitment: ANY_COMMITMENT },
       at: clock,
       headers,
     })
@@ -226,7 +229,7 @@ describe('the rows, held to a running relay', () => {
       const household = await call(url, identity(), {
         method: 'POST',
         path: `${ROUTES.pairings}/${pairing}/viewer`,
-        body: { receiveKey: receiveKey() },
+        body: { receiveKey: receiveKey(), commitment: ANY_COMMITMENT },
         at: clock,
         headers: { 'x-forwarded-for': '203.0.113.7' },
       })

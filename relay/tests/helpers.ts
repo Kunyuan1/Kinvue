@@ -1,7 +1,8 @@
-import { generateKeyPairSync, randomBytes, sign, type KeyObject } from 'node:crypto'
+import { createHash, generateKeyPairSync, randomBytes, sign, type KeyObject } from 'node:crypto'
 import type { AddressInfo } from 'node:net'
 import type { Server } from 'node:http'
-import { HEADERS, requestBytes } from '@kinvue/core/sync/protocol'
+import { commitmentInput } from '@kinvue/core/sync/pairing'
+import { HEADERS, type Keys, requestBytes } from '@kinvue/core/sync/protocol'
 import { hashOf } from '../keys'
 
 /** A device's signing identity, as the relay names it: its raw Ed25519 public key. */
@@ -21,6 +22,13 @@ export function identity(): Identity {
 
 /** An X25519 key a viewer would be sealed to. The relay only stores it. */
 export const receiveKey = (): string => raw(generateKeyPairSync('x25519').publicKey)
+
+/** One side's random value in a pairing (KV-276): 32 fresh bytes, base64url. */
+export const pairingValue = (): string => randomBytes(32).toString('base64url')
+
+/** The commitment a viewer joins `pairing` with: `keys` and `value`, hashed (KV-276). */
+export const commitmentOf = (pairing: string, keys: Keys, value: string): string =>
+  createHash('sha256').update(commitmentInput({ pairing, viewer: keys, value }), 'utf8').digest('hex')
 
 export interface Call {
   method: string

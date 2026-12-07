@@ -1,7 +1,11 @@
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { requestBytes } from '@kinvue/core/sync/protocol'
-import { DEVICE, ENVELOPES, REQUEST, VIEWER } from '@kinvue/core/sync/vectors'
+import { DEVICE, ENVELOPES, PAIRING, REQUEST, VIEWER } from '@kinvue/core/sync/vectors'
 import { hashOf, signedBy } from '../keys'
+import { createRelayStore, RELAY_FILE_VERSION } from '../store'
 
 /**
  * The relay's half of the test vectors (KV-231). The devices sign with libsodium and the
@@ -39,5 +43,50 @@ describe('an envelope’s signature, checked by node:crypto (KV-231)', () => {
 
   it('cannot pass an envelope’s signature off as a request’s', () => {
     expect(signedBy(DEVICE.key, requestBytes(REQUEST.request), ENVELOPES[0].signature)).toBe(false)
+  })
+})
+
+describe('a pairing’s commitment, opened by the relay (KV-276)', () => {
+  /** A relay holding the vector's pairing, joined by `VIEWER` and given the device's value. */
+  async function holding(commitment: string) {
+    const dir = await mkdtemp(join(tmpdir(), 'kinvue-relay-vectors-'))
+    const path = join(dir, 'relay.json')
+    const viewer = { key: VIEWER.key, receiveKey: VIEWER.receiveKey, commitment, value: null }
+    const file = {
+      version: RELAY_FILE_VERSION,
+      device: DEVICE.key,
+      deviceReceiveKey: DEVICE.receiveKey,
+      viewers: {},
+      ended: {},
+      tokens: {},
+      pairings: {
+        [PAIRING.pairing]: { expiresAt: Date.now() + 60_000, viewer, deviceValue: PAIRING.deviceValue },
+      },
+      closedPairings: {},
+    }
+    await writeFile(path, JSON.stringify(file), 'utf8')
+    return { store: createRelayStore(path), done: () => rm(dir, { recursive: true, force: true }) }
+  }
+
+  it('takes the vector’s reveal for the vector’s commitment', async () => {
+    const { store, done } = await holding(PAIRING.commitment)
+    try {
+      expect(await store.reveal(PAIRING.pairing, VIEWER.key, PAIRING.viewerValue, Date.now())).toBe(
+        'revealed',
+      )
+    } finally {
+      await done()
+    }
+  })
+
+  it('refuses the device’s value revealed in its place', async () => {
+    const { store, done } = await holding(PAIRING.commitment)
+    try {
+      expect(await store.reveal(PAIRING.pairing, VIEWER.key, PAIRING.deviceValue, Date.now())).toBe(
+        'mismatch',
+      )
+    } finally {
+      await done()
+    }
   })
 })

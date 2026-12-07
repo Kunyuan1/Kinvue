@@ -1,6 +1,7 @@
 /**
- * Test vectors for the envelope and the signatures (KV-231): fixed keys, two envelopes in
- * one viewer's stream, and one request, with what each must come to.
+ * Test vectors for the envelope, the signatures (KV-231) and pairing (KV-276): fixed keys,
+ * two envelopes in one viewer's stream, one request and one pairing, with what each must
+ * come to.
  *
  * Every app that signs, seals, opens or checks runs these, with its own library: the
  * desktop (`app/tests/envelope-seal.test.ts`), the relay (`relay/tests/vectors.test.ts`),
@@ -109,4 +110,24 @@ export const REQUEST = {
   body: '{"envelopes":[]}',
   signature:
     'D-_RM4o6-1NA9--kShjGRgLsHPOYYeZKobqlAUEIf6uNQ89Tv1bHlKCrlAyiTUK3hsl4LGwxvlZ1wlJ5cTi-AA',
+}
+
+/**
+ * A pairing between `DEVICE` and `VIEWER` (KV-276): each side's random value, the viewer's
+ * commitment and the code both screens show. Computed with `node:crypto` and checked with
+ * a second implementation (Python's hashlib) before being written here. The values are
+ * 32 counting bytes each, so anyone can see they were never chosen at random.
+ */
+export const PAIRING = {
+  pairing: '7KM3QXR9D2',
+  /** Bytes 0x80 to 0x9f. */
+  deviceValue: 'gIGCg4SFhoeIiYqLjI2Oj5CRkpOUlZaXmJmam5ydnp8',
+  /** Bytes 0xa0 to 0xbf. */
+  viewerValue: 'oKGio6SlpqeoqaqrrK2ur7CxsrO0tba3uLm6u7y9vr8',
+  /** SHA-256 of `commitmentInput`, hex. */
+  commitment: '8e793864bfa5ab51d88fc3ec9cc98a65461c1e0d71ceae5037f33c26c792048b',
+  /** SHA-256 of `codeInput`, hex: what `codeOf` reads. */
+  codeDigest: '6a989e2e0bb65b3decff6bc2a5163a1e0f64e2fd70878d4627e34df52265bbb6',
+  code: '565437',
+  shown: '565 437',
 }

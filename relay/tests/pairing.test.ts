@@ -31,13 +31,18 @@ import {
 import { createRelayStore, DeviceEnrolledError, type RelayStore } from '../store'
 import {
   call,
+  commitmentOf,
   identity,
   listening,
+  pairingValue,
   receiveKey,
   sealed,
   signedHeaders,
   type Identity,
 } from './helpers'
+
+/** A commitment in its shape, for a join nothing will reveal (KV-276). */
+const ANY_COMMITMENT = 'c'.repeat(64)
 
 /**
  * How anyone gets in (KV-39): the check-in device by the household's one-time token, a
@@ -87,16 +92,60 @@ const open = async (): Promise<string> => {
   return (opened.json as { pairing: string }).pairing
 }
 
+/**
+ * The value each viewer committed to, by pairing and key (KV-276). Kept, so a viewer that
+ * asks again commits to the same one, as a real one would from what it stored.
+ */
+const committed = new Map<string, string>()
+const valueOf = (who: Identity, pairing: string): string => {
+  const at = `${pairing} ${who.key}`
+  const value = committed.get(at) ?? pairingValue()
+  committed.set(at, value)
+  return value
+}
+
 const joinAs = (who: Identity, pairing: string, receive = receiveKey()) =>
   call(base, who, {
     method: 'POST',
     path: `${ROUTES.pairings}/${pairing}/viewer`,
-    body: { receiveKey: receive },
+    body: {
+      receiveKey: receive,
+      commitment: commitmentOf(pairing, { key: who.key, receiveKey: receive }, valueOf(who, pairing)),
+    },
     at: clock,
   })
 
+/** The device adding its value to a pairing someone has joined (KV-276). */
+const addValue = (pairing: string, value = pairingValue()) =>
+  call(base, device, {
+    method: 'POST',
+    path: `${ROUTES.pairings}/${pairing}/device`,
+    body: { value },
+    at: clock,
+  })
+
+/** A viewer revealing its value: by default the one it committed to. */
+const revealAs = (who: Identity, pairing: string, value = valueOf(who, pairing)) =>
+  call(base, who, {
+    method: 'POST',
+    path: `${ROUTES.pairings}/${pairing}/reveal`,
+    body: { value },
+    at: clock,
+  })
+
+const seenBy = (pairing: string) =>
+  call(base, device, { method: 'GET', path: `${ROUTES.pairings}/${pairing}`, at: clock })
+
 const confirm = (pairing: string) =>
   call(base, device, { method: 'POST', path: `${ROUTES.pairings}/${pairing}/confirm`, at: clock })
+
+/** A viewer let in by the whole exchange, in its order: join, value, reveal, confirm. */
+async function approve(who: Identity, pairing: string, receive = receiveKey()): Promise<void> {
+  expect((await joinAs(who, pairing, receive)).status).toBe(200)
+  expect((await addValue(pairing)).status).toBe(204)
+  expect((await revealAs(who, pairing)).status).toBe(204)
+  expect((await confirm(pairing)).status).toBe(204)
+}
 
 const fetchAs = (who: Identity) =>
   call(base, who, { method: 'GET', path: ROUTES.envelopes, at: clock })
@@ -151,37 +200,43 @@ describe('the check-in device, enrolled by the household’s token', () => {
 })
 
 describe('a viewer, enrolled by a pairing the device confirms (KV-31)', () => {
-  it('passes the keys both ways, and enrols only on the device’s confirmation', async () => {
+  it('passes keys and values both ways, in order, and enrols only on the device’s confirmation', async () => {
     await enrolled()
     const pairing = await open()
     const ann = identity()
     const annReceive = receiveKey()
-    // The viewer gets the device's two keys, for its half of the code (#40).
+    const annValue = valueOf(ann, pairing)
+    const commitment = commitmentOf(pairing, { key: ann.key, receiveKey: annReceive }, annValue)
+    // The viewer commits, and gets the device's two keys; no value from it yet (KV-276).
+    const device_ = { key: device.key, receiveKey: deviceReceive }
     expect(await joinAs(ann, pairing, annReceive)).toEqual({
       status: 200,
-      json: { device: { key: device.key, receiveKey: deviceReceive } },
+      json: { device: device_, deviceValue: null },
     })
-    // The device gets the viewer's two, for its half.
-    const seen = await call(base, device, {
-      method: 'GET',
-      path: `${ROUTES.pairings}/${pairing}`,
-      at: clock,
+    // The device gets the viewer's keys and commitment, and nothing it could not commit to.
+    expect((await seenBy(pairing)).json).toMatchObject({
+      viewer: { key: ann.key, receiveKey: annReceive, commitment, value: null },
     })
-    expect(seen.status).toBe(200)
-    expect((seen.json as { viewer: unknown }).viewer).toEqual({
-      key: ann.key,
-      receiveKey: annReceive,
+    // Then it adds its value, and the viewer, asking again, is given it.
+    const deviceValue = pairingValue()
+    expect((await addValue(pairing, deviceValue)).status).toBe(204)
+    expect(await joinAs(ann, pairing, annReceive)).toEqual({
+      status: 200,
+      json: { device: device_, deviceValue },
+    })
+    // Then the viewer reveals, and the device has everything for its half of the code.
+    expect((await revealAs(ann, pairing)).status).toBe(204)
+    // Its own value is not handed back: it derives the code from the copy it kept.
+    expect((await seenBy(pairing)).json).toEqual({
+      pairing,
+      expiresAt: expect.any(Number) as unknown,
+      viewer: { key: ann.key, receiveKey: annReceive, commitment, value: annValue },
     })
     // Joined is not enrolled: nothing until the codes matched and the device said so.
     expect((await fetchAs(ann)).status).toBe(401)
     expect((await confirm(pairing)).status).toBe(204)
     expect((await fetchAs(ann)).status).toBe(200)
-    const gone = await call(base, device, {
-      method: 'GET',
-      path: `${ROUTES.pairings}/${pairing}`,
-      at: clock,
-    })
-    expect(gone.status).toBe(404)
+    expect((await seenBy(pairing)).status).toBe(404)
   })
 
   it('answers the viewer who joined again, when they ask again (review of #270)', async () => {
@@ -191,7 +246,10 @@ describe('a viewer, enrolled by a pairing the device confirms (KV-31)', () => {
     const pairing = await open()
     const viewer = identity()
     const viewerReceive = receiveKey()
-    const joined = { status: 200, json: { device: { key: device.key, receiveKey: deviceReceive } } }
+    const joined = {
+      status: 200,
+      json: { device: { key: device.key, receiveKey: deviceReceive }, deviceValue: null },
+    }
     expect(await joinAs(viewer, pairing, viewerReceive)).toEqual(joined)
     expect(await joinAs(viewer, pairing, viewerReceive)).toEqual(joined)
     expect((await joinAs(identity(), pairing)).status).toBe(409)
@@ -222,7 +280,7 @@ describe('a viewer, enrolled by a pairing the device confirms (KV-31)', () => {
     const pairing = await open()
     expect(await confirm(pairing)).toEqual({
       status: 409,
-      json: { error: 'nobody has joined it' },
+      json: { error: 'the viewer has not revealed' },
     })
   })
 
@@ -249,13 +307,11 @@ describe('a viewer, enrolled by a pairing the device confirms (KV-31)', () => {
     await enrolled()
     const ann = identity()
     const first = await open()
-    await joinAs(ann, first)
-    await confirm(first)
+    await approve(ann, first)
     await call(base, device, { method: 'DELETE', path: ROUTES.viewers + ann.key, at: clock })
     expect(await fetchAs(ann)).toEqual({ status: 410, json: ENDED })
     const second = await open()
-    expect((await joinAs(ann, second)).status).toBe(200)
-    expect((await confirm(second)).status).toBe(204)
+    await approve(ann, second)
     expect((await fetchAs(ann)).status).toBe(200)
   })
 
@@ -263,24 +319,23 @@ describe('a viewer, enrolled by a pairing the device confirms (KV-31)', () => {
     await enrolled()
     const ann = identity()
     const first = await open()
-    await joinAs(ann, first)
-    await confirm(first)
+    await approve(ann, first)
     const second = await open()
     expect((await joinAs(device, second)).status).toBe(409)
     expect((await joinAs(ann, second)).status).toBe(409)
   })
 
-  it('lets only the device open, read, confirm and close a pairing', async () => {
+  it('lets only the device open, read, add its value to, confirm and close a pairing', async () => {
     await enrolled()
     const ann = identity()
     const first = await open()
-    await joinAs(ann, first)
-    await confirm(first)
+    await approve(ann, first)
     const pairing = await open()
     const asAnn = (method: string, path: string) => call(base, ann, { method, path, at: clock })
     expect((await asAnn('POST', ROUTES.pairings)).status).toBe(403)
     expect((await asAnn('GET', `${ROUTES.pairings}/${pairing}`)).status).toBe(403)
     expect((await asAnn('POST', `${ROUTES.pairings}/${pairing}/confirm`)).status).toBe(403)
+    expect((await asAnn('POST', `${ROUTES.pairings}/${pairing}/device`)).status).toBe(403)
     expect((await asAnn('DELETE', `${ROUTES.pairings}/${pairing}`)).status).toBe(403)
   })
 
@@ -296,8 +351,7 @@ describe('a viewer, enrolled by a pairing the device confirms (KV-31)', () => {
     // Two viewers with one receiving key.
     const shared = receiveKey()
     const first = await open()
-    expect((await joinAs(identity(), first, shared)).status).toBe(200)
-    expect((await confirm(first)).status).toBe(204)
+    await approve(identity(), first, shared)
     expect((await joinAs(identity(), await open(), shared)).status).toBe(409)
   })
 
@@ -318,6 +372,184 @@ describe('a viewer, enrolled by a pairing the device confirms (KV-31)', () => {
 
   it('finds no pairing to join before a device is enrolled', async () => {
     expect((await joinAs(identity(), 'ABCDEFGHJK')).status).toBe(404)
+  })
+})
+
+describe('a pairing commits before it reveals (KV-276)', () => {
+  /** A pairing on an enrolled relay, joined by a viewer. */
+  async function joined() {
+    await enrolled()
+    const pairing = await open()
+    const ann = identity()
+    const annReceive = receiveKey()
+    expect((await joinAs(ann, pairing, annReceive)).status).toBe(200)
+    return { pairing, ann, annReceive }
+  }
+
+  it('takes the device’s value only after someone has committed', async () => {
+    await enrolled()
+    const pairing = await open()
+    expect(await addValue(pairing)).toEqual({ status: 409, json: { error: 'nobody has joined it' } })
+    expect((await joinAs(identity(), pairing)).status).toBe(200)
+    expect((await addValue(pairing)).status).toBe(204)
+  })
+
+  it('takes the device’s same value again, and refuses another', async () => {
+    const { pairing } = await joined()
+    const value = pairingValue()
+    expect((await addValue(pairing, value)).status).toBe(204)
+    expect((await addValue(pairing, value)).status).toBe(204)
+    expect(await addValue(pairing)).toEqual({
+      status: 409,
+      json: { error: 'its value is added already' },
+    })
+  })
+
+  it('takes no reveal before the device’s value', async () => {
+    const { pairing, ann } = await joined()
+    expect(await revealAs(ann, pairing)).toEqual({
+      status: 409,
+      json: { error: 'the device has not added its value' },
+    })
+  })
+
+  it('takes no reveal that does not open the commitment, and the right one after it', async () => {
+    const { pairing, ann } = await joined()
+    await addValue(pairing)
+    expect(await revealAs(ann, pairing, pairingValue())).toEqual({
+      status: 422,
+      json: { error: 'does not open the commitment' },
+    })
+    expect((await revealAs(ann, pairing)).status).toBe(204)
+    expect((await revealAs(ann, pairing)).status).toBe(204)
+  })
+
+  it('says nobody joined, not someone else, to a reveal with no join before it', async () => {
+    // A join that never arrived is not an intruder; "someone else joined it" is what the
+    // caregiver app reads as "do not confirm" (T18, review of #279).
+    await enrolled()
+    const pairing = await open()
+    expect(await revealAs(identity(), pairing)).toEqual({
+      status: 409,
+      json: { error: 'nobody has joined it' },
+    })
+  })
+
+  it('takes a reveal only from the viewer who committed', async () => {
+    const { pairing, ann } = await joined()
+    await addValue(pairing)
+    expect(await revealAs(identity(), pairing, valueOf(ann, pairing))).toEqual({
+      status: 409,
+      json: { error: 'someone else joined it' },
+    })
+  })
+
+  it('answers the viewer again only with the commitment it joined with', async () => {
+    const { pairing, ann, annReceive } = await joined()
+    committed.set(`${pairing} ${ann.key}`, pairingValue())
+    expect(await joinAs(ann, pairing, annReceive)).toEqual({
+      status: 409,
+      json: { error: 'joined already, with another commitment' },
+    })
+  })
+
+  it('refuses a value or a commitment out of shape', async () => {
+    const { pairing, ann } = await joined()
+    expect((await addValue(pairing, 'short')).status).toBe(400)
+    await addValue(pairing)
+    expect((await revealAs(ann, pairing, 'short')).status).toBe(400)
+    const noCommitment = await call(base, identity(), {
+      method: 'POST',
+      path: `${ROUTES.pairings}/${await open()}/viewer`,
+      body: { receiveKey: receiveKey() },
+      at: clock,
+    })
+    expect(noCommitment).toEqual({ status: 400, json: { error: 'commitment: not a SHA-256 in hex' } })
+  })
+
+  it('counts a reveal at an unknown pairing as a guess', async () => {
+    const { pairing } = await joined()
+    for (let i = 0; i < MAX_FAILED_ATTEMPTS; i += 1) {
+      expect((await revealAs(identity(), 'ABCDEFGHJK')).status).toBe(404)
+    }
+    expect((await revealAs(identity(), pairing)).status).toBe(429)
+  })
+
+  it('does not count a reveal the joined viewer got wrong, or sent too early', async () => {
+    // Only the viewer holding the id can reach these: a client's bug, or the device not
+    // ready yet, and the viewer asks again. Locking it out would end the pairing.
+    const { pairing, ann } = await joined()
+    for (let i = 0; i < MAX_FAILED_ATTEMPTS + 2; i += 1) {
+      expect((await revealAs(ann, pairing)).status).toBe(409)
+    }
+    await addValue(pairing)
+    for (let i = 0; i < MAX_FAILED_ATTEMPTS + 2; i += 1) {
+      expect((await revealAs(ann, pairing, pairingValue())).status).toBe(422)
+    }
+    expect((await revealAs(ann, pairing)).status).toBe(204)
+  })
+
+  it('takes a reveal from a key nobody enrolled, as the join does', async () => {
+    // The viewer is not enrolled until the device confirms, after this.
+    const { pairing, ann } = await joined()
+    await addValue(pairing)
+    expect(await store.roleOf(ann.key)).toBeNull()
+    expect((await revealAs(ann, pairing)).status).toBe(204)
+  })
+
+  it('tells a viewer polling a pairing the device closed that it closed, and never counts it (review of #279)', async () => {
+    const { pairing, ann } = await joined()
+    const closed = await call(base, device, {
+      method: 'DELETE',
+      path: `${ROUTES.pairings}/${pairing}`,
+      at: clock,
+    })
+    expect(closed.status).toBe(204)
+    for (let i = 0; i < MAX_FAILED_ATTEMPTS + 2; i += 1) {
+      expect(await joinAs(ann, pairing)).toEqual({
+        status: 404,
+        json: { error: 'that pairing has closed' },
+      })
+      expect((await revealAs(ann, pairing)).status).toBe(404)
+    }
+    // Still free to try the next pairing the household opens.
+    expect((await joinAs(identity(), await open())).status).toBe(200)
+  })
+
+  it('tells a viewer asking its reveal again after the confirm that it closed, uncounted', async () => {
+    const { pairing, ann } = await joined()
+    await addValue(pairing)
+    await revealAs(ann, pairing)
+    expect((await confirm(pairing)).status).toBe(204)
+    for (let i = 0; i < MAX_FAILED_ATTEMPTS + 2; i += 1) {
+      expect(await revealAs(ann, pairing)).toEqual({
+        status: 404,
+        json: { error: 'that pairing has closed' },
+      })
+    }
+    expect((await joinAs(identity(), await open())).status).toBe(200)
+  })
+
+  it('counts an id that closed as unknown once ten minutes have passed', async () => {
+    const { pairing, ann } = await joined()
+    await open()
+    clock += PAIRING_TTL_MS
+    for (let i = 0; i < MAX_FAILED_ATTEMPTS; i += 1) {
+      expect(await joinAs(ann, pairing)).toEqual({ status: 404, json: { error: 'no such pairing' } })
+    }
+    expect((await joinAs(identity(), pairing)).status).toBe(429)
+  })
+
+  it('confirms only once the viewer has revealed', async () => {
+    const { pairing, ann } = await joined()
+    expect((await confirm(pairing)).status).toBe(409)
+    await addValue(pairing)
+    expect(await confirm(pairing)).toEqual({
+      status: 409,
+      json: { error: 'the viewer has not revealed' },
+    })
+    await revealAs(ann, pairing)
+    expect((await confirm(pairing)).status).toBe(204)
   })
 })
 
@@ -373,8 +605,8 @@ describe('what a stranger can reach', () => {
       const forged = await call(base, identity(), {
         method: 'POST',
         path: `${ROUTES.pairings}/${pairing}/viewer`,
-        body: { receiveKey: receiveKey() },
-        signedBody: { receiveKey: receiveKey() },
+        body: { receiveKey: receiveKey(), commitment: ANY_COMMITMENT },
+        signedBody: { receiveKey: receiveKey(), commitment: ANY_COMMITMENT },
         at: clock,
       })
       expect(forged.status).toBe(401)
@@ -436,7 +668,7 @@ describe('behind a reverse proxy (KV-268)', () => {
     call(url, identity(), {
       method: 'POST',
       path: `${ROUTES.pairings}/${pairing}/viewer`,
-      body: { receiveKey: receiveKey() },
+      body: { receiveKey: receiveKey(), commitment: ANY_COMMITMENT },
       at: clock,
       headers: { 'x-forwarded-for': from },
     })
@@ -476,7 +708,7 @@ describe('behind a reverse proxy (KV-268)', () => {
     const path = `${ROUTES.pairings}/ABCDEFGHJK/viewer`
     const twoLines = (theirs: string) =>
       new Promise<number>((resolve, reject) => {
-        const body = JSON.stringify({ receiveKey: receiveKey() })
+        const body = JSON.stringify({ receiveKey: receiveKey(), commitment: ANY_COMMITMENT })
         const signed = signedHeaders(identity(), { method: 'POST', path, body, at: clock })
         const headers = {
           ...Object.fromEntries(signed.map((line) => line.split(': '))),
@@ -519,7 +751,7 @@ describe('behind a reverse proxy (KV-268)', () => {
       call(url, identity(), {
         method: 'POST',
         path: `${ROUTES.pairings}/ABCDEFGHJK/viewer`,
-        body: { receiveKey: receiveKey() },
+        body: { receiveKey: receiveKey(), commitment: ANY_COMMITMENT },
         at: clock,
         headers,
       })
@@ -661,8 +893,7 @@ describe('a mailbox’s ceiling', () => {
     await enrolled()
     const ann = identity()
     const pairing = await open()
-    await joinAs(ann, pairing)
-    await confirm(pairing)
+    await approve(ann, pairing)
     for (let from = 1; from <= MAX_WAITING_PER_VIEWER; from += MAX_ENVELOPES_PER_POST) {
       const envelopes = Array.from({ length: MAX_ENVELOPES_PER_POST }, (_, i) => ({
         viewer: ann.key,
@@ -714,8 +945,7 @@ describe('the log', () => {
     await enrol(device, token, deviceReceive)
     const ann = identity()
     const pairing = await open()
-    await joinAs(ann, pairing)
-    await confirm(pairing)
+    await approve(ann, pairing)
     await call(base, device, {
       method: 'POST',
       path: ROUTES.envelopes,
@@ -725,7 +955,15 @@ describe('the log', () => {
     await fetchAs(ann)
     await call(base, device, { method: 'DELETE', path: ROUTES.viewers + ann.key, at: clock })
     const text = JSON.stringify(logged)
-    const secrets = [device.key, deviceReceive, ann.key, token, pairing, sealed('a reading')]
+    const secrets = [
+      device.key,
+      deviceReceive,
+      ann.key,
+      token,
+      pairing,
+      valueOf(ann, pairing),
+      sealed('a reading'),
+    ]
     for (const secret of secrets) {
       expect(text).not.toContain(secret)
     }
@@ -733,6 +971,8 @@ describe('the log', () => {
       ROUTES.enrol,
       ROUTES.pairings,
       `${ROUTES.pairings}/:pairing/viewer`,
+      `${ROUTES.pairings}/:pairing/device`,
+      `${ROUTES.pairings}/:pairing/reveal`,
       `${ROUTES.pairings}/:pairing/confirm`,
       ROUTES.envelopes,
       ROUTES.envelopes,
@@ -811,6 +1051,8 @@ describe('the log', () => {
     ['/v1/viewers/anything', '/v1/viewers/:viewer'],
     ['/v1/pairings/ABCDEFGHJK', '/v1/pairings/:pairing'],
     ['/v1/pairings/ABCDEFGHJK/confirm', '/v1/pairings/:pairing/confirm'],
+    ['/v1/pairings/ABCDEFGHJK/device', '/v1/pairings/:pairing/device'],
+    ['/v1/pairings/ABCDEFGHJK/reveal', '/v1/pairings/:pairing/reveal'],
     ['/v1/somewhere/else', 'unknown'],
   ])('names %s as %s', (path, route) => {
     expect(routeOf(path)).toBe(route)

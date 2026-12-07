@@ -4,6 +4,7 @@ import {
   checkAck,
   checkEnrol,
   checkJoin,
+  checkPairingValue,
   checkPostEnvelopes,
   DELIVERY_RETENTION_MS,
   ENDED,
@@ -211,10 +212,23 @@ describe('letting someone in (KV-39)', () => {
     expect(checkEnrol(null)).not.toBeNull()
   })
 
-  it('checks what a viewer joins with', () => {
-    expect(checkJoin({ receiveKey: KEY })).toBeNull()
-    expect(checkJoin({ receiveKey: 'x' })).toContain('receiveKey')
+  it('checks what a viewer joins with: its receiving key and its commitment (KV-276)', () => {
+    const commitment = 'a'.repeat(64)
+    expect(checkJoin({ receiveKey: KEY, commitment })).toBeNull()
+    expect(checkJoin({ receiveKey: 'x', commitment })).toContain('receiveKey')
+    expect(checkJoin({ receiveKey: KEY })).toContain('commitment')
+    expect(checkJoin({ receiveKey: KEY, commitment: 'A'.repeat(64) })).toContain('commitment')
+    expect(checkJoin({ receiveKey: KEY, commitment: 'a'.repeat(63) })).toContain('commitment')
     expect(checkJoin([])).not.toBeNull()
+  })
+
+  it('checks a side’s value: 32 bytes, as a key is written (KV-276)', () => {
+    const value = randomBytes(32).toString('base64url')
+    expect(checkPairingValue({ value })).toBeNull()
+    expect(checkPairingValue({ value: randomBytes(31).toString('base64url') })).toContain('value')
+    expect(checkPairingValue({ value: 'a'.repeat(64) })).toContain('value')
+    expect(checkPairingValue({})).toContain('value')
+    expect(checkPairingValue(null)).not.toBeNull()
   })
 })
 

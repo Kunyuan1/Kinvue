@@ -15,8 +15,8 @@
  * but the signing and the checking are done by whoever holds a crypto library — the
  * devices with libsodium, the relay with `node:crypto` (KV-231) — over the bytes
  * `requestBytes` gives. That keeps `@kinvue/core` free of dependencies. What an envelope
- * signs is in `envelope.ts`, and the vectors every app checks itself against in
- * `vectors.ts`.
+ * signs is in `envelope.ts`, what a pairing commits to and its code in `pairing.ts`, and
+ * the vectors every app checks itself against in `vectors.ts`.
  */
 
 const MINUTE_MS = 60 * 1000
@@ -74,8 +74,10 @@ export const ROUTES = {
   enrol: '/v1/enrol',
   /**
    * POST by the check-in device: a pairing opens. Followed by its id: GET (who joined) and
-   * DELETE (closed) by the device; `/viewer` POST by the viewer joining; `/confirm` POST by
-   * the device, once the code matched on both screens.
+   * DELETE (closed) by the device; then, in this order (KV-276): `/viewer` POST by the
+   * viewer joining, with their commitment; `/device` POST by the device, its value;
+   * `/reveal` POST by the viewer, their value; `/confirm` POST by the device, once the
+   * code matched on both screens.
    */
   pairings: '/v1/pairings',
 } as const
@@ -92,9 +94,29 @@ export const ROUTES = {
  *   them; the code both screens show is derived from all four on the devices (#40), so a
  *   relay that swapped a key is caught there, not here.
  *
- * The two routes a key not yet enrolled may use are these. Both are signed by that key,
- * which proves it is held, and both are one-shot — a token redeems once, a pairing takes
- * one viewer — so replaying either does nothing more.
+ * **The pairing commits before it reveals** (KV-276), so a short code is safe. The viewer
+ * joins with a commitment to its keys and a random value of its own; the device adds its
+ * random value only after it has that commitment; the viewer reveals its value only after
+ * it has the device's. The code is derived from all four keys and both values
+ * (`pairing.ts`). A relay in the middle must fix the keys and values it hands each side
+ * before it learns the other side's value, so it gets one guess at the code's odds per
+ * pairing. Another guess costs another pairing the household opens: a pairing takes one
+ * viewer, and only the device opens one. A miss need not show as two codes that differ —
+ * the relay learns it from the reveal first, and can stall the pairing instead — so a
+ * pairing that stalls once the viewer could show its code is closed and said so, as a
+ * mismatch is, and never reopened by itself (review of #279; ARCHITECTURE.md, KV-276).
+ *
+ * What that rests on is each device keeping what it was given before it gave its own:
+ * the device checks the reveal against the commitment it held *before* it sent its value,
+ * not one the relay hands it later, and derives the code from its own value as it kept it;
+ * the viewer derives the code from the device value it was given *before* it revealed.
+ * The relay checks the order too, but as the honest path's hygiene: a relay in the middle
+ * is the party the order is against.
+ *
+ * The routes a key not yet enrolled may use are these: enrolment, and a viewer's join and
+ * reveal. Each is signed by that key, which proves it is held, and each is one-shot — a
+ * token redeems once, a pairing takes one viewer and opens its commitment once — so
+ * replaying one does nothing more.
  */
 
 /** How long a household's one-time enrolment token can be redeemed. */
@@ -124,22 +146,69 @@ export interface Opened {
 
 /**
  * POST /v1/pairings/:id/viewer, signed by the joining viewer's signing key. Asked again with
- * the same two keys, it is answered again, so a viewer whose answer was lost can ask; 409
- * means someone else joined (review of #270). A 404 counts against the address as a
- * guess does, so a client never retries one by itself (ARCHITECTURE.md, T18).
+ * the same two keys and the same commitment, it is answered again, so a viewer whose
+ * answer was lost can ask, and a viewer waiting for the device's value asks this way until
+ * it is there; 409 means someone else joined (review of #270), or these keys joined with
+ * another commitment. A 404 "that pairing has closed" means it ended — closed, replaced,
+ * confirmed or expired — in the last `PAIRING_TTL_MS`, and is not counted, so a viewer
+ * polling when the household closes it is not locked out (review of #279). Any other 404
+ * counts against the address as a guess does, so a client never retries one by itself
+ * (ARCHITECTURE.md, T18).
  */
 export interface Join {
   receiveKey: string
+  /**
+   * The SHA-256, in hex, of `commitmentInput` (`pairing.ts`): the viewer's keys and the
+   * random value it reveals only once the device has added its own (KV-276).
+   */
+  commitment: string
 }
 
-/** What the joining viewer is given: the device's keys, for its half of the code. */
+/** What the joining viewer is given: the device's keys, and its value once it has added one. */
 export interface Joined {
   device: Keys
+  /**
+   * The device's random value, or null until it has added it. The viewer reveals its own
+   * only once this is here, and derives the code from this one, as it was given.
+   */
+  deviceValue: string | null
 }
 
-/** GET /v1/pairings/:id: who has joined, for the device's half of the code. */
+/**
+ * POST /v1/pairings/:id/device, signed by the check-in device: its random value, once
+ * someone has joined, so it is chosen after their commitment is fixed. Sent again with the
+ * same value, it is taken again; another value is refused (409).
+ */
+export interface DeviceValue {
+  value: string
+}
+
+/**
+ * POST /v1/pairings/:id/reveal, signed by the viewer who joined: the value their
+ * commitment was over. Refused (409) before the device has added its value, and refused
+ * (422) when it does not open the commitment. Sent again with the same value, it is taken
+ * again. An unknown pairing counts against the address, and one that has closed does
+ * not, as at the join (T18).
+ */
+export interface Reveal {
+  value: string
+}
+
+/** Who joined a pairing, as the device sees it: their keys, commitment and revealed value. */
+export interface JoinedViewer extends Keys {
+  commitment: string
+  /** Their value, once they have revealed it; null until then. */
+  value: string | null
+}
+
+/**
+ * GET /v1/pairings/:id: who has joined, for the device's half of the code. Not the
+ * device's own value: the device derives the code from the copy it kept, never one the
+ * relay hands back, which a relay in the middle could choose after seeing both reveals
+ * (review of #279). A device that lost its copy closes the pairing.
+ */
 export interface Pairing extends Opened {
-  viewer: Keys | null
+  viewer: JoinedViewer | null
 }
 
 /** What a request signs. `bodyHash` is the SHA-256 of the body's bytes, in hex. */
@@ -426,10 +495,31 @@ export function checkEnrol(value: unknown): string | null {
   return null
 }
 
+/**
+ * A pairing's random value (KV-276): 32 random bytes, base64url, the same shape as a key.
+ * Chosen fresh for each pairing by each side, and never reused.
+ */
+export const isPairingValue = (value: unknown): value is string => isKey(value)
+
+/** A pairing commitment: a SHA-256 in lowercase hex. */
+export const isCommitment = (value: unknown): value is string =>
+  typeof value === 'string' && /^[0-9a-f]{64}$/.test(value)
+
 /** Why `value` is not a POST /v1/pairings/:id/viewer body, or null when it is. */
 export function checkJoin(value: unknown): string | null {
   if (!isObject(value)) return 'join: not an object'
   if (!isKey(value.receiveKey)) return 'receiveKey: not a key'
+  if (!isCommitment(value.commitment)) return 'commitment: not a SHA-256 in hex'
+  return null
+}
+
+/**
+ * Why `value` is not a POST /v1/pairings/:id/device or /reveal body, or null when it is.
+ * The two carry the same thing: one side's value.
+ */
+export function checkPairingValue(value: unknown): string | null {
+  if (!isObject(value)) return 'value: not an object'
+  if (!isPairingValue(value.value)) return 'value: not 32 bytes in base64url'
   return null
 }
 
