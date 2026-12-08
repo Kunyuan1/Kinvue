@@ -175,10 +175,15 @@ app/                     the desktop app (its package is still named `kinvue`, b
     seal-loop.ts         the key and the history sealed once the OS key is on disk; no
                          Electron (KV-175, KV-19)
     envelope-seal.ts     an envelope signed and sealed to one viewer with libsodium,
-                         for the outbox to come (KV-231, #41)
+                         for the outbox to come, and a request to the relay signed
+                         (KV-231, #41, KV-282)
+    relay-client.ts      the device's requests to the relay, signed through the key
+                         store, HTTPS off this computer; enrolment with the
+                         household's token, and what each refusal says; nothing
+                         calls it yet (KV-282, #40)
     device-keys.ts       the check-in device's own keys: made when asked, sealed, never
-                         plain, written once and never replaced; for pairing to come
-                         (KV-280, #40)
+                         plain, written once and never replaced; signs for the relay
+                         client without handing them out (KV-280, KV-282, #40)
     one-at-a-time.ts     the queue the key stores' writes take turns in
     vitals.ts            SmartSpectra capture → one Vitals object   ← KV-1, highest risk.
                          The only module that imports the SDK; what is worth testing is
@@ -273,7 +278,8 @@ core/                    `@kinvue/core`. Plain TypeScript, no dependencies: no E
   share/index.ts         what may leave the device: every field classified, the
                          pain note per viewer, seeded records never (KV-37)
   sync/protocol.ts       how the devices and the relay talk: signed requests, envelopes
-                         the relay cannot open, and the retention KV-33 sets (KV-39)
+                         the relay cannot open, the retention KV-33 sets, and the
+                         refusals a client reads (KV-39, KV-282)
   sync/envelope.ts       what an envelope signs, how each links to the one before,
                          and how what is sealed is laid out (KV-231)
   sync/pairing.ts        what a joining viewer commits to, and the six-digit code both

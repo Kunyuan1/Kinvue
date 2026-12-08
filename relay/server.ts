@@ -26,6 +26,7 @@ import {
   MAX_SMALL_BODY_BYTES,
   requestBytes,
   REQUEST_TIMEOUT_MS,
+  REFUSED,
   REQUEST_WINDOW_MS,
   ROUTES,
   type Ack,
@@ -635,7 +636,7 @@ export function createRelayServer({
     const at = Number(atText)
     const clock = now()
     if (!Number.isSafeInteger(at) || Math.abs(clock - at) > REQUEST_WINDOW_MS) {
-      throw new Refusal(401, 'outside the time window')
+      throw new Refusal(401, REFUSED.clock)
     }
     return { key, at, nonce, signature, bodyHash, clock }
   }
@@ -652,7 +653,7 @@ export function createRelayServer({
     const bytes = requestBytes({ method: req.method ?? '', path: req.url ?? '', at, nonce, bodyHash })
     if (!signedBy(key, bytes, signature)) throw new Refusal(401, BAD_SIGNATURE)
     const role = await store.roleOf(key)
-    if (role === null && !open) throw new Refusal(401, 'not enrolled')
+    if (role === null && !open) throw new Refusal(401, REFUSED.notEnrolled)
     return { key, role }
   }
 
@@ -737,10 +738,12 @@ export function createRelayServer({
       const problem = checkEnrol(value)
       if (problem !== null) throw new Refusal(400, problem)
       const { token, receiveKey } = value as Enrol
+      // The device asking again with its own keys is answered again by the store, before
+      // the token, and so never counted (review of #284): its answer was lost, not guessed.
       const result = await store.redeem(token, { key, receiveKey }, at)
-      if (result === 'invalid') throw failed(401, 'not a token here')
-      if (result === 'device-exists') throw new Refusal(409, 'a check-in device is enrolled')
-      if (result === 'key-in-use') throw new Refusal(409, 'that key is in use here')
+      if (result === 'invalid') throw failed(401, REFUSED.token)
+      if (result === 'device-exists') throw new Refusal(409, REFUSED.deviceEnrolled)
+      if (result === 'key-in-use') throw new Refusal(409, REFUSED.keyInUse)
       send(res, 204)
       return
     }
@@ -760,7 +763,7 @@ export function createRelayServer({
       if (result.kind === 'recommitted') {
         throw new Refusal(409, 'joined already, with another commitment')
       }
-      if (result.kind === 'key-in-use') throw new Refusal(409, 'that key is in use here')
+      if (result.kind === 'key-in-use') throw new Refusal(409, REFUSED.keyInUse)
       const joined: Joined = { device: result.device, deviceValue: result.deviceValue }
       send(res, 200, joined)
       return
@@ -783,7 +786,7 @@ export function createRelayServer({
       send(res, 204)
       return
     }
-    if (role === null) throw new Refusal(401, 'not enrolled')
+    if (role === null) throw new Refusal(401, REFUSED.notEnrolled)
     if (role === 'ended') {
       send(res, 410, ENDED)
       return
@@ -849,7 +852,7 @@ export function createRelayServer({
         const result = await store.confirm(id, at)
         if (result === 'unknown') throw new Refusal(404, 'no such pairing')
         if (result === 'not-revealed') throw new Refusal(409, 'the viewer has not revealed')
-        if (result === 'key-in-use') throw new Refusal(409, 'that key is in use here')
+        if (result === 'key-in-use') throw new Refusal(409, REFUSED.keyInUse)
         send(res, 204)
         return
       }

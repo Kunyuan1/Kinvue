@@ -240,7 +240,7 @@ export interface RelayStore {
   enrolViewer(key: string, receiveKey: string, at: number): Promise<void>
   /** A one-time enrolment token, for the household to give the check-in device; the only one. */
   issueToken(at: number): Promise<string>
-  /** The check-in device enrolled by a token, once. */
+  /** The check-in device enrolled by a token, once; asking again with its keys, answered again. */
   redeem(token: string, keys: Keys, at: number): Promise<RedeemResult>
   /** A pairing opened by the device, closing any other. */
   openPairing(at: number): Promise<Opened>
@@ -533,6 +533,16 @@ async function load(path: string): Promise<RelayState> {
 function deviceOf(state: RelayState): Keys | null {
   if (state.device === null || state.deviceReceiveKey === null) return null
   return { key: state.device, receiveKey: state.deviceReceiveKey }
+}
+
+/**
+ * Enrolment's answer to the device's own signing key, or null for any other key:
+ * `enrolled` again for the keys it enrolled with, and `key-in-use` for that signing key
+ * with another receiving key, which this relay will not take.
+ */
+function redeemedBy(state: RelayState, keys: Keys): RedeemResult | null {
+  if (state.device !== keys.key) return null
+  return state.deviceReceiveKey === keys.receiveKey ? 'enrolled' : 'key-in-use'
 }
 
 /**
@@ -900,8 +910,18 @@ export function createRelayStore(path: string): RelayStore {
         return { result: token, then: 'write' }
       }),
 
-    redeem: (token, keys, at) =>
-      change<RedeemResult>(at, (draft) => {
+    /**
+     * The device asking again with its own keys is answered again, before the token is
+     * looked at (review of #284): the token went when it enrolled, so a device whose answer
+     * was lost would otherwise be told its token is not one, and counted as a guess (T19).
+     * Read first, as a join is, so asking again copies nothing.
+     */
+    redeem: async (token, keys, at) => {
+      const again = await view((state) => redeemedBy(state, keys))
+      if (again !== null) return again
+      return change<RedeemResult>(at, (draft) => {
+        const settled = redeemedBy(draft, keys)
+        if (settled !== null) return { result: settled, then: 'keep' }
         const hash = hashOf(token)
         if (!Object.hasOwn(draft.tokens, hash)) return { result: 'invalid', then: 'keep' }
         if (draft.device !== null) return { result: 'device-exists', then: 'keep' }
@@ -910,7 +930,8 @@ export function createRelayStore(path: string): RelayStore {
         draft.device = keys.key
         draft.deviceReceiveKey = keys.receiveKey
         return { result: 'enrolled', then: 'write' }
-      }),
+      })
+    },
 
     openPairing: (at) =>
       change<Opened>(at, (draft) => {

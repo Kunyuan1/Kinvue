@@ -407,6 +407,21 @@ describe('enrolment tokens (reviews of #219)', () => {
     expect(await store.redeem(first, keys, T0)).toBe('invalid')
     expect(await store.redeem(second, keys, T0)).toBe('enrolled')
   })
+
+  it('answers the device again by its keys alone, and writes nothing (review of #284)', async () => {
+    const store = createRelayStore(path)
+    const keys = { key: device, receiveKey: receiveKey() }
+    expect(await store.redeem(await store.issueToken(T0), keys, T0)).toBe('enrolled')
+    const before = await readFile(path, 'utf8')
+    expect(await store.redeem('AAAAAAAAAAAAAAAAAAAAAA', keys, T0)).toBe('enrolled')
+    expect(await store.redeem('AAAAAAAAAAAAAAAAAAAAAA', { key: device, receiveKey: receiveKey() }, T0)).toBe(
+      'key-in-use',
+    )
+    expect(await store.redeem('AAAAAAAAAAAAAAAAAAAAAA', { key: identity().key, receiveKey: receiveKey() }, T0)).toBe(
+      'invalid',
+    )
+    expect(await readFile(path, 'utf8')).toBe(before)
+  })
 })
 
 describe('an edit that throws, while something expires (second review of #218)', () => {
