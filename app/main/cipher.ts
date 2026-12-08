@@ -70,8 +70,15 @@ export const localStateHoldsKey =
     }
   }
 
+/**
+ * A cipher, and whether the operating system holds a real key at all: what the household's
+ * key (`api-key.ts`) and the device's keys (`device-keys.ts`) are kept with. `OsCipher` is
+ * one; their tests give a stand-in.
+ */
+export type KeyCipher = StoreCipher & { readonly holdsKey: boolean }
+
 /** The store's cipher on this device, as `osCipher` makes it. */
-export interface OsCipher extends StoreCipher {
+export interface OsCipher extends KeyCipher {
   /** Whether the operating system holds a real key here: decided once, at start. */
   readonly holdsKey: boolean
   /**

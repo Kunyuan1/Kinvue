@@ -1,4 +1,4 @@
-import { chmod, open, rename, rm, unlink } from 'node:fs/promises'
+import { chmod, link, open, rename, rm, unlink } from 'node:fs/promises'
 import { dirname } from 'node:path'
 
 /**
@@ -51,6 +51,52 @@ export async function replaceFile(path: string, text: string, mode?: number): Pr
     throw err
   }
   await flushFolder(dirname(path))
+}
+
+/**
+ * `text` at `path`, where nothing is yet, whole or not at all, and never over a file
+ * already there (KV-280, review of #281): for a file made once and never replaced, the
+ * device's keys. Refused with `EEXIST` when anything is at `path`, by the file system
+ * rather than by its caller's reading of it.
+ *
+ * Written to `<path>.tmp` and flushed, as `replaceFile` writes, then given its name by a
+ * hard link rather than a rename. A link names a file that is already whole, so a crash
+ * leaves `path` absent or complete, never torn; and unlike a rename it does not replace
+ * what is there. `<path>.tmp` is removed either way.
+ *
+ * Then the new name is flushed. Where a folder can be, the folder is (`flushFolder`). On
+ * Windows, which has no folder flush to ask for, the file is flushed again by a handle on
+ * its new name: NTFS journals the name with the file, and flushing the file commits that
+ * journal. That is NTFS's design, not something measured here.
+ *
+ * `mode` is set from before a byte is written, as `replaceFile` sets it. Needs a file
+ * system with hard links: NTFS, APFS and ext4 all have them, and `userData` is on one.
+ */
+export async function writeOnce(path: string, text: string, mode: number): Promise<void> {
+  const tmp = `${path}.tmp`
+  try {
+    const file = await open(tmp, 'w', mode)
+    try {
+      await setMode(file, mode)
+      await file.writeFile(text, 'utf8')
+      await file.sync()
+    } finally {
+      await file.close()
+    }
+    await link(tmp, path)
+  } finally {
+    await unlink(tmp).catch(() => undefined)
+  }
+  if (process.platform !== 'win32') {
+    await flushFolder(dirname(path))
+    return
+  }
+  const named = await open(path, 'r+')
+  try {
+    await named.sync()
+  } finally {
+    await named.close()
+  }
 }
 
 /**

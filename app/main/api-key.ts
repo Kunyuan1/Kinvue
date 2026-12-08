@@ -1,8 +1,9 @@
 import { mkdir, readFile, unlink } from 'node:fs/promises'
 import { dirname } from 'node:path'
 import { keepToOwnUser, OWN_USER_ONLY, replaceFile } from '@kinvue/core/session/replace'
-import type { StoreCipher } from '@kinvue/core/session/store'
 import type { KeyStatus } from '../shared/api-key'
+import type { KeyCipher } from './cipher'
+import { oneAtATime } from './one-at-a-time'
 
 export type { KeyStatus }
 
@@ -31,8 +32,7 @@ export type { KeyStatus }
  * node with a stand-in, as the store's are.
  */
 
-/** The cipher, and whether the operating system holds a real key at all. */
-export type KeyCipher = StoreCipher & { readonly holdsKey: boolean }
+export type { KeyCipher }
 
 const FILE_VERSION = 1
 
@@ -97,12 +97,7 @@ export function createApiKeyStore(path: string, cipher: KeyCipher): ApiKeyStore 
   // `set` from the screen and `settle` from the seal loop can arrive together,
   // and both write through one temporary file: one at a time, as the history's
   // writes are (KV-175), so neither renames the other's half-written file.
-  let tail: Promise<unknown> = Promise.resolve()
-  const exclusive = <T>(work: () => Promise<T>): Promise<T> => {
-    const run = tail.then(work, work)
-    tail = run.catch(() => undefined)
-    return run
-  }
+  const exclusive = oneAtATime()
 
   const write = async (contents: KeyFile): Promise<void> => {
     await mkdir(dirname(path), { recursive: true })
