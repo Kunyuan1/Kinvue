@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -6,13 +6,14 @@ import { DEMO_PERSON_ID, MAX_NAME_LENGTH } from '@kinvue/core/session/people'
 import { toShared } from '@kinvue/core/share'
 import type { Keys } from '@kinvue/core/sync/protocol'
 import { session } from '../../core/tests/helpers'
-import type { KeyCipher } from '../main/cipher'
+import type { TrustCipher } from '../main/cipher'
 import {
   APPROVAL_PROBLEM,
   createViewerStore,
   sharingWith,
   type Approval,
   type ApprovedViewer,
+  type ViewerStore,
 } from '../main/device-viewers'
 
 /**
@@ -29,6 +30,8 @@ function cipher(
     reachable?: boolean
     lockedLooksLikeForeign?: boolean
     sealRefused?: boolean
+    /** Seals under a key anyone could seal with: Linux's `v10`. */
+    unkeyed?: boolean
   } = {},
 ) {
   const s = {
@@ -37,9 +40,10 @@ function cipher(
     reachable: true,
     lockedLooksLikeForeign: false,
     sealRefused: false,
+    unkeyed: false,
     ...state,
   }
-  const c: KeyCipher & { s: typeof s } = {
+  const c: TrustCipher & { s: typeof s } = {
     s,
     get holdsKey() {
       return s.holds
@@ -56,10 +60,12 @@ function cipher(
       return Buffer.from(`${name}:${text}`).toString('base64')
     },
     open: (sealed) => {
-      const text = Buffer.from(sealed, 'base64').toString()
+      // A seal marked as Linux's `v10` opens like any other: what `keyed` is there for.
+      const text = Buffer.from(sealed, 'base64').toString().replace(/^v10:/, '')
       if (!text.startsWith(`${name}:`)) throw new Error('not this key')
       return text.slice(name.length + 1)
     },
+    keyed: (sealed) => !s.unkeyed && !Buffer.from(sealed, 'base64').toString().startsWith('v10:'),
   }
   return c
 }
@@ -88,6 +94,10 @@ const PERSON = '4f1c2a7e-9b3d-4e5f-8a6b-1c2d3e4f5a6b'
 const OTHER_PERSON = 'demo-margaret'
 const AT = new Date('2026-12-08T10:00:00.000Z')
 
+/** The people on this computer's list, as the history would say. */
+const people = new Set([PERSON, OTHER_PERSON])
+const isPerson = (id: string): Promise<boolean> => Promise.resolve(people.has(id))
+
 const approval = (changes: Partial<Approval> = {}): Approval => ({
   personId: PERSON,
   viewer: phone(1),
@@ -107,36 +117,53 @@ const kept = (changes: Partial<ApprovedViewer> = {}): ApprovedViewer => ({
   name: 'Ana',
   painNote: false,
   approvedAt: AT.toISOString(),
+  confirmed: true,
   ...changes,
 })
 
+/** Kept and confirmed, as a pairing the relay confirmed is: on the list from then on. */
+async function admit(store: ViewerStore, asked: Approval): Promise<ApprovedViewer> {
+  const added = await store.add(asked)
+  if (!added.ok) throw new Error(`not added: ${added.problem}`)
+  return store.confirm(added.viewer.shareId)
+}
+
 describe('keeping a viewer', () => {
-  it('starts with nobody, and keeps one the person approved', async () => {
+  it('starts with nobody, keeps one the person approved as pending, and lists it once confirmed', async () => {
     const path = await listPath()
-    const store = createViewerStore(path, cipher('ours'), () => AT)
+    const store = createViewerStore(path, cipher('ours'), { isPerson, now: () => AT })
     expect(await store.load()).toBe('ready')
     expect(store.list()).toEqual([])
+    expect(store.pending()).toEqual([])
     expect(await exists(path)).toBe(false)
 
     const added = await store.add(approval({ name: '  Ana ', painNote: true }))
-    expect(added).toEqual({
-      ok: true,
-      viewer: {
-        shareId: expect.stringMatching(/^[0-9a-f-]{36}$/) as unknown,
-        personId: PERSON,
-        viewer: phone(1),
-        name: 'Ana',
-        painNote: true,
-        approvedAt: AT.toISOString(),
-      },
-    })
-    expect(store.list()).toEqual([added.ok && added.viewer])
+    const waiting = {
+      shareId: expect.stringMatching(/^[0-9a-f-]{36}$/) as unknown,
+      personId: PERSON,
+      viewer: phone(1),
+      name: 'Ana',
+      painNote: true,
+      approvedAt: AT.toISOString(),
+      confirmed: false,
+    }
+    expect(added).toEqual({ ok: true, viewer: waiting })
+    // Kept before the relay is asked (review of #287): written, and on no list it is sent from.
+    expect(store.list()).toEqual([])
+    expect(store.pending()).toEqual([waiting])
+    expect(await exists(path)).toBe(true)
+
+    if (!added.ok) throw new Error('not added')
+    const confirmed = await store.confirm(added.viewer.shareId)
+    expect(confirmed).toEqual({ ...added.viewer, confirmed: true })
+    expect(store.list()).toEqual([confirmed])
+    expect(store.pending()).toEqual([])
   })
 
   it('gives each viewer a share id of its own, never the person’s', async () => {
-    const store = createViewerStore(await listPath(), cipher('ours'))
-    await store.add(approval())
-    await store.add(approval({ viewer: phone(2), name: 'Ben' }))
+    const store = createViewerStore(await listPath(), cipher('ours'), { isPerson })
+    await admit(store, approval())
+    await admit(store, approval({ viewer: phone(2), name: 'Ben' }))
     const [one, two] = store.list() ?? []
     expect(one?.shareId).not.toBe(two?.shareId)
     expect([one?.shareId, two?.shareId]).not.toContain(PERSON)
@@ -144,8 +171,8 @@ describe('keeping a viewer', () => {
 
   it('writes the list sealed, and never as itself', async () => {
     const path = await listPath()
-    const store = createViewerStore(path, cipher('ours'), () => AT)
-    await store.add(approval())
+    const store = createViewerStore(path, cipher('ours'), { isPerson, now: () => AT })
+    await admit(store, approval())
     const text = await readFile(path, 'utf8')
     expect(text).not.toContain('Ana')
     expect(text).not.toContain(phone(1).key)
@@ -158,22 +185,30 @@ describe('keeping a viewer', () => {
 
   it('reads the same list back after a restart, oldest first', async () => {
     const path = await listPath()
-    const store = createViewerStore(path, cipher('ours'))
-    await store.add(approval())
-    await store.add(approval({ viewer: phone(2), name: 'Ben' }))
-    const again = createViewerStore(path, cipher('ours'))
+    const store = createViewerStore(path, cipher('ours'), { isPerson })
+    await admit(store, approval())
+    await admit(store, approval({ viewer: phone(2), name: 'Ben' }))
+    await store.add(approval({ viewer: phone(3), name: 'Cal' }))
+    const again = createViewerStore(path, cipher('ours'), { isPerson })
     expect(again.list()).toBeNull()
+    expect(again.pending()).toBeNull()
     expect(await again.load()).toBe('ready')
     expect(again.list()).toEqual(store.list())
     expect(again.list()?.map((v) => v.name)).toEqual(['Ana', 'Ben'])
+    expect(again.pending()?.map((v) => v.name)).toEqual(['Cal'])
   })
 
   it('hands out copies: a caller’s changes never reach the list', async () => {
-    const store = createViewerStore(await listPath(), cipher('ours'))
+    const store = createViewerStore(await listPath(), cipher('ours'), { isPerson })
     const added = await store.add(approval())
     if (!added.ok) throw new Error('not added')
     added.viewer.painNote = true
     added.viewer.viewer.key = keyOf(99)
+    const waiting = store.pending()
+    if (waiting?.[0] === undefined) throw new Error('none pending')
+    waiting[0].viewer.receiveKey = keyOf(98)
+    const confirmed = await store.confirm(added.viewer.shareId)
+    confirmed.viewer.key = keyOf(97)
     const listed = store.list()
     if (listed?.[0] === undefined) throw new Error('none listed')
     listed[0].name = 'Someone else'
@@ -182,7 +217,7 @@ describe('keeping a viewer', () => {
 
   it('adds two at once one after the other, and refuses the same phone twice', async () => {
     const path = await listPath()
-    const store = createViewerStore(path, cipher('ours'))
+    const store = createViewerStore(path, cipher('ours'), { isPerson })
     const [one, two, three] = await Promise.all([
       store.add(approval()),
       store.add(approval({ viewer: phone(2), name: 'Ben' })),
@@ -190,9 +225,88 @@ describe('keeping a viewer', () => {
     ])
     expect(one.ok && two.ok).toBe(true)
     expect(three).toEqual({ ok: false, problem: 'keys-held' })
-    const again = createViewerStore(path, cipher('ours'))
+    const again = createViewerStore(path, cipher('ours'), { isPerson })
     await again.load()
-    expect(again.list()?.map((v) => v.name)).toEqual(['Ana', 'Ben'])
+    expect(again.pending()?.map((v) => v.name)).toEqual(['Ana', 'Ben'])
+  })
+})
+
+describe('confirming at the relay, and settling what it did not (review of #287)', () => {
+  it('confirms only a viewer waiting here, and writes nothing otherwise', async () => {
+    const path = await listPath()
+    const store = createViewerStore(path, cipher('ours'), { isPerson })
+    const ana = await admit(store, approval())
+    const text = await readFile(path, 'utf8')
+    await expect(store.confirm(ana.shareId)).rejects.toThrow('not waiting')
+    await expect(store.confirm('no-such-share')).rejects.toThrow('not waiting')
+    expect(await readFile(path, 'utf8')).toBe(text)
+  })
+
+  it('keeps the confirmation across a restart', async () => {
+    const path = await listPath()
+    const ana = await admit(createViewerStore(path, cipher('ours'), { isPerson }), approval())
+    const again = createViewerStore(path, cipher('ours'), { isPerson })
+    await again.load()
+    expect(again.list()).toEqual([ana])
+    expect(again.pending()).toEqual([])
+  })
+
+  it('drops a pending viewer the relay did not take, and frees their keys and name', async () => {
+    const path = await listPath()
+    const store = createViewerStore(path, cipher('ours'), { isPerson })
+    await admit(store, approval({ viewer: phone(2), name: 'Ben' }))
+    const added = await store.add(approval())
+    if (!added.ok) throw new Error('not added')
+    await store.drop(added.viewer.shareId)
+    expect(store.pending()).toEqual([])
+    expect(store.list()?.map((v) => v.name)).toEqual(['Ben'])
+    const again = createViewerStore(path, cipher('ours'), { isPerson })
+    await again.load()
+    expect(again.pending()).toEqual([])
+    expect((await again.add(approval())).ok).toBe(true)
+  })
+
+  it('drops nothing for a share it does not keep, so settling can be asked twice', async () => {
+    const path = await listPath()
+    const store = createViewerStore(path, cipher('ours'), { isPerson })
+    await admit(store, approval())
+    const text = await readFile(path, 'utf8')
+    await store.drop('no-such-share')
+    expect(await readFile(path, 'utf8')).toBe(text)
+  })
+
+  it('never drops a confirmed viewer: ending a share is #45’s', async () => {
+    const path = await listPath()
+    const store = createViewerStore(path, cipher('ours'), { isPerson })
+    const ana = await admit(store, approval())
+    const text = await readFile(path, 'utf8')
+    await expect(store.drop(ana.shareId)).rejects.toThrow('not done here')
+    expect(store.list()).toEqual([ana])
+    expect(await readFile(path, 'utf8')).toBe(text)
+  })
+
+  it('confirms and drops nothing over a list that will not open', async () => {
+    const path = await listPath()
+    await writeFile(path, 'not json')
+    const store = createViewerStore(path, cipher('ours'), { isPerson })
+    await expect(store.confirm(kept().shareId)).rejects.toThrow('kept as it is')
+    await expect(store.drop(kept().shareId)).rejects.toThrow('kept as it is')
+    expect(await readFile(path, 'utf8')).toBe('not json')
+  })
+
+  it('confirms one at a time with what is added meanwhile', async () => {
+    const path = await listPath()
+    const store = createViewerStore(path, cipher('ours'), { isPerson })
+    const added = await store.add(approval())
+    if (!added.ok) throw new Error('not added')
+    await Promise.all([
+      store.confirm(added.viewer.shareId),
+      store.add(approval({ viewer: phone(2), name: 'Ben' })),
+    ])
+    const again = createViewerStore(path, cipher('ours'), { isPerson })
+    await again.load()
+    expect(again.list()?.map((v) => v.name)).toEqual(['Ana'])
+    expect(again.pending()?.map((v) => v.name)).toEqual(['Ben'])
   })
 })
 
@@ -203,14 +317,14 @@ describe('what the person is told to put right', () => {
     ['An​a', 'invisible'],
   ] as const)('refuses the name %j as %s, and writes nothing', async (name, problem) => {
     const path = await listPath()
-    const store = createViewerStore(path, cipher('ours'))
+    const store = createViewerStore(path, cipher('ours'), { isPerson })
     expect(await store.add(approval({ name }))).toEqual({ ok: false, problem })
     expect(store.list()).toEqual([])
     expect(await exists(path)).toBe(false)
   })
 
   it('refuses a name one of this person’s viewers has, however it is written', async () => {
-    const store = createViewerStore(await listPath(), cipher('ours'))
+    const store = createViewerStore(await listPath(), cipher('ours'), { isPerson })
     await store.add(approval({ name: 'Straße' }))
     expect(await store.add(approval({ viewer: phone(2), name: ' STRASSE' }))).toEqual({
       ok: false,
@@ -219,15 +333,21 @@ describe('what the person is told to put right', () => {
   })
 
   it('takes a name another person’s viewer has', async () => {
-    const store = createViewerStore(await listPath(), cipher('ours'))
+    const store = createViewerStore(await listPath(), cipher('ours'), { isPerson })
     await store.add(approval())
     const other = await store.add(approval({ personId: OTHER_PERSON, viewer: phone(2) }))
     expect(other.ok).toBe(true)
   })
 
-  it('refuses a phone already a viewer, by either key, whoever it was approved for', async () => {
-    const store = createViewerStore(await listPath(), cipher('ours'))
-    await store.add(approval())
+  it('refuses keys already a share, by either key, whoever it was approved for', async () => {
+    const store = createViewerStore(await listPath(), cipher('ours'), { isPerson })
+    await admit(store, approval())
+    // A pending share's keys are held as well: the relay may have confirmed it.
+    await store.add(approval({ viewer: phone(4), name: 'Dee' }))
+    expect(await store.add(approval({ personId: OTHER_PERSON, viewer: phone(4), name: 'Cal' }))).toEqual({
+      ok: false,
+      problem: 'keys-held',
+    })
     for (const viewer of [
       phone(1),
       { key: phone(1).key, receiveKey: keyOf(50) },
@@ -241,10 +361,15 @@ describe('what the person is told to put right', () => {
       })
     }
     expect(store.list()).toHaveLength(1)
+    expect(store.pending()).toHaveLength(1)
   })
 
   it('has words for every problem', () => {
     expect(APPROVAL_PROBLEM['too-long']).toContain(String(MAX_NAME_LENGTH))
+    // The keys may be another person's share, so the words do not say the phone sees these
+    // check-ins, and say how a caregiver follows two people (review of #287).
+    expect(APPROVAL_PROBLEM['keys-held']).not.toMatch(/see/)
+    expect(APPROVAL_PROBLEM['keys-held']).toContain('pairs once for each')
     for (const words of Object.values(APPROVAL_PROBLEM)) expect(words).toMatch(/\.$/)
   })
 })
@@ -257,19 +382,41 @@ describe('an approval that is not one', () => {
     ['a key that is not one', { viewer: { key: 'short', receiveKey: keyOf(3) } }],
     ['one key in both places', { viewer: { key: keyOf(3), receiveKey: keyOf(3) } }],
     ['no word on the pain note', { painNote: 'yes' as unknown as boolean }],
+    ['no name at all (review of #287)', { name: undefined as unknown as string }],
   ] as const)('throws for %s, and writes nothing', async (_, changes) => {
     const path = await listPath()
-    const store = createViewerStore(path, cipher('ours'))
-    await expect(store.add(approval(changes as Partial<Approval>))).rejects.toThrow()
+    const store = createViewerStore(path, cipher('ours'), { isPerson })
+    await expect(store.add(approval(changes as Partial<Approval>))).rejects.toThrow(/^That|^Whether/)
     expect(await exists(path)).toBe(false)
     expect(store.list()).toEqual([])
+  })
+})
+
+describe('a person who is not on the list (review of #287)', () => {
+  it('keeps nobody for a person this computer does not have, and writes nothing', async () => {
+    const path = await listPath()
+    const store = createViewerStore(path, cipher('ours'), { isPerson })
+    const stranger = '0e9d8c7b-6a5f-4e4d-8c3b-2a1f0e9d8c7b'
+    await expect(store.add(approval({ personId: stranger }))).rejects.toThrow('not on this computer')
+    expect(await exists(path)).toBe(false)
+  })
+
+  it('asks as the viewer is added, so a person removed meanwhile gets nobody', async () => {
+    const listed = new Set([PERSON])
+    const store = createViewerStore(await listPath(), cipher('ours'), {
+      isPerson: (id) => Promise.resolve(listed.has(id)),
+    })
+    expect((await store.add(approval())).ok).toBe(true)
+    listed.delete(PERSON)
+    await expect(store.add(approval({ viewer: phone(2), name: 'Ben' }))).rejects.toThrow('not on this computer')
+    expect(store.pending()).toHaveLength(1)
   })
 })
 
 describe('where no list can be kept', () => {
   it('keeps none where the operating system holds no key, and says so', async () => {
     const path = await listPath()
-    const store = createViewerStore(path, cipher('ours', { holds: false }))
+    const store = createViewerStore(path, cipher('ours', { holds: false }), { isPerson })
     expect(await store.load()).toBe('no-key-store')
     expect(store.list()).toEqual([])
     await expect(store.add(approval())).rejects.toThrow('does not share')
@@ -279,7 +426,7 @@ describe('where no list can be kept', () => {
   it('adds nobody before the operating system’s key is on disk, and does once it is', async () => {
     const path = await listPath()
     const c = cipher('ours', { landed: false })
-    const store = createViewerStore(path, c)
+    const store = createViewerStore(path, c, { isPerson })
     expect(await store.load()).toBe('not-yet')
     await expect(store.add(approval())).rejects.toThrow('not saved yet')
     expect(await exists(path)).toBe(false)
@@ -288,10 +435,29 @@ describe('where no list can be kept', () => {
     expect((await store.add(approval())).ok).toBe(true)
   })
 
+  it('writes nothing it would refuse to read: a seal anyone could make (review of #287)', async () => {
+    const path = await listPath()
+    const store = createViewerStore(path, cipher('ours', { unkeyed: true }), { isPerson })
+    await expect(store.add(approval())).rejects.toThrow('could not be reached')
+    expect(await exists(path)).toBe(false)
+    expect(store.list()).toEqual([])
+  })
+
+  it('reads no list where the operating system holds no key, and keeps the file (review of #287)', async () => {
+    const path = await listPath()
+    const text = sealedFile({ viewers: [kept()] })
+    await writeFile(path, text)
+    const store = createViewerStore(path, cipher('ours', { holds: false }), { isPerson })
+    expect(await store.load()).toBe('unreadable')
+    expect(store.list()).toBeNull()
+    await expect(store.add(approval({ viewer: phone(2), name: 'Ben' }))).rejects.toThrow('kept as it is')
+    expect(await readFile(path, 'utf8')).toBe(text)
+  })
+
   it('writes nothing when the key store cannot be reached, or will not seal', async () => {
     const path = await listPath()
     const c = cipher('ours', { reachable: false })
-    const store = createViewerStore(path, c)
+    const store = createViewerStore(path, c, { isPerson })
     await expect(store.add(approval())).rejects.toThrow('could not be reached')
     c.s.reachable = true
     c.s.sealRefused = true
@@ -302,8 +468,8 @@ describe('where no list can be kept', () => {
 
   it('holds nobody the write did not land for, and reads the disk again after', async () => {
     const path = await listPath()
-    const store = createViewerStore(path, cipher('ours'))
-    await store.add(approval())
+    const store = createViewerStore(path, cipher('ours'), { isPerson })
+    await admit(store, approval())
     // A folder where the temporary file goes: the write fails, and the file is as it was.
     await mkdir(`${path}.tmp`)
     // Watched while the write is under way: Ben is never listed, not even for a moment.
@@ -319,16 +485,17 @@ describe('where no list can be kept', () => {
         watch.done = true
       })
     while (!watch.done) {
-      watch.seen.push(store.list()?.map((v) => v.name) ?? null)
+      watch.seen.push([...(store.list() ?? []), ...(store.pending() ?? [])].map((v) => v.name))
       await new Promise((resolve) => setImmediate(resolve))
     }
     expect(await outcome).toBeInstanceOf(Error)
     expect(watch.seen.length).toBeGreaterThan(1)
     expect(watch.seen.flat()).not.toContain('Ben')
-    expect(store.list()).toBeNull()
-    await rm(`${path}.tmp`, { recursive: true })
-    expect(await store.load()).toBe('ready')
-    expect(store.list()?.map((v) => v.name)).toEqual(['Ana'])
+    // Read again without being asked (review of #287): the file is as it was.
+    await vi.waitFor(() => {
+      expect(store.list()?.map((v) => v.name)).toEqual(['Ana'])
+    })
+    expect(store.status()).toBe('ready')
   })
 })
 
@@ -338,12 +505,23 @@ describe('a file that will not open', () => {
     ['another version', sealedFile({ viewers: [] }, 2)],
     ['nothing sealed', JSON.stringify({ version: 1 })],
     ['sealed by another key', JSON.stringify({ version: 1, sealed: cipher('theirs').seal('{"viewers":[]}') })],
+    [
+      'sealed under a key any install opens (review of #287)',
+      JSON.stringify({
+        version: 1,
+        sealed: Buffer.from(`v10:ours:${JSON.stringify({ viewers: [kept()] })}`).toString('base64'),
+      }),
+    ],
     ['no list inside', sealedFile({ people: [] })],
+    [
+      'a viewer neither confirmed nor not (review of #287)',
+      sealedFile({ viewers: [{ ...kept(), confirmed: 'soon' }] }),
+    ],
     [
       'a viewer whose pain note is not a yes or no',
       sealedFile({ viewers: [kept(), { ...kept({ shareId: 'x', viewer: phone(2), name: 'Ben' }), painNote: 'no' }] }),
     ],
-    ['a viewer of the demo', sealedFile({ viewers: [kept({ personId: DEMO_PERSON_ID })] })],
+    ['a viewer of nobody', sealedFile({ viewers: [kept({ personId: '' })] })],
     ['a time that is not one', sealedFile({ viewers: [kept({ approvedAt: 'soon' })] })],
     ['a blank share id', sealedFile({ viewers: [kept({ shareId: '' })] })],
     ['one share id twice', sealedFile({ viewers: [kept(), kept({ viewer: phone(2), name: 'Ben' })] })],
@@ -357,7 +535,7 @@ describe('a file that will not open', () => {
   ])('reads %s as unreadable: says it cannot tell, adds nobody, and keeps it', async (_, text) => {
     const path = await listPath()
     await writeFile(path, text)
-    const store = createViewerStore(path, cipher('ours'))
+    const store = createViewerStore(path, cipher('ours'), { isPerson })
     expect(await store.load()).toBe('unreadable')
     expect(store.list()).toBeNull()
     await expect(store.add(approval({ viewer: phone(9) }))).rejects.toThrow('kept as it is')
@@ -367,22 +545,31 @@ describe('a file that will not open', () => {
   it('reads a folder at its name as unreadable', async () => {
     const path = await listPath()
     await mkdir(path)
-    const store = createViewerStore(path, cipher('ours'))
+    const store = createViewerStore(path, cipher('ours'), { isPerson })
     expect(await store.load()).toBe('unreadable')
   })
 
   it('reads a name that no longer holds as a name, rather than losing who has access', async () => {
     const path = await listPath()
     await writeFile(path, sealedFile({ viewers: [kept({ name: '' })] }))
-    const store = createViewerStore(path, cipher('ours'))
+    const store = createViewerStore(path, cipher('ours'), { isPerson })
     expect(await store.load()).toBe('ready')
     expect(store.list()?.[0]?.name).toBe('')
+  })
+
+  it('reads a person id the rules for adding would refuse, rather than losing who has access (review of #287)', async () => {
+    const path = await listPath()
+    const viewers = [kept({ personId: DEMO_PERSON_ID }), kept({ shareId: 'x', viewer: phone(2), personId: ' p ' })]
+    await writeFile(path, sealedFile({ viewers }))
+    const store = createViewerStore(path, cipher('ours'), { isPerson })
+    expect(await store.load()).toBe('ready')
+    expect(store.list()).toEqual(viewers)
   })
 
   it('leaves out what it does not know, and keeps the rest', async () => {
     const path = await listPath()
     await writeFile(path, sealedFile({ viewers: [{ ...kept(), seen: 3 }] }))
-    const store = createViewerStore(path, cipher('ours'))
+    const store = createViewerStore(path, cipher('ours'), { isPerson })
     await store.load()
     expect(store.list()).toEqual([kept()])
   })
@@ -392,7 +579,7 @@ describe('a file that will not open', () => {
     const text = sealedFile({ viewers: [kept()] })
     await writeFile(path, text)
     const c = cipher('ours', { reachable: false })
-    const store = createViewerStore(path, c)
+    const store = createViewerStore(path, c, { isPerson })
     expect(await store.load()).toBe('locked')
     expect(store.list()).toBeNull()
     await expect(store.add(approval({ viewer: phone(2), name: 'Ben' }))).rejects.toThrow('just now')
@@ -405,12 +592,16 @@ describe('a file that will not open', () => {
   it('reads a seal that will not open as locked where a locked store fails that way', async () => {
     const path = await listPath()
     await writeFile(path, JSON.stringify({ version: 1, sealed: cipher('theirs').seal('{"viewers":[]}') }))
-    const store = createViewerStore(path, cipher('ours', { lockedLooksLikeForeign: true }))
+    const store = createViewerStore(path, cipher('ours', { lockedLooksLikeForeign: true }), { isPerson })
     expect(await store.load()).toBe('locked')
   })
 })
 
 describe('what a viewer is sent', () => {
+  it('sends nothing to a viewer the relay has not confirmed (review of #287)', () => {
+    expect(() => sharingWith(kept({ confirmed: false }))).toThrow('not confirmed')
+  })
+
   it('takes its share id and grants from the list', () => {
     expect(sharingWith(kept({ painNote: true }))).toEqual({
       shareId: kept().shareId,

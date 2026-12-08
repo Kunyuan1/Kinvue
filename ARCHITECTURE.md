@@ -1512,7 +1512,10 @@ one person, `demo-margaret`, whose name is the demo's even where the check-ins a
 - **Many-to-many, from the device's side.** Each person has their own viewers, and one
   viewer may follow several people — every share approved by that person, at the
   device, on its own (KV-31, #40, #42). Nothing built here assumes one person per
-  computer or one viewer per person.
+  computer or one viewer per person. **Each share is a key pair of its own** (KV-286,
+  review of #287): the relay holds viewers by their keys and knows no person, so a
+  caregiver following two people on one computer pairs twice, and their app (#42) makes
+  a key pair for each, and tells them apart by the label it keeps for each.
 - **A viewer names the people they follow themselves.** The name stays on the computer,
   so a viewer following several people needs another way to tell them apart (review of
   #199). It is the viewer's own label, given in their app when the share is paired —
@@ -2418,17 +2421,44 @@ revocation read this one record, and the device seals to nobody it does not hold
   - the name the person gave them, held to `checkName` among that person's viewers
   - whether the pain note is on for them (KV-32, T11)
   - when they were approved
+  - whether the relay has confirmed them
   `sharingWith` gives the `Viewer` that `toShared` and `shareSet` take, so the grants are
   read from one place, and a `per-viewer` field added to the share tables does not compile
-  there until each viewer records whether they have it.
-- **Sealed with the operating system's key, never plain**, for the keys' reason
-  (KV-231): a list written plain adds a viewer by a hand edit. Where the operating system
-  holds no key none is kept, as no keys are made; until its key is on disk nobody is
-  added.
+  there until each viewer records whether they have it. It refuses a viewer not yet
+  confirmed.
+- **Sealed with the operating system's own key, never plain, and read only when it is**,
+  for the keys' reason (KV-231): a list anyone could write adds a viewer by a hand edit.
+  Where the operating system holds no key none is kept, as no keys are made, and a file
+  found there is not read; until its key is on disk nobody is added. **On Linux a seal
+  marked `v10` is refused** (`sealedWithKey`, review of #287): Chromium's key store
+  opens it with the fixed key `basic_text` uses, whatever backend is selected, so anyone
+  who can write the file could have made it. Only the keyring's `v11` is read, and
+  nothing is written that would not be. That is from Chromium's OSCrypt source, not
+  measured here. **The device's keys file (KV-280) has the same gap**, older than this,
+  and is a ticket of its own; the history's reads are left as they are, since a forged
+  history misleads only its own reader.
 - **Kept beside the history, never in an export.** A replacement device starts fresh, and
   each viewer is approved again at it (KV-33, T14).
 - **Written whole on each change, and held only once written** (`replaceFile`): a write
-  that fails leaves the list as it was, and the disk is read again before the next.
+  that fails leaves the list as it was, and starts reading the disk again (review of
+  #287), so the list cannot be told only until that read lands.
+- **Kept before the relay confirms, and shared with only after** (review of #287). The
+  screen keeps the viewer (`add`, `confirmed: false`), sends the confirmation, and marks
+  them confirmed once the relay has taken it (`confirm`); one the relay refused is
+  dropped (`drop`). Until confirmed a viewer is on neither the list (`list`) nor what
+  is sealed to (`sharingWith`), and their keys and name are held, since the relay may
+  have taken them. So neither order leaves the two disagreeing: a confirmation refused
+  leaves a pending entry to drop, and a crash between the relay's answer and the write
+  leaves one to settle. **#40 settles them** when the screen opens, against the relay's
+  viewers (`GET /v1/deliveries`, as KV-283 reads a lost confirmation): listed is
+  confirmed, not listed is dropped, no answer is asked again. A confirmed viewer is never
+  dropped here: ending a share is #45's, at the relay as well.
+- **Only for a person on this computer's list now** (review of #287). The store asks the
+  history (`isPerson`) as a viewer is added, so nobody is kept for an id that never was a
+  person, or for one removed while the approval screen was open. **A person removed with
+  viewers kept** leaves shares nobody's screen can end: #45 ends each of a person's shares,
+  at the relay and here, before the person goes, and until it does the removal path
+  should refuse a person who has viewers (#40 wires it).
 - **A file that will not open is kept, and never replaced here.** Writing a new list over
   it would forget viewers the relay still delivers to, with nobody able to see them or end
   their access. So nobody is added over it, and the list says it cannot tell who has
@@ -2436,19 +2466,18 @@ revocation read this one record, and the device seals to nobody it does not hold
   an empty list.
 - **Read whole or not at all** (KV-181's habit): one entry that is not a viewer, or two
   with the same share id or a key in common, and the file is not one this app wrote. A
-  name is read only as text, so a name rule that moved between builds does not cost the
-  person their list, as it does not cost a person their name (review of #200).
-- **One phone is one viewer.** Keys already on the list, in either place and for any
-  person, are refused, as the relay refuses to confirm keys that are a viewer's already
-  (`takenBy`).
-- **Left to #40: the order of confirming and keeping.** The recommendation is to check
-  the list can be written (`status`, and the key store reachable) before confirming, then
-  confirm, then keep. Kept first, a confirmation the relay refused would leave the device
-  sealing to someone who is not a viewer. Confirmed first, a write that then fails leaves
-  a viewer the relay knows and the device does not. They are sent nothing, since the
-  device seals only to its list, but that phone cannot pair again (the relay's
-  `takenBy`) until #45 ends it at the relay. Removing a viewer is #45's, and each
-  viewer's stream number and last envelope #41's.
+  name and a person id are read only as text, so a rule that moved between builds does
+  not cost the person their list, as it does not cost a person their name (review of
+  #200; the person id in review of #287). The stricter rules hold when a viewer is added.
+- **One key pair is one share.** Keys already on the list, confirmed or pending, in
+  either place and for any person, are refused, as the relay refuses to confirm keys that
+  are a viewer's already (`takenBy`). The rule is the relay's key model, which knows no
+  person, and the device holds the same one because its file does. It is not one phone
+  per person: KV-18's many-to-many is a caregiver pairing once for each person they
+  follow, with a key pair for each (review of #287). The refusal says that, and does not
+  say the phone already sees these check-ins: it may be another person's share.
+- **Not here:** removing a confirmed viewer (#45), and each viewer's stream number and
+  last envelope (#41).
 
 ### The caregiver's client (KV-34)
 

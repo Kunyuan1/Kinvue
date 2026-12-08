@@ -50,6 +50,23 @@ export function reachable(storage: SafeStorageLike, platform: NodeJS.Platform): 
 }
 
 /**
+ * Whether `sealed` was sealed with the operating system's own key, and not with one anyone
+ * could seal with (review of #287). On Linux, Chromium's key store opens text marked `v10`
+ * with the fixed key `basic_text` uses, whatever backend is selected, so that files from
+ * before a keyring still open; only `v11` is the keyring's. A `v10` file opens on any Linux
+ * install, and anyone who can write it could have made it. That is from Chromium's OSCrypt
+ * source, not measured here. On Windows and macOS every seal is under the operating
+ * system's key, which only this account can use.
+ *
+ * Asked by the stores whose files decide who is trusted (`device-viewers.ts`), not by the
+ * history's: a forged history misleads only its own reader.
+ */
+export function sealedWithKey(sealed: string, platform: NodeJS.Platform): boolean {
+  if (platform !== 'linux') return true
+  return Buffer.from(sealed, 'base64').subarray(0, 3).toString('latin1') === 'v11'
+}
+
+/**
  * Whether Chromium has written `safeStorage`'s key to the `Local State` file at
  * `path` — on Windows, where it lives, DPAPI-wrapped, as `os_crypt.encrypted_key`.
  * Read fresh each time it is asked, until the cipher has seen it there once;
@@ -77,8 +94,14 @@ export const localStateHoldsKey =
  */
 export type KeyCipher = StoreCipher & { readonly holdsKey: boolean }
 
+/**
+ * A key cipher that can also say whether a sealed text is under the operating system's own
+ * key (`sealedWithKey`): what a file that decides who is trusted is read with.
+ */
+export type TrustCipher = KeyCipher & { keyed(sealed: string): boolean }
+
 /** The store's cipher on this device, as `osCipher` makes it. */
-export interface OsCipher extends KeyCipher {
+export interface OsCipher extends TrustCipher {
   /** Whether the operating system holds a real key here: decided once, at start. */
   readonly holdsKey: boolean
   /**
@@ -131,6 +154,7 @@ export function osCipher(
     lockedLooksLikeForeign: platform === 'darwin',
     seal: (text) => storage.encryptString(text).toString('base64'),
     open: (sealed) => storage.decryptString(Buffer.from(sealed, 'base64')),
+    keyed: (sealed) => sealedWithKey(sealed, platform),
   }
 }
 
