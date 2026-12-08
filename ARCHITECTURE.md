@@ -2405,6 +2405,51 @@ would put that out of reach, but with a short margin for the check T3 and T13 re
   words for that 404 have to fit a household that only restarted the device, and #40's
   screen should not show a pairing it no longer holds.
 
+**Who has access, as the device keeps it (KV-286).** Built 2026-12-08, ahead of #40's
+screen (`app/main/device-viewers.ts`). A confirmed pairing ends with the viewer's two
+keys; this is where they are kept, with what KV-31 says the person must be able to read:
+who, for whom, what they get, and since when. #40's list, #41's outbox and #45's
+revocation read this one record, and the device seals to nobody it does not hold.
+
+- **Each viewer is kept with:**
+  - a share id of its own (`toShared`'s `shareId`, a random UUID, never the person's id)
+  - the person shared
+  - the viewer's two keys
+  - the name the person gave them, held to `checkName` among that person's viewers
+  - whether the pain note is on for them (KV-32, T11)
+  - when they were approved
+  `sharingWith` gives the `Viewer` that `toShared` and `shareSet` take, so the grants are
+  read from one place, and a `per-viewer` field added to the share tables does not compile
+  there until each viewer records whether they have it.
+- **Sealed with the operating system's key, never plain**, for the keys' reason
+  (KV-231): a list written plain adds a viewer by a hand edit. Where the operating system
+  holds no key none is kept, as no keys are made; until its key is on disk nobody is
+  added.
+- **Kept beside the history, never in an export.** A replacement device starts fresh, and
+  each viewer is approved again at it (KV-33, T14).
+- **Written whole on each change, and held only once written** (`replaceFile`): a write
+  that fails leaves the list as it was, and the disk is read again before the next.
+- **A file that will not open is kept, and never replaced here.** Writing a new list over
+  it would forget viewers the relay still delivers to, with nobody able to see them or end
+  their access. So nobody is added over it, and the list says it cannot tell who has
+  access rather than that nobody does; #40's screen must say so in those words, not show
+  an empty list.
+- **Read whole or not at all** (KV-181's habit): one entry that is not a viewer, or two
+  with the same share id or a key in common, and the file is not one this app wrote. A
+  name is read only as text, so a name rule that moved between builds does not cost the
+  person their list, as it does not cost a person their name (review of #200).
+- **One phone is one viewer.** Keys already on the list, in either place and for any
+  person, are refused, as the relay refuses to confirm keys that are a viewer's already
+  (`takenBy`).
+- **Left to #40: the order of confirming and keeping.** The recommendation is to check
+  the list can be written (`status`, and the key store reachable) before confirming, then
+  confirm, then keep. Kept first, a confirmation the relay refused would leave the device
+  sealing to someone who is not a viewer. Confirmed first, a write that then fails leaves
+  a viewer the relay knows and the device does not. They are sent nothing, since the
+  device seals only to its list, but that phone cannot pair again (the relay's
+  `takenBy`) until #45 ends it at the relay. Removing a viewer is #45's, and each
+  viewer's stream number and last envelope #41's.
+
 ### The caregiver's client (KV-34)
 
 Decided 2026-10-01, revised in review of #178. **The caregiver's client is the dashboard's
@@ -3370,7 +3415,7 @@ to check a card against. Integrity is protected as deliberately as confidentiali
 | T8 | The renderer is compromised (a bug, a malicious dependency) and reaches the camera, the key's use or the history | Malicious code in the page | Sandbox, one page, IPC answered only for it, every handler through one checked wrapper, enforced by lint (KV-29). | #29 | Done |
 | T9 | A malicious release reaches installs through the update channel or a dependency | Supply-chain attacker | **Today:** Electron and the SDK pinned exactly, each bump alone and launched before merge (KV-131, KV-145). **Decided (KV-19):** installers signed with Microsoft's Artifact Signing from a release workflow whose credentials never reach a developer's machine, and updates installed only when signed by the publisher the running app was built to trust — a name the release build refuses to leave empty, since without it the updater checks nothing; a build that is not signed never updates itself, by a build-time flag only the signing workflow sets. **Not yet:** building that (#19), deferred by the owner on 2026-10-11, and since KV-35 a public release is a tripwire; which dependencies may run install scripts (#147); and the caregiver app's native shell and its plugins — code on the phone holding the viewer's keys — pinned and reviewed, with its web code kept in the signed bundle (KV-34, #179). | #19, #147, #179 | Partly done; decided on #19, deferred; open on #147, #179 |
 | T10 | **The SDK's own traffic reveals the routine:** the licence meter carries each session's times and per-metric datapoint counts to the vendor, today, whatever Kinvue builds | The SDK vendor; whoever breaches it | Not mitigable in the app: a capture cannot run without it (KV-65). Established from the runtime's own schema, not by decrypting the traffic; *when* each report is sent is only partly known, but a report carrying the session's times says when the check-in happened whenever it arrives. `README.md` says so. Under KV-19 each household registers its own key, so the meter arrives under that household's registration rather than pooled under a developer's: the vendor can tie the routine to a named account (review of #192). Under KV-35's scope the vendor's terms are the household's own, accepted by whoever registered; the person measured is someone else, and no screen tells them what the meter reports — telling them at the device is owed, and not yet built. | #19, #35 | **Accepted, disclosed in the docs only; telling the person measured is open (KV-35)** |
-| T11 | The pain note, the most personal field, reaches people the person did not mean it for | Any viewer | Off by default; turned on per viewer by the person; the note field says who will read it as they type (KV-32). | #31, #37, #40 | Decided |
+| T11 | The pain note, the most personal field, reaches people the person did not mean it for | Any viewer | Off by default; turned on per viewer by the person; the note field says who will read it as they type (KV-32). The grant is kept with each viewer on the device, sealed, and read by `toShared` from there (KV-286). | #31, #37, #40, #286 | Decided; the grant's keeping built (KV-286) |
 | T12 | Data the person deleted, or withdrew, survives elsewhere | Any copy holder | Deletion travels as a tombstone; a revoked viewer's app deletes its copy on next contact, and one that never reconnects keeps it — a limit; partial deletion is tested as a flow because it looks like success. | #21, #45, #175 | Decided (KV-21: a tombstone wins over a copy coming back through restore or sync); #21, #45 to build. A rollback of the store file restores records and tombstones together — T7's limit |
 | T13 | **A delivered card is altered, fabricated, replayed or dropped**, so a viewer reads a day that did not happen, or misses one that did | The relay; a network attacker; whoever breaches the relay | A per-viewer envelope — viewer id, stream number, previous envelope's hash, record — signed by the check-in device (Ed25519) and verified on the viewer's device before it is shown, so drops, renumbering, replays and reordering show, and a gap is shown as one (with #44); the pairing code derived from all four public keys; the daily summary composed from verified records only (KV-33). **Rests on the check-in device's signing key**, which is protected only as T7's data is: malware running as the person can sign forgeries. **Kept (KV-231):** in the main process, encrypted with `safeStorage`, never in an export; sharing is not offered where the operating system holds no key. The pairing commits before it reveals (KV-276), so its six-digit code leaves a relay in the middle one guess in a million per pairing; each further guess costs a pairing the household opens. A miss shows as two codes that differ, or as a pairing that stalls once the viewer could show its code, and #40 closes either and says so (review of #279). | #33, #39, #40, #42, #43, #175, #231, #276 | Decided; rests on #175 |
 | T14 | **The check-in device is lost, broken, wiped or replaced**, and with it every share's authority: nothing can be revoked, and the person cannot see who still holds their check-ins | Accident; theft | A printed recovery card that can see who has access and end every share, never approve anyone new; using it is delayed 72 hours and announced to every viewer, and can be cancelled from the check-in device if it still exists, so a card misused to cut the person off alerts every caregiver instead of silencing them (KV-33). A replacement device starts fresh, each viewer approved again at it. **The history is recovered only if it was exported:** a restored export brings back the history and its baseline as of that export (KV-21); without one it goes with the device — a backup of the encrypted file cannot be read under another account or on another machine (KV-175) — and the baseline restarts from zero. | #33, #40, #45, #21 | Decided; #40, #45 to build; history loss a limit, unless exported (KV-21) |
