@@ -177,7 +177,9 @@ app/                     the desktop app (its package is still named `kinvue`, b
     envelope-seal.ts     an envelope signed and sealed to one viewer with libsodium,
                          for the outbox to come (KV-231, #41)
     device-keys.ts       the check-in device's own keys: made when asked, sealed, never
-                         plain and never replaced; for pairing to come (KV-280, #40)
+                         plain, written once and never replaced; for pairing to come
+                         (KV-280, #40)
+    one-at-a-time.ts     the queue the key stores' writes take turns in
     vitals.ts            SmartSpectra capture → one Vitals object   ← KV-1, highest risk.
                          The only module that imports the SDK; what is worth testing is
                          split out of it, beside it:
@@ -242,7 +244,8 @@ core/                    `@kinvue/core`. Plain TypeScript, no dependencies: no E
     types.ts             Vitals, CheckInAnswers, FiredRule, Assessment, SessionRecord
     store.ts             JSON session store (MAIN PROCESS ONLY — imports node:fs)
     replace.ts           one file in place of another, flushed before the rename, so a
-                         power cut cannot leave it empty (KV-223)
+                         power cut cannot leave it empty (KV-223); and one written once,
+                         never over another (KV-280)
     usable.ts            whether a capture is one the scorer and the baseline will use
     validate.ts          runtime checks on everything the renderer sends to main
     answers.ts           the four questions: complete, or not a check-in at all

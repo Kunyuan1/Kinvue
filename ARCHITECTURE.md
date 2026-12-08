@@ -2241,16 +2241,31 @@ bug. It would look like a forgery, or teach people that a failed check is normal
     These cannot be: once the relay knows their public halves, a crash would leave an
     enrolled device nothing can sign for. So until the key lands they are not made, and
     the store says so (`not-yet`).
+  - **Written once, and read back before they are handed out** (review of #281). The
+    file is written whole and flushed, then given its name by a hard link, which never
+    replaces a file already there (`writeOnce`, `core/session/replace.ts`): a crash leaves
+    it absent or complete, never torn, and "never replaced" is the file system's rule as
+    well as the store's. The name is flushed too: by its folder where a folder can be, and
+    on Windows, which has no folder flush, by flushing the file again on its new name,
+    which commits NTFS's journal by design (not measured here). Then the store reads it
+    from the disk and opens it, and keys that would not open are removed before anything
+    could tell the relay of them. Whether a file is there after a power cut that came just
+    after the keys were made rests on those flushes. #40 should make the keys at the start
+    of setting up sharing, not in the moment before the relay hears of them.
   - **A file that will not open is kept and never replaced** — locked, or answered for
     and still unreadable, or not one this app wrote. New keys are a new device, which the
     relay does not know and every viewer must approve again; that is the recovery card's
-    (#45), not something a store does on its own.
+    (#45), not something a store does on its own. A locked one is read again each time it
+    is asked for, since reading replaces nothing; on macOS, where a dismissed Keychain
+    prompt fails like a foreign key, a file that will not open is read as locked too.
   - **Not reachable from the page**: no IPC handler gives them, and lint already keeps the
     renderer and the preload from importing anything in `app/main`. Nothing calls the
     store yet; #40's screens and relay client are its first callers.
 
-  In use, the keys are less contained than on disk. Signing zeroes the JavaScript copy of
-  the private key, but libsodium-wrappers passes the seed and the key through its
+  In use, the keys are less contained than on disk. The store makes them in the arrays it
+  keeps and zeroes the buffers it decodes them through, but the base64 strings they are
+  sealed and opened as are JavaScript strings, which cannot be zeroed (review of #281).
+  Signing zeroes the JavaScript copy of the private key, but libsodium-wrappers passes the seed and the key through its
   WebAssembly heap and frees that memory without zeroing it, so they stay in the main
   process's memory until overwritten. The renderer cannot reach it. Anything that can
   read the main process's memory can, as it can read the history there once decrypted.

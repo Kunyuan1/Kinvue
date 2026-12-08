@@ -1,9 +1,10 @@
-import { randomBytes } from 'node:crypto'
-import { mkdir, readFile } from 'node:fs/promises'
+import { randomFillSync } from 'node:crypto'
+import { mkdir, readFile, unlink } from 'node:fs/promises'
 import { dirname } from 'node:path'
-import { keepToOwnUser, OWN_USER_ONLY, replaceFile } from '@kinvue/core/session/replace'
-import type { StoreCipher } from '@kinvue/core/session/store'
+import { keepToOwnUser, OWN_USER_ONLY, writeOnce } from '@kinvue/core/session/replace'
+import type { KeyCipher } from './cipher'
 import type { DeviceSecrets } from './envelope-seal'
+import { oneAtATime } from './one-at-a-time'
 
 /**
  * The check-in device's own keys (KV-280): the Ed25519 seed it signs with and the X25519
@@ -25,10 +26,16 @@ import type { DeviceSecrets } from './envelope-seal'
  *   are not made at all, and `status` says so.
  * - **Made only when asked for**, by `create`, never at start: a household that never
  *   shares has no keys file.
+ * - **Written once, and read back before they are handed out** (review of #281). The
+ *   file is made where none is, never over one (`writeOnce`), so "never replaced" is the
+ *   file system's rule as well as this store's, and is flushed with its name. Then it is
+ *   read and opened again: keys that would not open from the disk are removed, before
+ *   anything could have told the relay of them.
  * - **A file that will not open is never replaced here.** New keys are a new device: the
  *   relay would not know it, and every viewer would have to be approved again. Replacing a
  *   device is the recovery card's (#45). So `create` refuses over a locked or unreadable
- *   file, and the file is left as it is.
+ *   file, and the file is left as it is. A locked one is read again each time it is asked
+ *   for (review of #281): reading cannot replace anything, so there is nothing to wait for.
  *
  * Takes the cipher rather than building it, so the rules are tested in plain node with a
  * stand-in, as `api-key.ts`'s are.
@@ -36,15 +43,18 @@ import type { DeviceSecrets } from './envelope-seal'
 
 /**
  * Where the keys stand:
+ * - `unread`: the file not read yet; `load` reads it (review of #281).
  * - `none`: no keys file, and keys can be made now.
  * - `not-yet`: none, and the operating system's key is not on disk yet; asked again later.
  * - `no-key-store`: none, and the operating system holds no key here, so none are made.
  * - `ready`: made, opened and held.
- * - `locked`: a keys file, and the key store out of reach now; kept, and read next start.
+ * - `locked`: a keys file, and the key store out of reach now, or on macOS perhaps a
+ *   Keychain prompt dismissed; kept, and read again when next asked.
  * - `unreadable`: a keys file the key store answered for and would not open, or not one
  *   this app wrote; kept as it is, and never replaced here.
  */
 export type DeviceKeysStatus =
+  | 'unread'
   | 'none'
   | 'not-yet'
   | 'no-key-store'
@@ -52,19 +62,19 @@ export type DeviceKeysStatus =
   | 'locked'
   | 'unreadable'
 
-/** The cipher, and whether the operating system holds a real key at all. */
-export type DeviceKeysCipher = StoreCipher & { readonly holdsKey: boolean }
-
 export interface DeviceKeyStore {
-  /** Reads the file, once. Never throws: what it found is the status. */
+  /**
+   * Reads the file, once it is there to read: again only while `locked`, or after a
+   * `create` that failed. Never throws: what it found is the status.
+   */
   load(): Promise<DeviceKeysStatus>
   status(): DeviceKeysStatus
   /** A copy of the secrets once `ready`, or null: a caller's changes never reach the store's. */
   secrets(): DeviceSecrets | null
   /**
-   * The device's secrets: those kept, when there are some, or new ones made, sealed and
-   * written when there are none. Throws for every status but `none` and `ready`, and
-   * writes nothing then.
+   * The device's secrets: those kept, when there are some, or new ones made, sealed,
+   * written and read back when there are none. Throws for every other status, and when
+   * the key store will not seal; and writes nothing then.
    */
   create(): Promise<DeviceSecrets>
 }
@@ -79,12 +89,19 @@ interface Sealed {
   receiveSecret: string
 }
 
-/** 32 bytes from `text`, or null unless it is their one base64url spelling. */
+/**
+ * 32 bytes from `text`, or null unless it is their one base64url spelling. The decoded
+ * buffer is zeroed once copied (review of #281); `text` itself is a string, and cannot be.
+ */
 function secretOf(text: unknown): Uint8Array | null {
   if (typeof text !== 'string') return null
   const bytes = Buffer.from(text, 'base64url')
-  if (bytes.length !== SECRET_BYTES || bytes.toString('base64url') !== text) return null
-  return new Uint8Array(bytes)
+  try {
+    if (bytes.length !== SECRET_BYTES || bytes.toString('base64url') !== text) return null
+    return new Uint8Array(bytes)
+  } finally {
+    bytes.fill(0)
+  }
 }
 
 /** The secrets in what a keys file's seal opened to, or null when it holds none. */
@@ -107,36 +124,52 @@ const copyOf = (secrets: DeviceSecrets): DeviceSecrets => ({
   receiveSecret: new Uint8Array(secrets.receiveSecret),
 })
 
+const same = (a: DeviceSecrets, b: DeviceSecrets): boolean =>
+  Buffer.from(a.signSeed).equals(b.signSeed) && Buffer.from(a.receiveSecret).equals(b.receiveSecret)
+
 /** Why `create` will not make or give keys, by status. */
-const REFUSED: Record<Exclude<DeviceKeysStatus, 'none' | 'ready'>, string> = {
-  'not-yet': "The operating system's key is not saved yet, so the device's keys are not made.",
-  'no-key-store':
-    'This computer keeps no key for the app, so the device has no keys and does not share.',
-  locked: "The device's keys could not be read now. They are kept, and read again next start.",
-  unreadable: "The device's keys will not open here. They are kept as they are, not replaced.",
+function refusal(status: Exclude<DeviceKeysStatus, 'none' | 'ready'>): string {
+  switch (status) {
+    case 'not-yet':
+      return "The operating system's key is not saved yet, so the device's keys are not made."
+    case 'no-key-store':
+      return (
+        'This computer keeps no key for the app, so the device has no keys and does not ' +
+        'share.'
+      )
+    case 'locked':
+      return (
+        "The device's keys could not be read just now. They are kept, and read again " +
+        'when asked.'
+      )
+    case 'unread':
+    case 'unreadable':
+      return "The device's keys will not open here. They are kept as they are, not replaced."
+  }
 }
 
-export function createDeviceKeyStore(path: string, cipher: DeviceKeysCipher): DeviceKeyStore {
-  /** What the file held when read: nothing, the secrets, or a file kept unread. */
-  let found: 'nothing' | 'locked' | 'unreadable' | DeviceSecrets = 'nothing'
-  let loaded: Promise<DeviceKeysStatus> | null = null
-  // Two `create`s arriving together would make two pairs and write both through one
-  // temporary file: one at a time, as the key's and the history's writes are.
-  let tail: Promise<unknown> = Promise.resolve()
-  const exclusive = <T>(work: () => Promise<T>): Promise<T> => {
-    const run = tail.then(work, work)
-    tail = run.catch(() => undefined)
-    return run
-  }
+/** The key store refused to seal: nothing was made or written (review of #281). */
+const NOT_SEALED = "The key store could not be reached, so the device's keys were not made."
+
+/** Written, and would not open from the disk: removed again, never handed out. */
+const NOT_READ_BACK = "The device's keys did not read back as written, so they were not kept."
+
+export function createDeviceKeyStore(path: string, cipher: KeyCipher): DeviceKeyStore {
+  /** What the file held when last read: not read yet, nothing, kept unread, or the secrets. */
+  let found: 'unread' | 'nothing' | 'locked' | 'unreadable' | DeviceSecrets = 'unread'
+  let reading: Promise<DeviceKeysStatus> | null = null
+  // Two `create`s arriving together would make two pairs: one at a time.
+  const exclusive = oneAtATime()
 
   const status = (): DeviceKeysStatus => {
-    if (found === 'locked' || found === 'unreadable') return found
+    if (found === 'unread' || found === 'locked' || found === 'unreadable') return found
     if (found !== 'nothing') return 'ready'
     if (!cipher.holdsKey) return 'no-key-store'
     return cipher.encrypts ? 'none' : 'not-yet'
   }
 
-  const read = async (): Promise<DeviceKeysStatus> => {
+  /** What the file at `path` holds, as `found` keeps it. Never throws. */
+  const read = async (): Promise<typeof found> => {
     // A temporary file a crash left removed, and the file made its own user's (KV-257).
     const said = await keepToOwnUser(path)
     if (said !== null) console.error(said)
@@ -144,16 +177,17 @@ export function createDeviceKeyStore(path: string, cipher: DeviceKeysCipher): De
     try {
       text = await readFile(path, 'utf8')
     } catch (err) {
-      // Missing is none. Unreadable for any other reason is out of reach now, not gone.
-      found = (err as { code?: unknown }).code === 'ENOENT' ? 'nothing' : 'locked'
-      return status()
+      const code = (err as { code?: unknown }).code
+      if (code === 'ENOENT') return 'nothing'
+      // Something at the name that no read will ever open, rather than out of reach now.
+      if (code === 'EISDIR' || code === 'ENOTDIR') return 'unreadable'
+      return 'locked'
     }
     let file: { version?: unknown; sealed?: unknown }
     try {
       file = JSON.parse(text) as typeof file
     } catch {
-      found = 'unreadable'
-      return status()
+      return 'unreadable'
     }
     if (
       typeof file !== 'object' ||
@@ -161,27 +195,42 @@ export function createDeviceKeyStore(path: string, cipher: DeviceKeysCipher): De
       file.version !== FILE_VERSION ||
       typeof file.sealed !== 'string'
     ) {
-      found = 'unreadable'
-      return status()
+      return 'unreadable'
     }
-    if (!cipher.available()) {
-      found = 'locked'
-      return status()
-    }
+    if (!cipher.available()) return 'locked'
     let opened: string
     try {
       opened = cipher.open(file.sealed)
     } catch {
-      // On macOS a dismissed Keychain prompt can fail like this (`lockedLooksLikeForeign`).
-      // Either way nothing is replaced, so the two need not be told apart here.
-      found = 'unreadable'
-      return status()
+      // On macOS a dismissed Keychain prompt fails like a key that is not ours (review of
+      // #281): read as locked there, and asked again, since nothing here replaces it.
+      return cipher.lockedLooksLikeForeign ? 'locked' : 'unreadable'
     }
-    found = secretsIn(opened) ?? 'unreadable'
-    return status()
+    return secretsIn(opened) ?? 'unreadable'
   }
 
-  const load = (): Promise<DeviceKeysStatus> => (loaded ??= read())
+  const load = (): Promise<DeviceKeysStatus> => {
+    if (reading !== null) return reading
+    if (found !== 'unread' && found !== 'locked') return Promise.resolve(status())
+    reading = read().then((what) => {
+      found = what
+      reading = null
+      return status()
+    })
+    return reading
+  }
+
+  /** Whether the file at `path` opens to `made`, read from the disk as a restart would. */
+  const readsBack = async (made: DeviceSecrets): Promise<boolean> => {
+    try {
+      const file = JSON.parse(await readFile(path, 'utf8')) as { sealed?: unknown }
+      if (typeof file.sealed !== 'string') return false
+      const back = secretsIn(cipher.open(file.sealed))
+      return back !== null && same(back, made)
+    } catch {
+      return false
+    }
+  }
 
   return {
     load,
@@ -193,24 +242,42 @@ export function createDeviceKeyStore(path: string, cipher: DeviceKeysCipher): De
         await load()
         if (typeof found === 'object') return copyOf(found)
         const now = status()
-        if (now !== 'none' && now !== 'ready') throw new Error(REFUSED[now])
+        if (now !== 'none' && now !== 'ready') throw new Error(refusal(now))
+        // Asked before sealing, so a key store out of reach is said in words, not in the
+        // error Electron's `encryptString` throws (review of #281).
+        if (!cipher.available()) throw new Error(NOT_SEALED)
+        // Filled in place, so no other buffer ever held them (review of #281).
         const made: DeviceSecrets = {
-          signSeed: new Uint8Array(randomBytes(SECRET_BYTES)),
-          receiveSecret: new Uint8Array(randomBytes(SECRET_BYTES)),
+          signSeed: randomFillSync(new Uint8Array(SECRET_BYTES)),
+          receiveSecret: randomFillSync(new Uint8Array(SECRET_BYTES)),
         }
         const sealed: Sealed = {
           signSeed: Buffer.from(made.signSeed).toString('base64url'),
           receiveSecret: Buffer.from(made.receiveSecret).toString('base64url'),
         }
-        await mkdir(dirname(path), { recursive: true })
-        // Flushed before it is renamed into place (KV-223), and its own user's from before a
-        // byte is in it (KV-257), as the history and the household's key are.
-        await replaceFile(
-          path,
-          JSON.stringify({ version: FILE_VERSION, sealed: cipher.seal(JSON.stringify(sealed)) }),
-          OWN_USER_ONLY,
-        )
-        // Held only once written: a write refused leaves no keys the file does not have.
+        let text: string
+        try {
+          const seal = cipher.seal(JSON.stringify(sealed))
+          text = JSON.stringify({ version: FILE_VERSION, sealed: seal })
+        } catch {
+          throw new Error(NOT_SEALED)
+        }
+        try {
+          await mkdir(dirname(path), { recursive: true })
+          // Its own user's from before a byte is in it (KV-257), flushed, and never over a
+          // file already there (`writeOnce`).
+          await writeOnce(path, text, OWN_USER_ONLY)
+          if (!(await readsBack(made))) {
+            await unlink(path).catch(() => undefined)
+            throw new Error(NOT_READ_BACK)
+          }
+        } catch (err) {
+          // Whatever is on disk now is read again before anything else is decided: a file
+          // that appeared meanwhile is never written over, and one left by a write that
+          // failed late is read for what it is.
+          found = 'unread'
+          throw err
+        }
         found = made
         return copyOf(made)
       }),

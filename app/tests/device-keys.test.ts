@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, it } from 'vitest'
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-import { createDeviceKeyStore, type DeviceKeysCipher } from '../main/device-keys'
+import { dirname, join } from 'node:path'
+import type { KeyCipher } from '../main/cipher'
+import { createDeviceKeyStore } from '../main/device-keys'
 import { publicKeys } from '../main/envelope-seal'
 
 /**
@@ -13,10 +14,28 @@ import { publicKeys } from '../main/envelope-seal'
 
 function cipher(
   name: string,
-  state: { holds?: boolean; landed?: boolean; reachable?: boolean } = {},
+  state: {
+    holds?: boolean
+    landed?: boolean
+    reachable?: boolean
+    /** macOS's: a locked key store can fail like a key that is not ours. */
+    lockedLooksLikeForeign?: boolean
+    /** The key store refuses to seal, as a dismissed prompt or a locked keyring may. */
+    sealRefused?: boolean
+    /** It seals, and what it sealed will not open again. */
+    opensNothing?: boolean
+  } = {},
 ) {
-  const s = { holds: true, landed: true, reachable: true, ...state }
-  const c: DeviceKeysCipher & { s: typeof s } = {
+  const s = {
+    holds: true,
+    landed: true,
+    reachable: true,
+    lockedLooksLikeForeign: false,
+    sealRefused: false,
+    opensNothing: false,
+    ...state,
+  }
+  const c: KeyCipher & { s: typeof s } = {
     s,
     get holdsKey() {
       return s.holds
@@ -25,11 +44,16 @@ function cipher(
       return s.holds && s.landed
     },
     available: () => s.reachable,
-    lockedLooksLikeForeign: false,
-    seal: (text) => Buffer.from(`${name}:${text}`).toString('base64'),
+    get lockedLooksLikeForeign() {
+      return s.lockedLooksLikeForeign
+    },
+    seal: (text) => {
+      if (s.sealRefused) throw new Error('Error while encrypting the text provided to encryptString.')
+      return Buffer.from(`${name}:${text}`).toString('base64')
+    },
     open: (sealed) => {
       const text = Buffer.from(sealed, 'base64').toString()
-      if (!text.startsWith(`${name}:`)) throw new Error('not this key')
+      if (s.opensNothing || !text.startsWith(`${name}:`)) throw new Error('not this key')
       return text.slice(name.length + 1)
     },
   }
@@ -116,6 +140,15 @@ describe('making the device’s keys', () => {
     expect(await createDeviceKeyStore(path, cipher('ours')).create()).toEqual(one)
   })
 
+  it('says it has not read the file before it has, rather than that there is none (review of #281)', async () => {
+    const path = await keysPath()
+    await createDeviceKeyStore(path, cipher('ours')).create()
+    const keys = createDeviceKeyStore(path, cipher('ours'))
+    expect(keys.status()).toBe('unread')
+    expect(keys.secrets()).toBeNull()
+    expect(await keys.load()).toBe('ready')
+  })
+
   it('makes them only when asked: loading writes nothing', async () => {
     const path = await keysPath()
     const keys = createDeviceKeyStore(path, cipher('ours'))
@@ -148,12 +181,53 @@ describe('making the device’s keys', () => {
     await mkdir(`${path}.tmp`, { recursive: true })
     const keys = createDeviceKeyStore(path, cipher('ours'))
     await expect(keys.create()).rejects.toThrow()
-    expect(keys.status()).toBe('none')
     expect(keys.secrets()).toBeNull()
+    expect(await keys.load()).toBe('none')
     expect(await exists(path)).toBe(false)
     await rm(`${path}.tmp`, { recursive: true })
     const made = await keys.create()
     expect(keys.secrets()).toEqual(made)
+  })
+
+  it('never writes over a file that appeared after it read, and reads it next (review of #281)', async () => {
+    const path = await keysPath()
+    const keys = createDeviceKeyStore(path, cipher('ours'))
+    expect(await keys.load()).toBe('none')
+    // Another copy of the app, or a restore, put one there in between.
+    const theirs = sealedFile(JSON.stringify({ signSeed: SEED, receiveSecret: SECRET }))
+    await writeFile(path, theirs, 'utf8')
+    await expect(keys.create()).rejects.toThrow(/EEXIST/)
+    expect(await readFile(path, 'utf8')).toBe(theirs)
+    expect(await keys.load()).toBe('ready')
+    expect(b64(keys.secrets()?.signSeed ?? new Uint8Array())).toBe(SEED)
+  })
+
+  it('says a key store that will not seal in words, and writes nothing (review of #281)', async () => {
+    const path = await keysPath()
+    const os = cipher('ours', { sealRefused: true })
+    const keys = createDeviceKeyStore(path, os)
+    await expect(keys.create()).rejects.toThrow(/could not be reached, so the device's keys were not made/)
+    expect(await exists(path)).toBe(false)
+    expect(keys.status()).toBe('none')
+    // Out of reach when asked: refused before anything is sealed.
+    os.s.sealRefused = false
+    os.s.reachable = false
+    await expect(keys.create()).rejects.toThrow(/could not be reached/)
+    expect(await exists(path)).toBe(false)
+  })
+
+  it('keeps no keys that do not read back from the disk, and leaves no file (review of #281)', async () => {
+    const path = await keysPath()
+    const os = cipher('ours', { opensNothing: true })
+    const keys = createDeviceKeyStore(path, os)
+    await expect(keys.create()).rejects.toThrow(/did not read back/)
+    expect(await exists(path)).toBe(false)
+    expect(await exists(`${path}.tmp`)).toBe(false)
+    expect(keys.secrets()).toBeNull()
+    os.s.opensNothing = false
+    expect(await keys.load()).toBe('none')
+    await keys.create()
+    expect(keys.status()).toBe('ready')
   })
 
   it('removes a temporary file a crash left, before reading', async () => {
@@ -196,28 +270,87 @@ describe('a keys file that will not open', () => {
     const before = await readFile(path, 'utf8')
     const keys = createDeviceKeyStore(path, cipher('ours', { reachable: false }))
     expect(await keys.load()).toBe('locked')
-    await expect(keys.create()).rejects.toThrow(/read again next start/)
+    await expect(keys.create()).rejects.toThrow(/read again when asked/)
     expect(keys.secrets()).toBeNull()
     expect(await readFile(path, 'utf8')).toBe(before)
   })
 
-  it('is read once: a key store that comes back is asked again next start, not mid-run', async () => {
+  it('is read again while locked, and found once the key store is back (review of #281)', async () => {
     const path = await keysPath()
-    await createDeviceKeyStore(path, cipher('ours')).create()
+    const made = await createDeviceKeyStore(path, cipher('ours')).create()
     const os = cipher('ours', { reachable: false })
     const keys = createDeviceKeyStore(path, os)
     expect(await keys.load()).toBe('locked')
     os.s.reachable = true
-    expect(await keys.load()).toBe('locked')
-    await expect(keys.create()).rejects.toThrow(/read again next start/)
-    expect(await createDeviceKeyStore(path, os).load()).toBe('ready')
+    expect(await keys.load()).toBe('ready')
+    expect(keys.secrets()).toEqual(made)
+    // And by `create`, which reads before it decides.
+    const again = createDeviceKeyStore(path, cipher('ours', { reachable: false }))
+    expect(await again.load()).toBe('locked')
+    const back = cipher('ours')
+    const later = createDeviceKeyStore(path, back)
+    expect(await later.create()).toEqual(made)
   })
 
-  it('is locked when it cannot be read for any reason but being missing', async () => {
+  it('is not read again once it is unreadable: that does not pass', async () => {
     const path = await keysPath()
-    // A folder at the file's name: reading it fails, and not as missing.
+    await writeFile(path, 'nope', 'utf8')
+    const keys = createDeviceKeyStore(path, cipher('ours'))
+    expect(await keys.load()).toBe('unreadable')
+    await writeFile(path, sealedFile(JSON.stringify({ signSeed: SEED, receiveSecret: SECRET })), 'utf8')
+    expect(await keys.load()).toBe('unreadable')
+  })
+
+  it('reads a file that will not open as locked where a locked store can look foreign (macOS)', async () => {
+    const path = await keysPath()
+    await createDeviceKeyStore(path, cipher('ours')).create()
+    const before = await readFile(path, 'utf8')
+    const keys = createDeviceKeyStore(path, cipher('theirs', { lockedLooksLikeForeign: true }))
+    expect(await keys.load()).toBe('locked')
+    await expect(keys.create()).rejects.toThrow(/read again when asked/)
+    expect(await readFile(path, 'utf8')).toBe(before)
+  })
+
+  // POSIX only: a mode that refuses its own user, as a file another account restored
+  // may. The same answer as Windows gives for a file a scanner or a backup agent holds.
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+    'is locked when it cannot be read for a reason that may pass',
+    async () => {
+      const path = await keysPath()
+      await createDeviceKeyStore(path, cipher('ours')).create()
+      // The folder, not the file: the store gives a file back to its own user as it
+      // reads (`keepToOwnUser`), and nothing it does can open a folder that refuses it.
+      const folder = dirname(path)
+      await chmod(folder, 0o000)
+      try {
+        const keys = createDeviceKeyStore(path, cipher('ours'))
+        expect(await keys.load()).toBe('locked')
+        await chmod(folder, 0o700)
+        expect(await keys.load()).toBe('ready')
+      } finally {
+        await chmod(folder, 0o700)
+      }
+    },
+  )
+
+  // POSIX only: Windows answers a path under a file as missing.
+  it.skipIf(process.platform === 'win32')(
+    'is unreadable when its name is under a file, which no read will ever open',
+    async () => {
+      const file = await keysPath()
+      await writeFile(file, 'a file', 'utf8')
+      expect(await createDeviceKeyStore(join(file, 'keys.json'), cipher('ours')).load()).toBe(
+        'unreadable',
+      )
+    },
+  )
+
+  it('is unreadable when a folder is at its name, which no read will ever open (review of #281)', async () => {
+    const path = await keysPath()
     await mkdir(path, { recursive: true })
-    expect(await createDeviceKeyStore(path, cipher('ours')).load()).toBe('locked')
+    const keys = createDeviceKeyStore(path, cipher('ours'))
+    expect(await keys.load()).toBe('unreadable')
+    await expect(keys.create()).rejects.toThrow(/not replaced/)
   })
 
   it.each([
