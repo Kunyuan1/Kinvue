@@ -4,13 +4,18 @@ import {
   ANSWER_WAIT_MS,
   isCommitment,
   isKey,
+  isObject,
   isPairingId,
   isPairingValue,
+  JOIN_POLL_MS,
   type Keys,
+  MINUTE_MS,
   PAIRING_TTL_MS,
+  REFUSED,
+  REQUEST_WINDOW_MS,
 } from '@kinvue/core/sync/protocol'
 import { oneAtATime } from './one-at-a-time'
-import type { RelayAnswer, RelayClient } from './relay-client'
+import { errorOf, type RelayAnswer, type RelayClient } from './relay-client'
 
 /**
  * The check-in device's half of a pairing (KV-283): it opens one, adds its own value once
@@ -30,23 +35,34 @@ import type { RelayAnswer, RelayClient } from './relay-client'
  *   opens a new pairing, which closes the old one at the relay.
  * - **A mismatch and a stall end the same way** (ARCHITECTURE.md, KV-276). A reveal that
  *   does not open the kept commitment closes the pairing. So does a reveal that has not
- *   come `REVEAL_WAIT_MS` after the device's value was sent, from when the viewer could
- *   show its code, or a pairing that ends at the relay in that time. So does the person
- *   saying the codes differ, or that the phone shows a code and this device does not.
- *   Each says so, with nobody added, and none is ever reopened by itself.
- * - **Confirmed only by the person.** `confirm` is refused until there is a code, and a
- *   confirmation whose answer was lost is read from the viewers the relay holds.
+ *   come `REVEAL_WAIT_MS` after the device's value was first sent where the relay may have
+ *   taken it, from when the viewer could show its code, or a pairing that ends at the relay
+ *   in that time. So does the person saying the codes differ, or that the phone shows a
+ *   code and this device does not. Each says so, with nobody added, and none is ever
+ *   reopened by itself.
+ * - **Confirmed only by the person.** `confirm` is refused until there is a code. Once a
+ *   confirmation has gone out, the relay may have taken it whatever answer came back, so
+ *   every way of ending from then on asks the relay's viewers first (review of #285): a
+ *   pairing whose viewer is listed was confirmed, and nobody is told otherwise.
+ * - **What the relay says is checked before it is used.** No answer, or a server error, is
+ *   waited through; any other refusal ends the pairing, in words of its own for a clock
+ *   that has drifted or a relay that does not know this device (review of #285).
+ * - **A close at the relay is not waited for.** It is sent, and the screen moves on: one
+ *   that does not land is left to the pairing's own end, or to the next open, which closes
+ *   every other (review of #285). Nobody can be confirmed without this device.
  *
  * Nothing here is shown as it came from the relay: the code is derived here, and what is
  * said is in words of its own (`closedWords`).
  */
 
 /**
- * How long after its value was sent the device waits for the viewer's reveal before the
- * pairing is said to have stalled. The viewer reveals as soon as its next poll brings the
- * device's value, so this is two requests at most, each allowed `ANSWER_WAIT_MS`.
+ * How long after its value may first have reached the relay the device waits for the
+ * viewer's reveal, before the pairing is said to have stalled (review of #285). The honest
+ * path in that time: the device's own send arriving, the viewer's next ask of its join (at
+ * most `JOIN_POLL_MS` away), that ask's answer bringing the value, and the reveal. Three
+ * requests, each allowed `ANSWER_WAIT_MS`, and the poll's gap.
  */
-export const REVEAL_WAIT_MS = 2 * ANSWER_WAIT_MS
+export const REVEAL_WAIT_MS = 3 * ANSWER_WAIT_MS + JOIN_POLL_MS
 
 /** Why a pairing closed. */
 export type ClosedReason =
@@ -62,10 +78,14 @@ export type ClosedReason =
   | 'reveal-mismatch'
   /** The relay reported another viewer, or another commitment, than the one kept. */
   | 'changed'
-  /** Nobody joined, or the comparison did not end, while the pairing was open. */
+  /** The pairing ended before anyone joined, or before the comparison was done. */
   | 'expired'
   /** The relay could not be reached when the pairing was opened. */
   | 'unreachable'
+  /** This computer's clock and the relay's are more than `REQUEST_WINDOW_MS` apart. */
+  | 'clock'
+  /** The relay does not know this device as its check-in device. */
+  | 'not-enrolled'
   /** The relay refused a step, or answered in a way a relay does not. */
   | 'refused'
 
@@ -92,13 +112,18 @@ export interface DevicePairing {
   open(): Promise<PairingState>
   /** Reads the relay and moves on. Call it every few seconds while a pairing is open. */
   poll(): Promise<PairingState>
-  /** Once the person has said both codes match. Refused unless there is a code. */
+  /**
+   * Once the person has said both codes match. Refused unless there is a code. With no
+   * answer the code stays, to be confirmed again.
+   */
   confirm(): Promise<PairingState>
-  /** The person closing it. Nothing is added; an open pairing is closed at the relay. */
+  /**
+   * The person closing it: nothing is added, and an open pairing is closed at the relay.
+   * After a confirmation went out, the relay's viewers are asked first: a viewer it took
+   * is `confirmed`, and with no answer from it the pairing stays as it was.
+   */
   close(reason: PersonCloses): Promise<PairingState>
 }
-
-const MINUTES = (ms: number): number => ms / 60_000
 
 const CHECK_PHONE = 'Before pairing again, check that the phone is the one you meant to add.'
 
@@ -137,32 +162,56 @@ export function closedWords(reason: ClosedReason, address: string, status: numbe
       )
     case 'expired':
       return (
-        `The pairing was open for ${MINUTES(PAIRING_TTL_MS)} minutes without finishing, so ` +
-        'it was closed and nobody was added. Open a new one when the phone is ready.'
+        'The pairing ended before it was finished, so nobody was added. Open a new one when ' +
+        'the phone is ready.'
       )
     case 'unreachable':
       return (
         `The relay at ${address} did not answer, so no pairing was opened. Check that it is ` +
         'running and that this computer can reach it.'
       )
+    case 'clock':
+      return (
+        "This computer's clock and the relay's are more than " +
+        `${REQUEST_WINDOW_MS / MINUTE_MS} minutes apart, so the relay refused the pairing and ` +
+        'nobody was added. Set both clocks right before pairing.'
+      )
+    case 'not-enrolled':
+      return (
+        'The relay does not know this computer as its check-in device, so nobody was added. ' +
+        'Enrol this computer with the relay before pairing.'
+      )
     case 'refused':
       return (
-        `The relay refused a step of the pairing (${status ?? 'no status'}), so it was ` +
-        'closed and nobody was added.'
+        `The relay refused a step of the pairing (${status ?? 'no status'}), and nobody ` +
+        'was added.'
       )
   }
 }
 
+/** Why a refusal ended a pairing, read from the relay's words where they tell. */
+function refusalOf(answer: RelayAnswer): ClosedReason {
+  if (answer.status !== 401) return 'refused'
+  const error = errorOf(answer.body)
+  if (error === REFUSED.clock) return 'clock'
+  if (error === REFUSED.notEnrolled) return 'not-enrolled'
+  return 'refused'
+}
+
 const sha256 = (text: string): Buffer => createHash('sha256').update(text, 'utf8').digest()
 
-const isObject = (value: unknown): value is Record<string, unknown> =>
-  typeof value === 'object' && value !== null && !Array.isArray(value)
-
-/** POST /v1/pairings's answer, or null when it is not one. */
-function openedOf(body: unknown): { pairing: string; expiresAt: number } | null {
+/**
+ * POST /v1/pairings's answer, or null when it is not one. A pairing ends no later than
+ * `PAIRING_TTL_MS` from now on the relay's clock, which may be `REQUEST_WINDOW_MS` ahead of
+ * this one; an end later than that is a relay keeping a pairing open past its time (T18),
+ * and refused (review of #285).
+ */
+function openedOf(body: unknown, at: number): { pairing: string; expiresAt: number } | null {
   if (!isObject(body) || !isPairingId(body.pairing)) return null
-  if (typeof body.expiresAt !== 'number' || !Number.isSafeInteger(body.expiresAt)) return null
-  return { pairing: body.pairing, expiresAt: body.expiresAt }
+  const { expiresAt } = body
+  if (typeof expiresAt !== 'number' || !Number.isSafeInteger(expiresAt)) return null
+  if (expiresAt > at + PAIRING_TTL_MS + REQUEST_WINDOW_MS) return null
+  return { pairing: body.pairing, expiresAt }
 }
 
 interface Viewer extends Keys {
@@ -190,10 +239,15 @@ interface Held {
   kept: Viewer | null
   /** This device's value, made once `kept` was. */
   value: string | null
-  /** When the value was first sent: the viewer could show its code from then. */
+  /**
+   * When the value was first sent where the relay may have taken it (a 204, no answer, or
+   * a server error): the viewer could show its code from then. Null until then.
+   */
   sentAt: number | null
   /** The code, once the reveal opened the kept commitment. */
   code: string | null
+  /** Whether a confirmation has gone out: the relay may have taken it, whatever came back. */
+  confirmSent: boolean
 }
 
 export function createDevicePairing(options: {
@@ -207,42 +261,78 @@ export function createDevicePairing(options: {
   const random = options.random ?? ((): string => randomBytes(32).toString('base64url'))
   // A poll, a confirmation and a close never interleave.
   const exclusive = oneAtATime()
+  /** The pairing held, or null; while null, `last` is how the last one ended. */
   let held: Held | null = null
-  let state: PairingState = { step: 'none' }
+  let last: PairingState = { step: 'none' }
 
-  const shown = (h: Held): PairingState => {
-    if (h.code !== null) {
-      return { step: 'code', pairing: h.pairing, expiresAt: h.expiresAt, code: showCode(h.code) }
-    }
-    if (h.kept !== null) return { step: 'joined', pairing: h.pairing, expiresAt: h.expiresAt }
-    return { step: 'waiting', pairing: h.pairing, expiresAt: h.expiresAt }
+  const state = (): PairingState => {
+    const h = held
+    if (h === null) return last
+    const { pairing, expiresAt } = h
+    if (h.code !== null) return { step: 'code', pairing, expiresAt, code: showCode(h.code) }
+    if (h.kept !== null) return { step: 'joined', pairing, expiresAt }
+    return { step: 'waiting', pairing, expiresAt }
   }
 
   const moved = (h: Held): PairingState => {
     held = h
-    state = shown(h)
-    return state
+    return state()
+  }
+
+  /** Closed here, and at the relay as well as it will answer, without waiting for it. */
+  const closed = (reason: ClosedReason, status: number | null = null): PairingState => {
+    const was = held
+    held = null
+    last = { step: 'closed', reason, words: closedWords(reason, client.address, status) }
+    if (was !== null) void client.closePairing(was.pairing).catch(() => undefined)
+    return last
+  }
+
+  const confirmed = (h: Held): PairingState => {
+    const kept = h.kept as Viewer
+    held = null
+    last = { step: 'confirmed', viewer: { key: kept.key, receiveKey: kept.receiveKey } }
+    return last
   }
 
   /**
-   * Closed here, and at the relay as well as it will answer: one that ended there already
-   * is answered 404, which nothing counts on a device's route, and one this device's clock
-   * ended before the relay's does is closed.
+   * Whether the relay holds the viewer that joined, read from its viewers; null when it will
+   * not say. Listed means confirmed by this pairing: the relay refuses to confirm keys that
+   * are a viewer's already (409, `takenBy` in `relay/store.ts`), so they cannot have been one
+   * before.
    */
-  const closed = async (reason: ClosedReason, status: number | null = null): Promise<PairingState> => {
-    const was = held
-    held = null
-    state = { step: 'closed', reason, words: closedWords(reason, client.address, status) }
-    if (was !== null) await client.closePairing(was.pairing)
-    return state
+  const holdsViewer = async (h: Held): Promise<boolean | null> => {
+    const standing = await client.deliveries()
+    if (standing === null || standing.status !== 200 || !isObject(standing.body)) return null
+    const { viewers } = standing.body
+    if (!Array.isArray(viewers)) return null
+    const key = (h.kept as Viewer).key
+    return viewers.some((v) => isObject(v) && v.viewer === key)
+  }
+
+  /**
+   * The pairing ending as `reason`; once a confirmation has gone out, only after the relay's
+   * viewers say it did not land (review of #285). A viewer listed is `confirmed`; with no
+   * answer from the relay the pairing stays held, and is asked about again next time.
+   */
+  const end = async (
+    h: Held,
+    reason: ClosedReason,
+    status: number | null = null,
+  ): Promise<PairingState> => {
+    if (!h.confirmSent) return closed(reason, status)
+    const holds = await holdsViewer(h)
+    if (holds === true) return confirmed(h)
+    if (holds === false) return closed(reason, status)
+    return moved(h)
   }
 
   /** The pairing has ended at the relay, or by time: a stall once the viewer could have a code. */
   const ended = (h: Held): Promise<PairingState> =>
-    closed(h.sentAt !== null && h.code === null ? 'stalled' : 'expired')
+    end(h, h.sentAt !== null && h.code === null ? 'stalled' : 'expired')
 
   /** A reveal checked against the commitment kept, and the code derived from this device's copy. */
-  const revealed = async (h: Held, viewer: Viewer, value: string): Promise<PairingState> => {
+  const revealed = async (h: Held, value: string): Promise<PairingState> => {
     const kept = h.kept as Viewer
     const opens =
       sha256(commitmentInput({ pairing: h.pairing, viewer: kept, value })).toString('hex') ===
@@ -258,69 +348,82 @@ export function createDevicePairing(options: {
         viewerValue: value,
       }),
     )
-    return moved({ ...h, kept: { ...kept, value: viewer.value }, code: codeOf(new Uint8Array(digest)) })
+    return moved({ ...h, kept: { ...kept, value }, code: codeOf(new Uint8Array(digest)) })
   }
 
   /** The device's value sent, made first if it is not yet: again until the relay takes it. */
   const sendValue = async (h: Held): Promise<PairingState> => {
-    const next: Held = { ...h, value: h.value ?? random(), sentAt: h.sentAt ?? now() }
-    held = next
-    const answer = await client.addPairingValue(next.pairing, next.value as string)
-    if (answer === null || answer.status >= 500 || answer.status === 204) return moved(next)
+    const value = h.value ?? random()
+    const at = now()
+    const answer = await client.addPairingValue(h.pairing, value)
+    // The relay may have the value now, so the viewer may have a code; a 404 or a refusal
+    // means it does not (review of #285).
+    const taken = answer === null || answer.status >= 500 || answer.status === 204
+    const next: Held = { ...h, value, sentAt: h.sentAt ?? (taken ? at : null) }
+    if (taken) return moved(next)
     if (answer.status === 404) return ended(next)
-    return closed('refused', answer.status)
+    return closed(refusalOf(answer), answer.status)
   }
 
   const step = async (h: Held, answer: RelayAnswer | null): Promise<PairingState> => {
-    if (answer !== null && answer.status === 404) return ended(h)
-    if (answer === null || answer.status !== 200) return moved(h)
+    if (answer === null || answer.status >= 500) return moved(h)
+    if (answer.status === 404) return ended(h)
+    if (answer.status !== 200) return end(h, refusalOf(answer), answer.status)
     const viewer = viewerOf(answer.body, h.pairing)
-    if (viewer === undefined) return closed('refused', answer.status)
+    if (viewer === undefined) return end(h, 'refused', answer.status)
     if (viewer === null) {
       // Nobody has joined; once the value is out, nobody leaving is the relay's doing.
-      return h.kept === null ? moved(h) : closed('changed')
+      return h.kept === null ? moved(h) : end(h, 'changed')
     }
     if (h.kept === null) {
+      // Revealed before the device has added its value: no relay reports that (review of #285).
+      if (viewer.value !== null) return closed('refused', answer.status)
       // Kept before the value is made, so the value is chosen after the commitment is fixed.
-      return sendValue({ ...h, kept: { ...viewer, value: null } })
+      return sendValue({ ...h, kept: viewer })
     }
     const same =
       viewer.key === h.kept.key &&
       viewer.receiveKey === h.kept.receiveKey &&
       viewer.commitment === h.kept.commitment
-    if (!same) return closed('changed')
+    if (!same) return end(h, 'changed')
     if (h.code !== null) return moved(h)
-    if (viewer.value !== null) return revealed(h, viewer, viewer.value)
+    if (viewer.value !== null) return revealed(h, viewer.value)
     // The relay may not have the value yet: sent again, as it takes the same one again.
     return sendValue(h)
   }
 
-  const poll = (): Promise<PairingState> =>
-    exclusive(async () => {
-      const h = held
-      if (h === null) return state
-      const at = now()
-      if (h.sentAt !== null && h.code === null && at - h.sentAt >= REVEAL_WAIT_MS) {
-        return closed('stalled')
-      }
-      if (at >= h.expiresAt) return ended(h)
-      return step(h, await client.pairing(h.pairing))
-    })
-
   return {
-    state: () => state,
+    state,
 
     open: () =>
       exclusive(async () => {
         if (held !== null) throw new Error('A pairing is open: close it first.')
+        const at = now()
         const answer = await client.openPairing()
         if (answer === null) return closed('unreachable')
-        const opened = answer.status === 201 ? openedOf(answer.body) : null
-        if (opened === null) return closed('refused', answer.status)
-        return moved({ ...opened, kept: null, value: null, sentAt: null, code: null })
+        if (answer.status !== 201) return closed(refusalOf(answer), answer.status)
+        const opened = openedOf(answer.body, at)
+        if (opened === null) {
+          const { body } = answer
+          if (isObject(body) && isPairingId(body.pairing)) {
+            void client.closePairing(body.pairing).catch(() => undefined)
+          }
+          return closed('refused', answer.status)
+        }
+        return moved({ ...opened, kept: null, value: null, sentAt: null, code: null, confirmSent: false })
       }),
 
-    poll,
+    poll: () =>
+      exclusive(async () => {
+        const h = held
+        if (h === null) return last
+        const at = now()
+        if (h.sentAt !== null && h.code === null && at - h.sentAt >= REVEAL_WAIT_MS) {
+          return closed('stalled')
+        }
+        if (at >= h.expiresAt) return ended(h)
+        return step(h, await client.pairing(h.pairing))
+      }),
 
     confirm: () =>
       exclusive(async () => {
@@ -328,34 +431,22 @@ export function createDevicePairing(options: {
         if (h === null || h.code === null || h.kept === null) {
           throw new Error('Nothing to confirm: there is no code yet.')
         }
-        const viewer: Keys = { key: h.kept.key, receiveKey: h.kept.receiveKey }
-        const answer = await client.confirmPairing(h.pairing)
-        if (answer === null || answer.status >= 500) return state
-        if (answer.status === 204) {
-          held = null
-          state = { step: 'confirmed', viewer }
-          return state
-        }
-        if (answer.status !== 404) return closed('refused', answer.status)
+        const sent: Held = { ...h, confirmSent: true }
+        held = sent
+        const answer = await client.confirmPairing(sent.pairing)
+        if (answer === null || answer.status >= 500) return state()
+        if (answer.status === 204) return confirmed(sent)
         // Ended: by a confirmation whose answer was lost, or by time. The relay's viewers say.
-        const standing = await client.deliveries()
-        const viewers =
-          standing?.status === 200 && isObject(standing.body) && Array.isArray(standing.body.viewers)
-            ? (standing.body.viewers as unknown[])
-            : null
-        if (viewers === null) return state
-        if (viewers.some((v) => isObject(v) && v.viewer === viewer.key)) {
-          held = null
-          state = { step: 'confirmed', viewer }
-          return state
-        }
-        return closed('expired')
+        if (answer.status === 404) return end(sent, 'expired')
+        // Refused: this one did not land, and an earlier one that had would have ended it.
+        return closed(refusalOf(answer), answer.status)
       }),
 
     close: (reason) =>
       exclusive(async () => {
-        if (held === null) return state
-        return closed(reason)
+        const h = held
+        if (h === null) return last
+        return end(h, reason)
       }),
   }
 }

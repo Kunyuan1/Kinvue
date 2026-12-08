@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest'
-import { PAIRING_TTL_MS, type Keys } from '@kinvue/core/sync/protocol'
+import {
+  ANSWER_WAIT_MS,
+  JOIN_POLL_MS,
+  PAIRING_TTL_MS,
+  REFUSED,
+  REQUEST_WINDOW_MS,
+  type Keys,
+} from '@kinvue/core/sync/protocol'
 import { DEVICE, PAIRING, VIEWER } from '@kinvue/core/sync/vectors'
 import {
   type ClosedReason,
@@ -101,6 +108,33 @@ describe('opening', () => {
     }
   })
 
+  it('reads the relay’s refusal: a drifted clock, and a device it does not know (review of #285)', async () => {
+    const clock = pairingOver(standIn({ openPairing: [ok(401, { error: REFUSED.clock })] }).client).pairing
+    expect(await clock.open()).toMatchObject({ step: 'closed', reason: 'clock' })
+    const unknown = pairingOver(standIn({ openPairing: [ok(401, { error: REFUSED.notEnrolled })] }).client).pairing
+    expect(await unknown.open()).toMatchObject({ step: 'closed', reason: 'not-enrolled' })
+    const other = pairingOver(standIn({ openPairing: [ok(403, { error: 'for the check-in device' })] }).client).pairing
+    const state = await other.open()
+    expect(state).toMatchObject({ step: 'closed', reason: 'refused' })
+    // Nothing was opened, so nothing is said to have been closed.
+    expect('words' in state ? state.words : '').not.toMatch(/closed/)
+  })
+
+  it('takes an end up to its time, and the relay clock’s allowance, from now', async () => {
+    const latest = T0 + PAIRING_TTL_MS + REQUEST_WINDOW_MS
+    const { client } = standIn({ openPairing: [ok(201, { pairing: ID, expiresAt: latest })] })
+    expect(await pairingOver(client).pairing.open()).toMatchObject({ step: 'waiting', expiresAt: latest })
+  })
+
+  it('refuses an end past that, and closes the pairing it was given (review of #285)', async () => {
+    const { client, asked } = standIn({
+      openPairing: [ok(201, { pairing: ID, expiresAt: T0 + PAIRING_TTL_MS + REQUEST_WINDOW_MS + 1 })],
+      closePairing: [ok(204)],
+    })
+    expect(await pairingOver(client).pairing.open()).toMatchObject({ step: 'closed', reason: 'refused' })
+    expect(asked).toEqual(['openPairing', `closePairing ${ID}`])
+  })
+
   it('opens no second while one is open', async () => {
     const { client, asked } = standIn({ openPairing: [opened] })
     const { pairing } = pairingOver(client)
@@ -147,6 +181,38 @@ describe('a viewer joining', () => {
       `addPairingValue ${ID} ${PAIRING.deviceValue}`,
       `addPairingValue ${ID} ${PAIRING.deviceValue}`,
     ])
+  })
+
+  it('closes as refused when the first it hears of a viewer has them revealed (review of #285)', async () => {
+    const { client, asked } = standIn({
+      openPairing: [opened],
+      pairing: [ok(200, joined(PAIRING.viewerValue))],
+      closePairing: [ok(204)],
+    })
+    const { pairing, made } = pairingOver(client)
+    await pairing.open()
+    expect(await pairing.poll()).toMatchObject({ step: 'closed', reason: 'refused' })
+    expect(made()).toBe(0)
+    expect(asked.some((a) => a.startsWith('addPairingValue'))).toBe(false)
+  })
+
+  it.each([
+    [400, { error: 'bad' }, 'refused'],
+    [401, { error: REFUSED.clock }, 'clock'],
+    [401, { error: REFUSED.notEnrolled }, 'not-enrolled'],
+    [403, { error: 'for the check-in device' }, 'refused'],
+    [409, { error: 'conflict' }, 'refused'],
+    [429, { error: 'too many attempts' }, 'refused'],
+  ] as const)('closes on a %i to its read, not waiting it out (review of #285)', async (status, body, reason) => {
+    const { client, asked } = standIn({
+      openPairing: [opened],
+      pairing: [ok(status, body)],
+      closePairing: [ok(204)],
+    })
+    const { pairing } = pairingOver(client)
+    await pairing.open()
+    expect(await pairing.poll()).toMatchObject({ step: 'closed', reason })
+    expect(asked.at(-1)).toBe(`closePairing ${ID}`)
   })
 
   it('closes as refused when the relay refuses its value', async () => {
@@ -262,6 +328,54 @@ describe('a stall, handled as a mismatch (KV-276)', () => {
     await p.pairing.poll()
     return { ...p, asked }
   }
+
+  it('waits three requests and a viewer’s poll for the reveal, inside the pairing’s time (review of #285)', () => {
+    expect(REVEAL_WAIT_MS).toBe(3 * ANSWER_WAIT_MS + JOIN_POLL_MS)
+    expect(REVEAL_WAIT_MS).toBeLessThan(PAIRING_TTL_MS)
+  })
+
+  it('reads a 404 to the first send of its value as expired: the viewer cannot have a code (review of #285)', async () => {
+    const { client } = standIn({
+      openPairing: [opened],
+      pairing: [ok(200, joined())],
+      addPairingValue: [ok(404, { error: 'no such pairing' })],
+      closePairing: [ok(404)],
+    })
+    const { pairing } = pairingOver(client)
+    await pairing.open()
+    await pairing.poll()
+    await closedAs(pairing, 'expired')
+  })
+
+  it('reads a 404 after a send with no answer as a stall: the relay may have taken it', async () => {
+    const { client } = standIn({
+      openPairing: [opened],
+      pairing: [ok(200, joined()), ok(200, joined())],
+      addPairingValue: [null, ok(404, { error: 'no such pairing' })],
+      closePairing: [ok(404)],
+    })
+    const { pairing } = pairingOver(client)
+    await pairing.open()
+    await pairing.poll()
+    await pairing.poll()
+    await closedAs(pairing, 'stalled')
+  })
+
+  it('starts the stall clock at a send a server error answered: the relay may have taken it', async () => {
+    const clock = { at: T0 }
+    const { client } = standIn({
+      openPairing: [opened],
+      pairing: [ok(200, joined()), ok(200, joined())],
+      addPairingValue: [ok(503), ok(204)],
+      closePairing: [ok(204)],
+    })
+    const { pairing } = pairingOver(client, clock)
+    await pairing.open()
+    // A server error may have taken it: the clock starts at this first send.
+    await pairing.poll()
+    clock.at = T0 + REVEAL_WAIT_MS
+    expect(await pairing.poll()).toMatchObject({ step: 'closed', reason: 'stalled' })
+  })
 
   it('closes once no reveal has come in REVEAL_WAIT_MS, and says so', async () => {
     const clock = { at: T0 }
@@ -426,6 +540,86 @@ describe('confirming', () => {
   })
 })
 
+describe('after a confirmation went out (review of #285)', () => {
+  const listed = (key: string) =>
+    ok(200, { viewers: [{ viewer: key, fetchedAt: [], ackedThrough: 0, highestWaiting: null }] })
+  const gone = ok(404, { error: 'that pairing has closed' })
+
+  /** A pairing with a code, whose confirmation got no answer; `then` scripts what follows. */
+  async function lost(then: Partial<Record<keyof RelayClient, Script>> = {}, clock = { at: T0 }) {
+    const { client, asked } = standIn({
+      openPairing: [opened],
+      addPairingValue: [ok(204)],
+      closePairing: [ok(204)],
+      deliveries: [],
+      ...then,
+      pairing: [ok(200, joined()), ok(200, joined(PAIRING.viewerValue)), ...(then.pairing ?? [])],
+      confirmPairing: [null, ...(then.confirmPairing ?? [])],
+    })
+    const p = pairingOver(client, clock)
+    await p.pairing.open()
+    await p.pairing.poll()
+    await p.pairing.poll()
+    expect(await p.pairing.confirm()).toMatchObject({ step: 'code' })
+    return { ...p, asked }
+  }
+
+  it('is confirmed when a poll finds the pairing gone and the viewer listed', async () => {
+    const { pairing, asked } = await lost({ pairing: [gone], deliveries: [listed(VIEWER.key)] })
+    expect(await pairing.poll()).toEqual({ step: 'confirmed', viewer: keysOf(VIEWER) })
+    expect(asked).not.toContain(`closePairing ${ID}`)
+    await expect(pairing.confirm()).rejects.toThrow('no code')
+  })
+
+  it('is expired when the viewer is not listed', async () => {
+    const { pairing } = await lost({ pairing: [gone], deliveries: [listed(DEVICE.key)] })
+    expect(await pairing.poll()).toMatchObject({ step: 'closed', reason: 'expired' })
+  })
+
+  it('stays as it was while the relay will not say, and is asked again', async () => {
+    const { pairing } = await lost({
+      pairing: [gone, gone],
+      deliveries: [null, listed(VIEWER.key)],
+    })
+    expect(await pairing.poll()).toMatchObject({ step: 'code' })
+    expect(await pairing.poll()).toMatchObject({ step: 'confirmed' })
+  })
+
+  it('stays at its code while the pairing is still open: the confirmation did not land', async () => {
+    const { pairing, asked } = await lost({ pairing: [ok(200, joined(PAIRING.viewerValue))] })
+    expect(await pairing.poll()).toMatchObject({ step: 'code' })
+    expect(asked).not.toContain('deliveries')
+  })
+
+  it('asks before calling its own clock’s end an expiry', async () => {
+    const clock = { at: T0 }
+    const { pairing } = await lost({ deliveries: [listed(VIEWER.key)] }, clock)
+    clock.at = EXPIRES
+    expect(await pairing.poll()).toMatchObject({ step: 'confirmed' })
+  })
+
+  it.each(['cancelled', 'codes-differ', 'other-code'] as const)(
+    'asks before closing it as %s: a viewer listed is confirmed, not said to be added by nobody',
+    async (reason) => {
+      const { pairing, asked } = await lost({ deliveries: [listed(VIEWER.key)] })
+      expect(await pairing.close(reason)).toMatchObject({ step: 'confirmed' })
+      expect(asked).not.toContain(`closePairing ${ID}`)
+    },
+  )
+
+  it('closes as the person said when the viewer is not listed', async () => {
+    const { pairing, asked } = await lost({ deliveries: [ok(200, { viewers: [] })] })
+    expect(await pairing.close('codes-differ')).toMatchObject({ step: 'closed', reason: 'codes-differ' })
+    expect(asked.at(-1)).toBe(`closePairing ${ID}`)
+  })
+
+  it('reads a refusal of a second confirmation as not landed, without asking', async () => {
+    const { pairing, asked } = await lost({ confirmPairing: [ok(409, { error: REFUSED.keyInUse })] })
+    expect(await pairing.confirm()).toMatchObject({ step: 'closed', reason: 'refused' })
+    expect(asked).not.toContain('deliveries')
+  })
+})
+
 describe('the person closing it', () => {
   it.each(['cancelled', 'codes-differ', 'other-code'] as const)(
     'closes it as %s, at the relay too, with nobody added',
@@ -446,6 +640,19 @@ describe('the person closing it', () => {
     },
   )
 
+  it('does not wait for the relay to close it (review of #285)', async () => {
+    const { client, asked } = standIn({ openPairing: [opened, opened] })
+    client.closePairing = (id) => {
+      asked.push(`closePairing ${id}`)
+      return new Promise(() => undefined)
+    }
+    const { pairing } = pairingOver(client)
+    await pairing.open()
+    expect(await pairing.close('cancelled')).toMatchObject({ step: 'closed', reason: 'cancelled' })
+    expect(await pairing.open()).toMatchObject({ step: 'waiting' })
+    expect(asked).toEqual(['openPairing', `closePairing ${ID}`, 'openPairing'])
+  })
+
   it('does nothing when none is open', async () => {
     const { client, asked } = standIn()
     const { pairing } = pairingOver(client)
@@ -464,6 +671,8 @@ describe('the words', () => {
     'changed',
     'expired',
     'unreachable',
+    'clock',
+    'not-enrolled',
     'refused',
   ]
 
@@ -483,13 +692,20 @@ describe('the words', () => {
     },
   )
 
+  it('says no length for an expiry, which may come early (review of #285)', () => {
+    expect(closedWords('expired', ADDRESS, null)).not.toMatch(/minute/)
+  })
+
+  it('says how far apart the clocks may be', () => {
+    expect(closedWords('clock', ADDRESS, 401)).toContain(`${REQUEST_WINDOW_MS / 60_000} minutes apart`)
+  })
+
   it('says a stall is to be taken as codes that did not match', () => {
     expect(closedWords('stalled', ADDRESS, null)).toContain('treat it as codes that did not match')
     expect(closedWords('other-code', ADDRESS, null)).toContain('treated as codes that did not match')
   })
 
-  it('names the pairing’s time, the relay that did not answer, and the status refused', () => {
-    expect(closedWords('expired', ADDRESS, null)).toContain(`${PAIRING_TTL_MS / 60_000} minutes`)
+  it('names the relay that did not answer, and the status refused', () => {
     expect(closedWords('unreachable', ADDRESS, null)).toContain(ADDRESS)
     expect(closedWords('refused', ADDRESS, 409)).toContain('(409)')
   })

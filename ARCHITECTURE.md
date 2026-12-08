@@ -2375,20 +2375,35 @@ would put that out of reach, but with a short margin for the check T3 and T13 re
     derived from it and the kept keys, never from anything the relay hands back. A device
     restarted mid-pairing has lost it, and opens a new pairing, which closes the old one at
     the relay.
-  - **A stall is a mismatch.** The viewer could show its code once the device's value is
-    out, so from the first time it is sent the device waits `REVEAL_WAIT_MS` (two
-    requests' `ANSWER_WAIT_MS`) for the reveal. A reveal that does not come, or a pairing
-    that ends at the relay in that time, closes the pairing as a reveal that does not open
-    the commitment does. So does the person saying the codes differ, or that the phone
-    shows a code and this computer does not. Each says nobody was added, asks for a
-    check that the phone is the one meant, and does not invite another try on the spot.
-    Nothing reopens a pairing by itself.
-  - **Confirmed only by the person**, once there is a code. A confirmation whose answer
-    was lost is read from the viewers the relay holds.
+  - **A stall is a mismatch.** The viewer could show its code once the relay may have the
+    device's value — a 204, no answer, or a server error — so from the first such send
+    the device waits `REVEAL_WAIT_MS` for the reveal: its own send, the viewer's next ask
+    of its join, that ask's answer and the reveal, three requests' `ANSWER_WAIT_MS` and
+    `JOIN_POLL_MS` (review of #285). A reveal that does not come, or a pairing that ends
+    at the relay in that time, closes the pairing as a reveal that does not open the
+    commitment does. So does the person saying the codes differ, or that the phone shows
+    a code and this computer does not. Each says nobody was added, asks for a check that
+    the phone is the one meant, and does not invite another try on the spot. Nothing
+    reopens a pairing by itself.
+  - **Confirmed only by the person**, once there is a code. A confirmation may have landed
+    whatever answer came back, so once one has gone out every way of ending — the relay's
+    404, the device's clock, the person closing it — first asks the viewers the relay
+    holds (review of #285). Listed is `confirmed`; not listed closes as it would have;
+    no answer leaves the pairing as it was, to be asked again.
+  - **What the relay says is checked before it is used.** No answer or a server error is
+    waited through, and any other refusal ends the pairing, in its own words for a clock
+    that has drifted or a relay that does not know this device. An opened pairing's end
+    is refused past `PAIRING_TTL_MS`, and the relay clock's allowance, from now.
+  - **A close at the relay is sent and not waited for**: one that does not land is left to
+    the pairing's own end, or to the next open, which closes every other.
 - **What is left to #40 and #42**: the screens, which show the id, the code and the
   closing words, and offer the comparison as a comparison, not a button beside a code
-  (T18); and the viewer asking its join again until the device's value is there (the join
-  answers again with it, and a 404 "that pairing has closed" ends the wait).
+  (T18); and the viewer asking its join again, every `JOIN_POLL_MS` at most, until the
+  device's value is there (the join answers again with it, and a 404 "that pairing has
+  closed" ends the wait). A device restarted mid-pairing has lost its value and holds no
+  pairing, so it says nothing, while the phone is told that pairing has closed. #42's
+  words for that 404 have to fit a household that only restarted the device, and #40's
+  screen should not show a pairing it no longer holds.
 
 ### The caregiver's client (KV-34)
 

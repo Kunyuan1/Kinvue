@@ -3,7 +3,7 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import type { Server } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { codeInput, codeOf, showCode } from '@kinvue/core/sync/pairing'
 import { type Joined, type Keys, ROUTES } from '@kinvue/core/sync/protocol'
 import { createRelayServer } from '../../relay/server'
@@ -47,7 +47,11 @@ afterEach(async () => {
 })
 
 /** The check-in device, enrolled, and a pairing over it whose own clock is `deviceClock`. */
-async function device(deviceClock = { at: clock }): Promise<{ pairing: DevicePairing; keys: Keys }> {
+async function device(
+  deviceClock = { at: clock },
+  /** Whether the confirmation's answer is lost on its way back, after the relay acted on it. */
+  loseConfirm = false,
+): Promise<{ pairing: DevicePairing; keys: Keys }> {
   const secrets: DeviceSecrets = {
     signSeed: new Uint8Array(randomBytes(32)),
     receiveSecret: new Uint8Array(randomBytes(32)),
@@ -60,6 +64,13 @@ async function device(deviceClock = { at: clock }): Promise<{ pairing: DevicePai
     }),
   )
   expect(await client.enrol(await store.issueToken(clock))).toEqual({ outcome: 'enrolled' })
+  if (loseConfirm) {
+    const confirm = client.confirmPairing.bind(client)
+    client.confirmPairing = async (id) => {
+      await confirm(id)
+      return null
+    }
+  }
   return {
     pairing: createDevicePairing({ client, now: () => deviceClock.at }),
     keys: await publicKeys(secrets),
@@ -95,6 +106,12 @@ function viewerCode(id: string, given: Joined, v: Viewer): string {
   return showCode(codeOf(new Uint8Array(createHash('sha256').update(input, 'utf8').digest())))
 }
 
+/** Waits for the close the device sent, which it does not wait for (review of #285). */
+const closedAtRelay = (v: Viewer, id: string): Promise<void> =>
+  vi.waitFor(async () => {
+    expect(await joinAs(v, id)).toEqual({ status: 404, json: { error: 'that pairing has closed' } })
+  })
+
 const idOf = (p: DevicePairing): string => {
   const state = p.state()
   if (!('pairing' in state)) throw new Error(`no pairing open: ${state.step}`)
@@ -126,6 +143,21 @@ describe('a pairing against the relay', () => {
     expect(mailbox.status).toBe(200)
   })
 
+  it('reads a confirmation whose answer was lost as confirmed, on the next poll (review of #285)', async () => {
+    const { pairing } = await device({ at: clock }, true)
+    await pairing.open()
+    const id = idOf(pairing)
+    const v = viewer()
+    await joinAs(v, id)
+    await pairing.poll()
+    await joinAs(v, id)
+    await revealAs(v.who, id, v.value)
+    expect(await pairing.poll()).toMatchObject({ step: 'code' })
+    expect(await pairing.confirm()).toMatchObject({ step: 'code' })
+    // The relay took it and ended the pairing; the poll finds it gone, and asks.
+    expect(await pairing.poll()).toEqual({ step: 'confirmed', viewer: keysOf(v) })
+  })
+
   it('closes a stalled pairing at the relay, and the viewer is told it closed', async () => {
     const deviceClock = { at: clock }
     const { pairing } = await device(deviceClock)
@@ -137,7 +169,7 @@ describe('a pairing against the relay', () => {
     // The viewer could show its code now, and never reveals.
     deviceClock.at += REVEAL_WAIT_MS
     expect(await pairing.poll()).toMatchObject({ step: 'closed', reason: 'stalled' })
-    expect(await joinAs(v, id)).toEqual({ status: 404, json: { error: 'that pairing has closed' } })
+    await closedAtRelay(v, id)
     const mailbox = await call(base, v.who, { method: 'GET', path: ROUTES.envelopes, at: clock })
     expect(mailbox.status).toBe(401)
   })
@@ -153,7 +185,7 @@ describe('a pairing against the relay', () => {
     await revealAs(v.who, id, v.value)
     expect(await pairing.poll()).toMatchObject({ step: 'code' })
     expect(await pairing.close('codes-differ')).toMatchObject({ step: 'closed', reason: 'codes-differ' })
-    expect(await joinAs(v, id)).toEqual({ status: 404, json: { error: 'that pairing has closed' } })
+    await closedAtRelay(v, id)
     const mailbox = await call(base, v.who, { method: 'GET', path: ROUTES.envelopes, at: clock })
     expect(mailbox.status).toBe(401)
   })

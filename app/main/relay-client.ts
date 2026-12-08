@@ -6,9 +6,11 @@ import {
   type Enrol,
   ENROL_TOKEN_TTL_MS,
   HEADERS,
+  isObject,
   isPairingId,
   isToken,
   type Keys,
+  MINUTE_MS,
   REFUSED,
   REQUEST_WINDOW_MS,
   ROUTES,
@@ -174,13 +176,9 @@ export function addressProblem(typed: string): string | null {
 
 const sha256Hex = (bytes: Buffer): string => createHash('sha256').update(bytes).digest('hex')
 
-/** The words of a refusal, or null when `body` is not one. */
-const errorOf = (body: unknown): string | null =>
-  typeof body === 'object' &&
-  body !== null &&
-  typeof (body as { error?: unknown }).error === 'string'
-    ? (body as { error: string }).error
-    : null
+/** The words of a refusal, or null when `body` is not one: read to tell refusals apart. */
+export const errorOf = (body: unknown): string | null =>
+  isObject(body) && typeof body.error === 'string' ? body.error : null
 
 /** `res`'s body as text, or null when it is longer than `max` bytes or stops partway. */
 async function readAtMost(res: Response, max: number): Promise<string | null> {
@@ -210,8 +208,6 @@ async function readAtMost(res: Response, max: number): Promise<string | null> {
   return Buffer.concat(chunks).toString('utf8')
 }
 
-const MINUTES = (ms: number): number => ms / 60_000
-
 /**
  * What each refusal says, to whoever is setting up sharing at this computer. T17's is the
  * one that matters: a refused token is said to be possibly someone else's doing, with how
@@ -227,7 +223,7 @@ export function enrolWords(refusal: EnrolRefusal, address: string, status: numbe
     case 'token-refused':
       return (
         'The relay refused that token. It may have been typed wrong, or be more than ' +
-        `${MINUTES(ENROL_TOKEN_TTL_MS)} minutes old, or someone else may have used it first. ` +
+        `${ENROL_TOKEN_TTL_MS / MINUTE_MS} minutes old, or someone else may have used it first. ` +
         'To tell which, start the relay again. If it gives a new token, use that one. If it ' +
         'says a check-in device is enrolled, someone else used this token: nothing has been ' +
         'shared with them, and stopping the relay, removing its data file and starting it ' +
@@ -249,7 +245,7 @@ export function enrolWords(refusal: EnrolRefusal, address: string, status: numbe
     case 'clock':
       return (
         "This computer's clock and the relay's are more than " +
-        `${MINUTES(REQUEST_WINDOW_MS)} minutes apart, so the relay cannot tell when this ` +
+        `${REQUEST_WINDOW_MS / MINUTE_MS} minutes apart, so the relay cannot tell when this ` +
         'computer asked. Set both clocks right and try again.'
       )
     case 'too-many':
