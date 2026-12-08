@@ -3,7 +3,7 @@ import { mkdir, readFile, unlink } from 'node:fs/promises'
 import { dirname } from 'node:path'
 import { keepToOwnUser, OWN_USER_ONLY, writeOnce } from '@kinvue/core/session/replace'
 import type { KeyCipher } from './cipher'
-import type { DeviceSecrets } from './envelope-seal'
+import { type DeviceSecrets, type DeviceSigner, publicKeys, signRequest } from './envelope-seal'
 import { oneAtATime } from './one-at-a-time'
 
 /**
@@ -71,6 +71,12 @@ export interface DeviceKeyStore {
   status(): DeviceKeysStatus
   /** A copy of the secrets once `ready`, or null: a caller's changes never reach the store's. */
   secrets(): DeviceSecrets | null
+  /**
+   * A signer over the secrets this store holds, once `ready`, or null (review of #284): the
+   * relay client signs through it and keeps no copy, so the seed stays here. It reads them
+   * as it signs, and throws once they are no longer held.
+   */
+  signer(): DeviceSigner | null
   /**
    * The device's secrets: those kept, when there are some, or new ones made, sealed,
    * written and read back when there are none. Throws for every other status, and when
@@ -236,6 +242,18 @@ export function createDeviceKeyStore(path: string, cipher: KeyCipher): DeviceKey
     load,
     status,
     secrets: () => (typeof found === 'object' ? copyOf(found) : null),
+
+    signer: () => {
+      if (typeof found !== 'object') return null
+      const held = (): DeviceSecrets => {
+        if (typeof found !== 'object') throw new Error("The device's keys are no longer held.")
+        return found
+      }
+      return {
+        keys: () => publicKeys(held()),
+        sign: (request) => signRequest(held(), request),
+      }
+    },
 
     create: () =>
       exclusive(async () => {

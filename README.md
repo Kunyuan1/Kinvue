@@ -177,12 +177,13 @@ app/                     the desktop app (its package is still named `kinvue`, b
     envelope-seal.ts     an envelope signed and sealed to one viewer with libsodium,
                          for the outbox to come, and a request to the relay signed
                          (KV-231, #41, KV-282)
-    relay-client.ts      the device's requests to the relay, signed, HTTPS off this
-                         computer; enrolment with the household's token, and what
-                         each refusal says; nothing calls it yet (KV-282, #40)
+    relay-client.ts      the device's requests to the relay, signed through the key
+                         store, HTTPS off this computer; enrolment with the
+                         household's token, and what each refusal says; nothing
+                         calls it yet (KV-282, #40)
     device-keys.ts       the check-in device's own keys: made when asked, sealed, never
-                         plain, written once and never replaced; for pairing to come
-                         (KV-280, #40)
+                         plain, written once and never replaced; signs for the relay
+                         client without handing them out (KV-280, KV-282, #40)
     one-at-a-time.ts     the queue the key stores' writes take turns in
     vitals.ts            SmartSpectra capture → one Vitals object   ← KV-1, highest risk.
                          The only module that imports the SDK; what is worth testing is

@@ -1,41 +1,55 @@
 import { createHash, randomBytes } from 'node:crypto'
 import { isIP } from 'node:net'
 import {
+  ANSWER_WAIT_MS,
   type Enrol,
   ENROL_TOKEN_TTL_MS,
   HEADERS,
   isToken,
   type Keys,
   REFUSED,
-  REQUEST_TIMEOUT_MS,
   REQUEST_WINDOW_MS,
   ROUTES,
 } from '@kinvue/core/sync/protocol'
-import { type DeviceSecrets, publicKeys, signRequest } from './envelope-seal'
+import type { DeviceSigner } from './envelope-seal'
 
 /**
  * The check-in device's client for the household's relay (KV-282): every request signed
  * with the device's own key (KV-280), as the relay requires (KV-39), and enrolment with the
  * household's one-time token. The bytes signed are core's (`core/sync/protocol.ts`), and
- * the signing `envelope-seal.ts`'s, which holds the library.
+ * the signing the key store's (`DeviceKeyStore.signer`).
  *
+ * - **Holds no secret.** It signs through the key store's signer, so the seed stays in
+ *   the one place that keeps it sealed (review of #284).
+ * - **Signs only what its calls name.** The transport signs whatever it is handed as the
+ *   device, so it stays in the main process: nothing hands it, or a client, past IPC. A
+ *   screen asks for one of the client's calls by name, and each route the device uses
+ *   gets its own call as it is built (#40, #41; review of #284).
  * - **Never in the clear, never redirected.** HTTPS to anything but this computer, refused
  *   before a byte is sent: the relay refuses plain HTTP off loopback too, but a signed
  *   request sent in the clear for it to refuse has already told the network between when
- *   this device spoke and to whom. A redirect is not followed, so an answer cannot send a
- *   request somewhere it was not addressed.
+ *   this device spoke and to whom. This computer is `127.x` or `[::1]`, by number: a name
+ *   such as `localhost` is whatever the resolver and the hosts file say (review of #284).
+ *   A redirect is not followed, so an answer cannot send a request somewhere it was not
+ *   addressed.
+ * - **Signs what is sent.** The URL is built before anything is signed, and the path
+ *   signed is the URL's, as `fetch` sends it: a path the parser rewrites (dot segments,
+ *   spaces) would otherwise be signed one way, sent another, and refused as a forgery
+ *   (review of #284).
  * - **The relay is not trusted with this computer's memory or time.** It is T3's and T4's
- *   adversary: an answer is read up to `MAX_ANSWER_BYTES`, and a request waits for one
- *   `REQUEST_TIMEOUT_MS`, the minute the relay gives a request to arrive. What the relay
+ *   adversary: an answer is read up to `MAX_ANSWER_BYTES`, and waited for
+ *   `ANSWER_WAIT_MS`, longer than the relay gives a request to arrive, so the device does
+ *   not abandon a request the relay goes on to carry out (review of #284). What the relay
  *   says in words is read to tell its refusals apart (`REFUSED`), never shown.
- * - **Enrolment knows its own answer may be lost.** The relay enrols the device and then
- *   forgets the token, so a device whose answer never arrived and that asks again is told
- *   the token is not one — what T17 says a token used by someone else first is told. Before
- *   it says that, the client asks the relay whether it knows this device.
+ * - **Enrolment knows its own answer may be lost.** The relay answers the device's own
+ *   keys again (review of #284). A relay that does not, or one closed to this address for
+ *   now, would tell a device whose answer was lost that its token is not one, which is
+ *   what T17 says a token used by someone else first is told. So before saying that,
+ *   another device, or too many attempts, the client asks the relay whether it knows this
+ *   device, at a route the lockout does not close.
  *
- * Takes the device's secrets for as long as it lives, and never zeroes them: hand it a
- * copy (`DeviceKeyStore.secrets`). Where the relay's address is kept, and whether this
- * device has enrolled, are the screen's that asks for them (#40).
+ * Where the relay's address is kept, and whether this device has enrolled, are the
+ * screen's that asks for them (#40).
  */
 
 /**
@@ -43,6 +57,9 @@ import { type DeviceSecrets, publicKeys, signRequest } from './envelope-seal'
  * viewer's deliveries, a few KB; a relay sending more is not answering, and is not read.
  */
 export const MAX_ANSWER_BYTES = 1024 * 1024
+
+/** The methods the relay's routes take. */
+export type Method = 'GET' | 'POST' | 'DELETE'
 
 /** The relay's answer: its status, and its body as JSON, or null when empty or not JSON. */
 export interface RelayAnswer {
@@ -58,6 +75,8 @@ export type EnrolRefusal =
   | 'token-refused'
   /** The relay has a check-in device, and it is not this one. */
   | 'another-device'
+  /** Refused, and the relay then did not say whether it knows this device. */
+  | 'unconfirmed'
   /** This computer's clock and the relay's differ by more than `REQUEST_WINDOW_MS`. */
   | 'clock'
   /** The relay is refusing attempts from this address for now. */
@@ -71,24 +90,34 @@ export type Enrolment =
   | { outcome: 'enrolled' }
   | { outcome: EnrolRefusal; status: number | null; words: string }
 
-export interface RelayClient {
+/**
+ * Signed requests to the relay, as the device. Signs whatever it is handed, so it is the
+ * main process's alone: never handed past IPC, and never given to a screen.
+ */
+export interface RelayTransport {
   /** The relay's address, as it was checked: an origin, with no path. */
   readonly address: string
+  /** The device's public keys, as the relay knows it. */
+  keys(): Promise<Keys>
   /**
    * One request, signed, to `path` (from `/`, query included). Null when no answer came:
    * nothing reached, no answer in time, or an answer too long to read.
    */
-  request(method: string, path: string, body?: unknown): Promise<RelayAnswer | null>
+  request(method: Method, path: string, body?: unknown): Promise<RelayAnswer | null>
+}
+
+/** What the device asks of the relay, one call a route. */
+export interface RelayClient {
+  readonly address: string
   /** Whether the relay knows this device as its check-in device; null with no answer. */
   enrolled(): Promise<boolean | null>
   /** Enrols this device with the household's one-time token. Never throws for an answer. */
   enrol(token: string): Promise<Enrolment>
 }
 
-/** Whether `host`, as a URL gives it, is this computer only. */
+/** Whether `host`, as a URL gives it, is this computer, by number. */
 function isLoopback(host: string): boolean {
   const bare = host.startsWith('[') && host.endsWith(']') ? host.slice(1, -1) : host
-  if (bare === 'localhost') return true
   if (isIP(bare) === 4) return bare.startsWith('127.')
   return isIP(bare) === 6 && bare === '::1'
 }
@@ -106,8 +135,9 @@ export function addressProblem(typed: string): string | null {
   }
   if (url.protocol === 'http:' && !isLoopback(url.hostname)) {
     return (
-      'The relay has to be reached over https:// unless it runs on this computer. Over ' +
-      'http:// anyone on the network between could watch when this computer speaks to it.'
+      'The relay has to be reached over https://, unless it runs on this computer and is ' +
+      'named by number, as http://127.0.0.1 is. Over http:// anyone on the network between ' +
+      'could watch when this computer speaks to it.'
     )
   }
   if (url.protocol !== 'https:' && url.protocol !== 'http:') {
@@ -186,9 +216,15 @@ export function enrolWords(refusal: EnrolRefusal, address: string, status: numbe
     case 'another-device':
       return (
         'The relay already has a check-in device, and it is not this computer: a relay takes ' +
-        'one. If no other computer was set up to share, someone else enrolled with an earlier ' +
-        'token. Nothing has been shared from this computer, and stopping the relay, removing ' +
-        'its data file and starting it again undoes it.'
+        'one. Nothing has been shared from this computer. If no other computer here was set ' +
+        'up to share, stopping the relay, removing its data file and starting it again ' +
+        'leaves it with none.'
+      )
+    case 'unconfirmed':
+      return (
+        `The relay refused to enrol this computer (${status ?? 'no status'}), and did not ` +
+        'answer when asked whether it already has. Nothing has been changed here: try again ' +
+        'in a few minutes.'
       )
     case 'clock':
       return (
@@ -208,45 +244,50 @@ export function enrolWords(refusal: EnrolRefusal, address: string, status: numbe
       )
     case 'refused':
       return (
-        `The relay refused to enrol this computer (${status === null ? 'no status' : status}). ` +
+        `The relay refused to enrol this computer (${status ?? 'no status'}). ` +
         'Nothing has been changed here.'
       )
   }
 }
 
-export function createRelayClient(options: {
+export function createRelayTransport(options: {
   address: string
-  secrets: DeviceSecrets
+  signer: DeviceSigner
   fetch?: typeof fetch
   /** This computer's clock, in milliseconds. */
   now?: () => number
   timeoutMs?: number
-}): RelayClient {
+}): RelayTransport {
   const problem = addressProblem(options.address)
   if (problem !== null) throw new Error(problem)
   const address = new URL(options.address.trim()).origin
-  const { secrets } = options
+  const { signer } = options
   const send = options.fetch ?? fetch
   const now = options.now ?? Date.now
-  const timeoutMs = options.timeoutMs ?? REQUEST_TIMEOUT_MS
-  let keys: Promise<Keys> | null = null
-  const ownKeys = (): Promise<Keys> => (keys ??= publicKeys(secrets))
+  const timeoutMs = options.timeoutMs ?? ANSWER_WAIT_MS
+  let ownKeys: Promise<Keys> | null = null
+  const keys = (): Promise<Keys> => (ownKeys ??= signer.keys())
 
   const request = async (
-    method: string,
+    method: Method,
     path: string,
     body?: unknown,
   ): Promise<RelayAnswer | null> => {
-    if (!path.startsWith('/')) throw new Error(`a relay path starts with /, not ${path}`)
+    const url = new URL(path, address)
+    if (!path.startsWith('/') || url.origin !== address || url.hash !== '') {
+      throw new Error(`not a path at the relay, from /: ${path}`)
+    }
+    // As the URL has it, and so as it is sent and as the relay checks it.
+    const target = url.pathname + url.search
     const text = body === undefined ? '' : JSON.stringify(body)
     const bodyHash = sha256Hex(Buffer.from(text, 'utf8'))
     const at = now()
     const nonce = randomBytes(16).toString('base64url')
-    const signature = await signRequest(secrets, { method, path, at, nonce, bodyHash })
-    const { key } = await ownKeys()
+    const signature = await signer.sign({ method, path: target, at, nonce, bodyHash })
+    const { key } = await keys()
     let res: Response
     try {
-      res = await send(address + path, {
+      res = await send(address + target, {
         method,
         headers: {
           [HEADERS.key]: key,
@@ -276,16 +317,18 @@ export function createRelayClient(options: {
     return { status: res.status, body: parsed }
   }
 
-  /** Whether an answer at a device's route says the relay knows this device; null if neither. */
-  const knows = (answer: RelayAnswer): boolean | null => {
+  return { address, keys, request }
+}
+
+export function createRelayClient(transport: RelayTransport): RelayClient {
+  const { address } = transport
+
+  const enrolled = async (): Promise<boolean | null> => {
+    const answer = await transport.request('GET', ROUTES.deliveries)
+    if (answer === null) return null
     if (answer.status === 200) return true
     if (answer.status === 401 && errorOf(answer.body) === REFUSED.notEnrolled) return false
     return null
-  }
-
-  const enrolled = async (): Promise<boolean | null> => {
-    const answer = await request('GET', ROUTES.deliveries)
-    return answer === null ? null : knows(answer)
   }
 
   const refused = (outcome: EnrolRefusal, status: number | null): Enrolment => ({
@@ -296,32 +339,37 @@ export function createRelayClient(options: {
 
   return {
     address,
-    request,
     enrolled,
 
     async enrol(typed) {
       const token = typed.trim()
       if (!isToken(token)) return refused('not-a-token', null)
-      const { receiveKey } = await ownKeys()
+      const { receiveKey } = await transport.keys()
       const body: Enrol = { token, receiveKey }
-      const answer = await request('POST', ROUTES.enrol, body)
+      const answer = await transport.request('POST', ROUTES.enrol, body)
       if (answer === null) return refused('unreachable', null)
       const { status } = answer
       if (status === 204) return { outcome: 'enrolled' }
       const error = errorOf(answer.body)
       if (status === 401 && error === REFUSED.clock) return refused('clock', status)
-      if (status === 429) return refused('too-many', status)
-      const gone = status === 401 && error === REFUSED.token
-      const taken = status === 409 && error === REFUSED.deviceEnrolled
-      if (!gone && !taken) return refused('refused', status)
-      // This device, enrolled by an earlier ask whose answer was lost, is told the token is
-      // gone, or that a device is enrolled: asked before either is said of someone else.
-      const asked = await request('GET', ROUTES.deliveries)
-      if (asked === null) return refused('unreachable', null)
-      const known = knows(asked)
+      const outcome: EnrolRefusal | null =
+        status === 429
+          ? 'too-many'
+          : status === 401 && error === REFUSED.token
+            ? 'token-refused'
+            : status === 409 && error === REFUSED.deviceEnrolled
+              ? 'another-device'
+              : null
+      if (outcome === null) return refused('refused', status)
+      // This device, enrolled by an earlier ask whose answer was lost, may be told any of
+      // these by a relay that does not answer it again or is closed to this address: asked,
+      // at a route the lockout leaves open, before any is said of someone else.
+      const known = await enrolled()
       if (known === true) return { outcome: 'enrolled' }
-      if (known === null) return refused('refused', asked.status)
-      return refused(gone ? 'token-refused' : 'another-device', status)
+      // Too many attempts is so whoever this device is; the other two are said only of a
+      // device the relay has said it does not know.
+      if (known === false || outcome === 'too-many') return refused(outcome, status)
+      return refused('unconfirmed', status)
     },
   }
 }

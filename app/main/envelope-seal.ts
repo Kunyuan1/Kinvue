@@ -160,3 +160,14 @@ export async function signRequest(secrets: DeviceSecrets, request: SignedRequest
     lib.memzero(pair.privateKey)
   }
 }
+
+/**
+ * What signs the check-in device's requests to the relay: its public keys, and a request's
+ * signature (KV-282). The key store hands one out over the secrets it holds
+ * (`DeviceKeyStore.signer`), so the relay client signs without holding a secret of its own
+ * (review of #284).
+ */
+export interface DeviceSigner {
+  keys(): Promise<Keys>
+  sign(request: SignedRequest): Promise<string>
+}

@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto'
 import { describe, expect, it } from 'vitest'
 import {
+  ANSWER_WAIT_MS,
   checkAck,
   checkEnrol,
   checkJoin,
@@ -169,6 +170,12 @@ describe('what one mailbox may hold (review of #218)', () => {
 describe('the time a request may take (review of #218)', () => {
   it('keeps a request to a minute, for the routes strangers can reach', () => {
     expect(REQUEST_TIMEOUT_MS).toBe(60 * 1000)
+  })
+
+  it('has a client wait for an answer longer than the relay waits for a request (review of #284)', () => {
+    // Equal, a request that arrived late in the relay's minute is carried out and its
+    // answer abandoned.
+    expect(ANSWER_WAIT_MS).toBeGreaterThan(REQUEST_TIMEOUT_MS)
   })
 
   it('names the post a slow line can send inside it, with room to spare', () => {

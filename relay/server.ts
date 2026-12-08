@@ -738,6 +738,8 @@ export function createRelayServer({
       const problem = checkEnrol(value)
       if (problem !== null) throw new Refusal(400, problem)
       const { token, receiveKey } = value as Enrol
+      // The device asking again with its own keys is answered again by the store, before
+      // the token, and so never counted (review of #284): its answer was lost, not guessed.
       const result = await store.redeem(token, { key, receiveKey }, at)
       if (result === 'invalid') throw failed(401, REFUSED.token)
       if (result === 'device-exists') throw new Refusal(409, REFUSED.deviceEnrolled)

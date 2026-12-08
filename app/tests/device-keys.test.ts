@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import type { KeyCipher } from '../main/cipher'
 import { createDeviceKeyStore } from '../main/device-keys'
-import { publicKeys } from '../main/envelope-seal'
+import { publicKeys, signRequest } from '../main/envelope-seal'
 
 /**
  * The check-in device's own keys (KV-280), with a stand-in for the operating system's
@@ -235,6 +235,36 @@ describe('making the device’s keys', () => {
     await writeFile(`${path}.tmp`, 'half a file', 'utf8')
     await createDeviceKeyStore(path, cipher('ours')).load()
     expect(await exists(`${path}.tmp`)).toBe(false)
+  })
+})
+
+describe('signing for the relay client (review of #284)', () => {
+  const request = { method: 'GET', path: '/v1/deliveries', at: 1, nonce: 'n', bodyHash: 'h' }
+
+  it('has no signer before there are keys', async () => {
+    const keys = createDeviceKeyStore(await keysPath(), cipher('ours'))
+    expect(keys.signer()).toBeNull()
+    expect(await keys.load()).toBe('none')
+    expect(keys.signer()).toBeNull()
+  })
+
+  it('signs with the keys it holds, and gives their public halves', async () => {
+    const keys = createDeviceKeyStore(await keysPath(), cipher('ours'))
+    const made = await keys.create()
+    const signer = keys.signer()
+    if (signer === null) throw new Error('no signer')
+    expect(await signer.keys()).toEqual(await publicKeys(made))
+    expect(await signer.sign(request)).toBe(await signRequest(made, request))
+  })
+
+  it('signs with its own, whatever a caller does to the copies it was given', async () => {
+    const keys = createDeviceKeyStore(await keysPath(), cipher('ours'))
+    const made = await keys.create()
+    const kept = { signSeed: new Uint8Array(made.signSeed), receiveSecret: new Uint8Array(made.receiveSecret) }
+    made.signSeed.fill(0)
+    keys.secrets()?.signSeed.fill(0)
+    const signer = keys.signer()
+    expect(await signer?.sign(request)).toBe(await signRequest(kept, request))
   })
 })
 

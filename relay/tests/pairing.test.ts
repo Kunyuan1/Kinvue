@@ -627,6 +627,27 @@ describe('what a stranger can reach', () => {
     expect((await joinAs(identity(), pairing)).status).toBe(200)
   })
 
+  it('answers the device again when it asks with its own keys, uncounted (review of #284)', async () => {
+    // A device whose 204 was lost asks again with the token it used; the token is gone.
+    const token = await store.issueToken(clock)
+    expect((await enrol(device, token, deviceReceive)).status).toBe(204)
+    for (let i = 0; i < MAX_FAILED_ATTEMPTS + 2; i += 1) {
+      expect((await enrol(device, token, deviceReceive)).status).toBe(204)
+    }
+    expect((await joinAs(identity(), await open())).status).toBe(200)
+  })
+
+  it('refuses the device its own signing key with another receiving key, uncounted', async () => {
+    await enrolled()
+    for (let i = 0; i < MAX_FAILED_ATTEMPTS + 2; i += 1) {
+      expect(await enrol(device, 'AAAAAAAAAAAAAAAAAAAAAA', receiveKey())).toEqual({
+        status: 409,
+        json: { error: 'that key is in use here' },
+      })
+    }
+    expect((await joinAs(identity(), await open())).status).toBe(200)
+  })
+
   it('does not count a household redeeming a token after its device enrolled', async () => {
     const token = await store.issueToken(clock)
     await store.enrolDevice(device.key, deviceReceive, clock)

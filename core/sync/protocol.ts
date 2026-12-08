@@ -424,6 +424,16 @@ export const MAX_SMALL_BODY_BYTES = 4 * 1024
  */
 export const REQUEST_TIMEOUT_MS = 60 * 1000
 
+/**
+ * How long a client waits for the relay's answer: strictly longer than
+ * `REQUEST_TIMEOUT_MS` (review of #284). The relay gives a request that long to arrive,
+ * then works on it and answers, so a client that gave up at the same minute would abandon
+ * requests the relay went on to carry out: an answer lost, which the client has to find
+ * out about afterwards. The half minute more is for the relay's work and the answer's way
+ * back, both small beside the upload a post on a slow line takes.
+ */
+export const ANSWER_WAIT_MS = REQUEST_TIMEOUT_MS + 30 * 1000
+
 /** The slowest uplink the protocol plans for, in bits a second: a poor rural upstream. */
 export const MIN_UPLINK_BITS_PER_SECOND = 256 * 1000
 
