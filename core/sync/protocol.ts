@@ -19,7 +19,7 @@
  * the vectors every app checks itself against in `vectors.ts`.
  */
 
-const MINUTE_MS = 60 * 1000
+export const MINUTE_MS = 60 * 1000
 const DAY_MS = 24 * 60 * MINUTE_MS
 
 /** Named in what every request signs, so a signature for anything else cannot pass. */
@@ -434,6 +434,14 @@ export const REQUEST_TIMEOUT_MS = 60 * 1000
  */
 export const ANSWER_WAIT_MS = REQUEST_TIMEOUT_MS + 30 * 1000
 
+/**
+ * How often, at most, a viewer waiting for the device's value asks its join again (KV-276,
+ * review of #285). The device's wait for the reveal is sized by it
+ * (`app/main/device-pairing.ts`), so a caregiver client that asked less often would have
+ * its honest pairings closed as stalled.
+ */
+export const JOIN_POLL_MS = 5 * 1000
+
 /** The slowest uplink the protocol plans for, in bits a second: a poor rural upstream. */
 export const MIN_UPLINK_BITS_PER_SECOND = 256 * 1000
 
@@ -488,7 +496,8 @@ export const isSealed = (value: unknown): value is string =>
 export const isStream = (value: unknown): value is number =>
   typeof value === 'number' && Number.isSafeInteger(value) && value >= 1
 
-const isObject = (value: unknown): value is Record<string, unknown> =>
+/** A plain object, as JSON gives one: not null, and not an array. */
+export const isObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
 
 /** Why `value` is not a POST /v1/envelopes body, or null when it is. */

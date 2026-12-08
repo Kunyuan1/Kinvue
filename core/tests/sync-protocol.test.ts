@@ -14,6 +14,7 @@ import {
   isKey,
   isNonce,
   isPairingId,
+  JOIN_POLL_MS,
   isSignature,
   MAX_BODY_BYTES,
   MAX_ENVELOPES_PER_POST,
@@ -176,6 +177,11 @@ describe('the time a request may take (review of #218)', () => {
     // Equal, a request that arrived late in the relay's minute is carried out and its
     // answer abandoned.
     expect(ANSWER_WAIT_MS).toBeGreaterThan(REQUEST_TIMEOUT_MS)
+  })
+
+  it('has a waiting viewer ask its join again every 5 seconds at most (review of #285)', () => {
+    // The device's wait for the reveal is sized by it (`REVEAL_WAIT_MS`).
+    expect(JOIN_POLL_MS).toBe(5 * 1000)
   })
 
   it('names the post a slow line can send inside it, with room to spare', () => {
