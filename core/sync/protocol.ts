@@ -323,6 +323,29 @@ export interface Deliveries {
 export const ENDED = { status: 'ended' } as const
 export type Ended = typeof ENDED
 
+/** How the relay refuses a request: a status, and this body. */
+export interface Refused {
+  error: string
+}
+
+/**
+ * The refusals a client acts on by their words, not only their status (KV-282): one
+ * status covers several, and only the words tell a token nobody holds from a clock that
+ * has drifted. Here, so the relay saying them and a device reading them cannot drift apart.
+ */
+export const REFUSED = {
+  /** 401 at enrolment: no such token, now — mistyped, expired, or used already. */
+  token: 'not a token here',
+  /** 409 at enrolment: a check-in device is enrolled already, and a relay takes one. */
+  deviceEnrolled: 'a check-in device is enrolled',
+  /** 409: the key is a device's or a viewer's here already. */
+  keyInUse: 'that key is in use here',
+  /** 401: a key the relay does not know, at a route for one it does. */
+  notEnrolled: 'not enrolled',
+  /** 401: the request's time is more than `REQUEST_WINDOW_MS` from the relay's clock. */
+  clock: 'outside the time window',
+} as const
+
 /**
  * **The limits on a post, stated in terms of each other** (review of #216), so a sender
  * that keeps to the first two can never be refused by the third.

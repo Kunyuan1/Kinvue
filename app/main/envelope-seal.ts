@@ -7,11 +7,18 @@ import {
   linkInput,
   toSeal,
 } from '@kinvue/core/sync/envelope'
-import { type Envelope, isKey, type Keys } from '@kinvue/core/sync/protocol'
+import {
+  type Envelope,
+  isKey,
+  type Keys,
+  requestBytes,
+  type SignedRequest,
+} from '@kinvue/core/sync/protocol'
 
 /**
  * Signing and sealing an envelope on the check-in device (KV-231), for the outbox to use
- * (#41). The bytes are core's (`core/sync/envelope.ts`); this holds the library.
+ * (#41), and signing its requests to the relay (KV-282). The bytes are core's
+ * (`core/sync/envelope.ts`, `core/sync/protocol.ts`); this holds the library.
  *
  * **libsodium**, through `libsodium-wrappers`, pinned exactly: KV-33 chose its sealed box,
  * and "no home-made construction" rules out building one from parts. The caregiver client
@@ -131,6 +138,24 @@ export async function sealEnvelope(
       },
       link: linkOf(contents),
     }
+  } finally {
+    lib.memzero(pair.privateKey)
+  }
+}
+
+/**
+ * A request's signature, base64url as `HEADERS.signature` carries it (KV-282): the
+ * device's Ed25519 key over `requestBytes`. Takes the request, not its text, so the
+ * device's key signs only what names the relay's protocol on its first line, or an
+ * envelope (`sealEnvelope`): nothing it signs here can be read as the other.
+ */
+export async function signRequest(secrets: DeviceSecrets, request: SignedRequest): Promise<string> {
+  checkSecrets(secrets)
+  const lib = await ready()
+  const pair = lib.crypto_sign_seed_keypair(secrets.signSeed)
+  try {
+    const signed = Buffer.from(requestBytes(request), 'utf8')
+    return Buffer.from(lib.crypto_sign_detached(signed, pair.privateKey)).toString('base64url')
   } finally {
     lib.memzero(pair.privateKey)
   }
