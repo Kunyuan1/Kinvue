@@ -325,8 +325,63 @@ describe('a request', () => {
 describe('the client', () => {
   it('has no call that signs whatever it is given (review of #284)', () => {
     const client = clientOf(standIn().fetch)
-    expect(Object.keys(client).sort()).toEqual(['address', 'enrol', 'enrolled'])
+    expect(Object.keys(client).sort()).toEqual([
+      'addPairingValue',
+      'address',
+      'closePairing',
+      'confirmPairing',
+      'deliveries',
+      'enrol',
+      'enrolled',
+      'keys',
+      'openPairing',
+      'pairing',
+    ])
   })
+
+  it('gives the device keys the transport signs with', async () => {
+    const keys = secrets()
+    expect(await clientOf(standIn().fetch, keys).keys()).toEqual(await publicKeys(keys))
+  })
+})
+
+describe('the pairing calls (KV-283)', () => {
+  const ID = 'ABCDEFGHJK'
+  const VALUE = 'A'.repeat(43)
+
+  it.each([
+    ['openPairing', (c: RelayClient) => c.openPairing(), 'POST', ROUTES.pairings, undefined],
+    ['pairing', (c: RelayClient) => c.pairing(ID), 'GET', `${ROUTES.pairings}/${ID}`, undefined],
+    [
+      'addPairingValue',
+      (c: RelayClient) => c.addPairingValue(ID, VALUE),
+      'POST',
+      `${ROUTES.pairings}/${ID}/device`,
+      JSON.stringify({ value: VALUE }),
+    ],
+    ['confirmPairing', (c: RelayClient) => c.confirmPairing(ID), 'POST', `${ROUTES.pairings}/${ID}/confirm`, undefined],
+    ['closePairing', (c: RelayClient) => c.closePairing(ID), 'DELETE', `${ROUTES.pairings}/${ID}`, undefined],
+    ['deliveries', (c: RelayClient) => c.deliveries(), 'GET', ROUTES.deliveries, undefined],
+  ] as const)('%s asks its route, and gives the answer as it came', async (_, ask, method, path, body) => {
+    const { fetch, sent } = standIn(json(200, { said: 'this' }))
+    expect(await ask(clientOf(fetch))).toEqual({ status: 200, body: { said: 'this' } })
+    expect(sent[0]?.url).toBe(ADDRESS + path)
+    expect(sent[0]?.init.method).toBe(method)
+    expect(sent[0]?.init.body).toBe(body)
+  })
+
+  it.each(['../enrol', 'abcdefghjk', 'ABCDEFGHJ', 'ABCDEFGHJK/confirm', ''])(
+    'refuses %j as a pairing’s id, and sends nothing',
+    async (id) => {
+      const { fetch, sent } = standIn()
+      const client = clientOf(fetch)
+      await expect(client.pairing(id)).rejects.toThrow('not a pairing')
+      await expect(client.addPairingValue(id, VALUE)).rejects.toThrow('not a pairing')
+      await expect(client.confirmPairing(id)).rejects.toThrow('not a pairing')
+      await expect(client.closePairing(id)).rejects.toThrow('not a pairing')
+      expect(sent).toHaveLength(0)
+    },
+  )
 })
 
 describe('whether the relay knows this device', () => {

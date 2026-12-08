@@ -2,9 +2,11 @@ import { createHash, randomBytes } from 'node:crypto'
 import { isIP } from 'node:net'
 import {
   ANSWER_WAIT_MS,
+  type DeviceValue,
   type Enrol,
   ENROL_TOKEN_TTL_MS,
   HEADERS,
+  isPairingId,
   isToken,
   type Keys,
   REFUSED,
@@ -106,13 +108,31 @@ export interface RelayTransport {
   request(method: Method, path: string, body?: unknown): Promise<RelayAnswer | null>
 }
 
-/** What the device asks of the relay, one call a route. */
+/**
+ * What the device asks of the relay, one call a route. The pairing calls give the relay's
+ * answer as it came, null with none, for `device-pairing.ts` to read; a pairing's id is
+ * checked before it is put in a path, so no call reaches a route it does not name.
+ */
 export interface RelayClient {
   readonly address: string
+  /** The device's public keys, as the relay knows it. */
+  keys(): Promise<Keys>
   /** Whether the relay knows this device as its check-in device; null with no answer. */
   enrolled(): Promise<boolean | null>
   /** Enrols this device with the household's one-time token. Never throws for an answer. */
   enrol(token: string): Promise<Enrolment>
+  /** GET /v1/deliveries: the viewers the relay holds for this device. */
+  deliveries(): Promise<RelayAnswer | null>
+  /** POST /v1/pairings: a pairing opens, closing any other (KV-276). */
+  openPairing(): Promise<RelayAnswer | null>
+  /** GET /v1/pairings/:id: who has joined it. */
+  pairing(id: string): Promise<RelayAnswer | null>
+  /** POST /v1/pairings/:id/device: this device's random value. */
+  addPairingValue(id: string, value: string): Promise<RelayAnswer | null>
+  /** POST /v1/pairings/:id/confirm: the viewer who joined is approved. */
+  confirmPairing(id: string): Promise<RelayAnswer | null>
+  /** DELETE /v1/pairings/:id: closed. */
+  closePairing(id: string): Promise<RelayAnswer | null>
 }
 
 /** Whether `host`, as a URL gives it, is this computer, by number. */
@@ -320,6 +340,12 @@ export function createRelayTransport(options: {
   return { address, keys, request }
 }
 
+/** A pairing's path, with `rest` after it; throws unless `id` is a pairing's id. */
+function pairingPath(id: string, rest = ''): string {
+  if (!isPairingId(id)) throw new Error(`not a pairing's id: ${id}`)
+  return `${ROUTES.pairings}/${id}${rest}`
+}
+
 export function createRelayClient(transport: RelayTransport): RelayClient {
   const { address } = transport
 
@@ -331,6 +357,17 @@ export function createRelayClient(transport: RelayTransport): RelayClient {
     return null
   }
 
+  /** A request to a pairing's route; refused, as a rejection, unless `id` is a pairing's id. */
+  const atPairing = async (
+    method: Method,
+    id: string,
+    rest = '',
+    body?: unknown,
+  ): Promise<RelayAnswer | null> => {
+    const path = pairingPath(id, rest)
+    return await transport.request(method, path, body)
+  }
+
   const refused = (outcome: EnrolRefusal, status: number | null): Enrolment => ({
     outcome,
     status,
@@ -339,7 +376,17 @@ export function createRelayClient(transport: RelayTransport): RelayClient {
 
   return {
     address,
+    keys: () => transport.keys(),
     enrolled,
+    deliveries: () => transport.request('GET', ROUTES.deliveries),
+    openPairing: () => transport.request('POST', ROUTES.pairings),
+    pairing: (id) => atPairing('GET', id),
+    addPairingValue: (id, value) => {
+      const body: DeviceValue = { value }
+      return atPairing('POST', id, '/device', body)
+    },
+    confirmPairing: (id) => atPairing('POST', id, '/confirm'),
+    closePairing: (id) => atPairing('DELETE', id),
 
     async enrol(typed) {
       const token = typed.trim()

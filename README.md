@@ -181,6 +181,9 @@ app/                     the desktop app (its package is still named `kinvue`, b
                          store, HTTPS off this computer; enrolment with the
                          household's token, and what each refusal says; nothing
                          calls it yet (KV-282, #40)
+    device-pairing.ts    the device's half of a pairing: the commitment kept, the
+                         reveal checked, the code derived, closed on a mismatch or a
+                         stall; nothing calls it yet (KV-283, #40)
     device-keys.ts       the check-in device's own keys: made when asked, sealed, never
                          plain, written once and never replaced; signs for the relay
                          client without handing them out (KV-280, KV-282, #40)
