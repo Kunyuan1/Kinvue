@@ -454,6 +454,19 @@ describe('where no list can be kept', () => {
     expect(await readFile(path, 'utf8')).toBe(text)
   })
 
+  it('reads a list as locked, not unreadable, when the key store was out of reach at start (review of #289)', async () => {
+    // `OsCipher` asks the same call for both, once at start and again when reading: out of
+    // reach then holds no key and is not reachable now.
+    const path = await listPath()
+    const text = sealedFile({ viewers: [kept()] })
+    await writeFile(path, text)
+    const store = createViewerStore(path, cipher('ours', { holds: false, reachable: false }), { isPerson })
+    expect(await store.load()).toBe('locked')
+    expect(store.list()).toBeNull()
+    await expect(store.add(approval({ viewer: phone(2), name: 'Ben' }))).rejects.toThrow('could not be read just now')
+    expect(await readFile(path, 'utf8')).toBe(text)
+  })
+
   it('writes nothing when the key store cannot be reached, or will not seal', async () => {
     const path = await listPath()
     const c = cipher('ours', { reachable: false })

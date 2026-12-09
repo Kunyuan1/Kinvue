@@ -60,7 +60,10 @@ export function reachable(storage: SafeStorageLike, platform: NodeJS.Platform): 
  *
  * Asked by the stores whose files decide who is trusted: the device's keys
  * (`device-keys.ts`, KV-288) and its viewers (`device-viewers.ts`). Not by the history's: a
- * forged history misleads only its own reader.
+ * forged history misleads only its own reader. Nor by the household's key (`api-key.ts`),
+ * considered in the review of #289: a planted one would send the licence meter, when
+ * check-ins happen, to whoever planted it (T10), but trusts no one with a check-in, and
+ * where there is no key store it is kept plain already (T15).
  */
 export function sealedWithKey(sealed: string, platform: NodeJS.Platform): boolean {
   if (platform !== 'linux') return true

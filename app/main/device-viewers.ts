@@ -304,8 +304,11 @@ export function createViewerStore(
     }
     // Opened only under a key anyone could not seal with (review of #287): with none held
     // here, or a seal any install opens, the file is not one to trust, and it is kept.
-    if (!cipher.holdsKey || !cipher.keyed(file.sealed)) return 'unreadable'
+    // Whether a key is held is asked after whether the store is reachable (review of #289):
+    // one out of reach at start holds none for now, and its file is locked, not unreadable.
+    if (!cipher.keyed(file.sealed)) return 'unreadable'
     if (!cipher.available()) return 'locked'
+    if (!cipher.holdsKey) return 'unreadable'
     let opened: string
     try {
       opened = cipher.open(file.sealed)
