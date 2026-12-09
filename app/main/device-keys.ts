@@ -2,7 +2,7 @@ import { randomFillSync } from 'node:crypto'
 import { mkdir, readFile, unlink } from 'node:fs/promises'
 import { dirname } from 'node:path'
 import { keepToOwnUser, OWN_USER_ONLY, writeOnce } from '@kinvue/core/session/replace'
-import type { KeyCipher } from './cipher'
+import type { TrustCipher } from './cipher'
 import { type DeviceSecrets, type DeviceSigner, publicKeys, signRequest } from './envelope-seal'
 import { oneAtATime } from './one-at-a-time'
 
@@ -19,6 +19,12 @@ import { oneAtATime } from './one-at-a-time'
  *   because a plain history exposes only itself. A plain signing key is a forgery to every
  *   viewer that the person would never see, so where there is no key store (Linux's
  *   `basic_text`) no keys are made, and sharing is not offered.
+ * - **Read only from a seal under the operating system's own key** (KV-288). On Linux,
+ *   Chromium's key store opens text marked `v10` with the fixed key `basic_text` uses,
+ *   whatever backend is selected (`sealedWithKey`), so a keys file anyone could write
+ *   would open, and whoever wrote it could sign as this device. Such a file, and any file
+ *   found where the operating system holds no key, is not read; nothing is written that
+ *   would not be.
  * - **Never made before the operating system's key is on disk.** `api-key.ts` holds a key
  *   typed in that gap in memory and asks again after a crash. These cannot be held that
  *   way: once the relay knows the public halves, losing the secrets to a crash would
@@ -51,7 +57,8 @@ import { oneAtATime } from './one-at-a-time'
  * - `locked`: a keys file, and the key store out of reach now, or on macOS perhaps a
  *   Keychain prompt dismissed; kept, and read again when next asked.
  * - `unreadable`: a keys file the key store answered for and would not open, or not one
- *   this app wrote; kept as it is, and never replaced here.
+ *   this app wrote, or not sealed under the operating system's own key (KV-288); kept as
+ *   it is, and never replaced here.
  */
 export type DeviceKeysStatus =
   | 'unread'
@@ -160,7 +167,7 @@ const NOT_SEALED = "The key store could not be reached, so the device's keys wer
 /** Written, and would not open from the disk: removed again, never handed out. */
 const NOT_READ_BACK = "The device's keys did not read back as written, so they were not kept."
 
-export function createDeviceKeyStore(path: string, cipher: KeyCipher): DeviceKeyStore {
+export function createDeviceKeyStore(path: string, cipher: TrustCipher): DeviceKeyStore {
   /** What the file held when last read: not read yet, nothing, kept unread, or the secrets. */
   let found: 'unread' | 'nothing' | 'locked' | 'unreadable' | DeviceSecrets = 'unread'
   let reading: Promise<DeviceKeysStatus> | null = null
@@ -203,6 +210,10 @@ export function createDeviceKeyStore(path: string, cipher: KeyCipher): DeviceKey
     ) {
       return 'unreadable'
     }
+    // Opened only under a key anyone could not seal with (KV-288): with none held here, or
+    // a seal any Linux install opens, whoever wrote the file could sign as this device.
+    // Kept, as any file that will not open is.
+    if (!cipher.holdsKey || !cipher.keyed(file.sealed)) return 'unreadable'
     if (!cipher.available()) return 'locked'
     let opened: string
     try {
@@ -276,6 +287,8 @@ export function createDeviceKeyStore(path: string, cipher: KeyCipher): DeviceKey
         let text: string
         try {
           const seal = cipher.seal(JSON.stringify(sealed))
+          // Never written in a form it would refuse to read (KV-288).
+          if (!cipher.keyed(seal)) throw new Error(NOT_SEALED)
           text = JSON.stringify({ version: FILE_VERSION, sealed: seal })
         } catch {
           throw new Error(NOT_SEALED)

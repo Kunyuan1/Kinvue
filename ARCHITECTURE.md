@@ -2284,6 +2284,14 @@ bug. It would look like a forgery, or teach people that a failed check is normal
     could tell the relay of them. Whether a file is there after a power cut that came just
     after the keys were made rests on those flushes. #40 should make the keys at the start
     of setting up sharing, not in the moment before the relay hears of them.
+  - **Read only from a seal under the operating system's own key** (KV-288, raised in
+    the review of #287). On Linux, Chromium's key store opens text marked `v10` with the
+    fixed key `basic_text` uses, whatever backend is selected, so a keys file made by hand
+    that way opens on any Linux install, and whoever made it could sign as the device to
+    every viewer (T13). So a file is read only where the operating system holds a key and
+    its seal is the keyring's `v11` (`sealedWithKey`), as the list of viewers is, and
+    nothing is written that would not be read. Any other file is `unreadable`, and kept
+    by the rule below. That is from Chromium's OSCrypt source, not measured here.
   - **A file that will not open is kept and never replaced** — locked, or answered for
     and still unreadable, or not one this app wrote. New keys are a new device, which the
     relay does not know and every viewer must approve again; that is the recovery card's
@@ -2434,8 +2442,8 @@ revocation read this one record, and the device seals to nobody it does not hold
   opens it with the fixed key `basic_text` uses, whatever backend is selected, so anyone
   who can write the file could have made it. Only the keyring's `v11` is read, and
   nothing is written that would not be. That is from Chromium's OSCrypt source, not
-  measured here. **The device's keys file (KV-280) has the same gap**, older than this,
-  and is a ticket of its own; the history's reads are left as they are, since a forged
+  measured here. The device's keys file (KV-280) had the same gap, older than this, and
+  KV-288 closed it the same way; the history's reads are left as they are, since a forged
   history misleads only its own reader.
 - **Kept beside the history, never in an export.** A replacement device starts fresh, and
   each viewer is approved again at it (KV-33, T14).

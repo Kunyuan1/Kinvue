@@ -2,14 +2,15 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
-import type { KeyCipher } from '../main/cipher'
+import type { TrustCipher } from '../main/cipher'
 import { createDeviceKeyStore } from '../main/device-keys'
 import { publicKeys, signRequest } from '../main/envelope-seal'
 
 /**
  * The check-in device's own keys (KV-280), with a stand-in for the operating system's
  * cipher whose readiness the test controls, as `api-key.test.ts` has: whether it holds a
- * key at all, whether that key is on disk yet, whether it can be reached now.
+ * key at all, whether that key is on disk yet, whether it can be reached now, and whether
+ * what it seals is under that key.
  */
 
 function cipher(
@@ -24,6 +25,8 @@ function cipher(
     sealRefused?: boolean
     /** It seals, and what it sealed will not open again. */
     opensNothing?: boolean
+    /** Seals under a key anyone could seal with: Linux's `v10` (KV-288). */
+    unkeyed?: boolean
   } = {},
 ) {
   const s = {
@@ -33,9 +36,10 @@ function cipher(
     lockedLooksLikeForeign: false,
     sealRefused: false,
     opensNothing: false,
+    unkeyed: false,
     ...state,
   }
-  const c: KeyCipher & { s: typeof s } = {
+  const c: TrustCipher & { s: typeof s } = {
     s,
     get holdsKey() {
       return s.holds
@@ -52,10 +56,12 @@ function cipher(
       return Buffer.from(`${name}:${text}`).toString('base64')
     },
     open: (sealed) => {
-      const text = Buffer.from(sealed, 'base64').toString()
+      // A seal marked as Linux's `v10` opens like any other: what `keyed` is there for.
+      const text = Buffer.from(sealed, 'base64').toString().replace(/^v10:/, '')
       if (s.opensNothing || !text.startsWith(`${name}:`)) throw new Error('not this key')
       return text.slice(name.length + 1)
     },
+    keyed: (sealed) => !s.unkeyed && !Buffer.from(sealed, 'base64').toString().startsWith('v10:'),
   }
   return c
 }
@@ -291,6 +297,15 @@ describe('when the keys are not made', () => {
     await keys.create()
     expect(keys.status()).toBe('ready')
   })
+
+  it('makes none when the key store seals under a key anyone could seal with, and writes nothing (KV-288)', async () => {
+    const path = await keysPath()
+    const keys = createDeviceKeyStore(path, cipher('ours', { unkeyed: true }))
+    await expect(keys.create()).rejects.toThrow(/could not be reached, so the device's keys were not made/)
+    expect(await exists(path)).toBe(false)
+    expect(keys.secrets()).toBeNull()
+    expect(keys.status()).toBe('none')
+  })
 })
 
 describe('a keys file that will not open', () => {
@@ -383,8 +398,29 @@ describe('a keys file that will not open', () => {
     await expect(keys.create()).rejects.toThrow(/not replaced/)
   })
 
+  it('is unreadable where the operating system holds no key, kept as it is, and never replaced (KV-288)', async () => {
+    const path = await keysPath()
+    const written = sealedFile(JSON.stringify({ signSeed: SEED, receiveSecret: SECRET }))
+    await writeFile(path, written, 'utf8')
+    const keys = createDeviceKeyStore(path, cipher('ours', { holds: false }))
+    expect(await keys.load()).toBe('unreadable')
+    await expect(keys.create()).rejects.toThrow(/not replaced/)
+    expect(keys.secrets()).toBeNull()
+    expect(keys.signer()).toBeNull()
+    expect(await readFile(path, 'utf8')).toBe(written)
+  })
+
   it.each([
     ['sealed with another key', () => JSON.stringify({ version: 1, sealed: cipher('theirs').seal('{}') })],
+    // Secrets that would be ready under `v11`: the seal alone is what is refused.
+    [
+      'sealed under a key anyone could seal with (Linux’s `v10`, KV-288)',
+      () =>
+        JSON.stringify({
+          version: 1,
+          sealed: Buffer.from(`v10:ours:${JSON.stringify({ signSeed: SEED, receiveSecret: SECRET })}`).toString('base64'),
+        }),
+    ],
     ['not JSON', () => 'nope'],
     ['JSON but not an object', () => '7'],
     ['of another version', () => sealedFile(JSON.stringify({ signSeed: SEED, receiveSecret: SECRET }), 2)],

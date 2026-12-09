@@ -190,9 +190,10 @@ app/                     the desktop app (its package is still named `kinvue`, b
                          sealed under the OS's own key and read only then, never
                          written over a file that will not open; nothing calls
                          it yet (KV-286, #40)
-    device-keys.ts       the check-in device's own keys: made when asked, sealed, never
-                         plain, written once and never replaced; signs for the relay
-                         client without handing them out (KV-280, KV-282, #40)
+    device-keys.ts       the check-in device's own keys: made when asked, sealed under
+                         the OS's own key and read only then, written once and never
+                         replaced; signs for the relay client without handing them
+                         out (KV-280, KV-282, KV-288, #40)
     one-at-a-time.ts     the queue the key and viewer stores' writes take turns in
     vitals.ts            SmartSpectra capture → one Vitals object   ← KV-1, highest risk.
                          The only module that imports the SDK; what is worth testing is
