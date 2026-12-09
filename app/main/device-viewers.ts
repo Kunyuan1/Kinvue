@@ -250,6 +250,14 @@ function refusal(status: Exclude<ViewersStatus, 'ready'>): string {
 /** The key store refused to seal: nothing was written. */
 const NOT_SEALED = 'The key store could not be reached, so nobody was added.'
 
+/**
+ * The key store was reached, and sealed under a key any Linux install opens: nothing was
+ * written, and said as its own refusal, not as a store out of reach (review of #289).
+ */
+const NOT_KEYED =
+  "This computer's key store sealed the list under a fixed key, not this computer's own, " +
+  'so nobody was added.'
+
 /** What the store asks of the rest of the app. */
 export interface ViewerStoreOptions {
   /**
@@ -304,8 +312,11 @@ export function createViewerStore(
     }
     // Opened only under a key anyone could not seal with (review of #287): with none held
     // here, or a seal any install opens, the file is not one to trust, and it is kept.
-    if (!cipher.holdsKey || !cipher.keyed(file.sealed)) return 'unreadable'
+    // Whether a key is held is asked after whether the store is reachable (review of #289):
+    // one out of reach at start holds none for now, and its file is locked, not unreadable.
+    if (!cipher.keyed(file.sealed)) return 'unreadable'
     if (!cipher.available()) return 'locked'
+    if (!cipher.holdsKey) return 'unreadable'
     let opened: string
     try {
       opened = cipher.open(file.sealed)
@@ -350,7 +361,7 @@ export function createViewerStore(
       throw new Error(NOT_SEALED)
     }
     // Never written in a form it would refuse to read (review of #287).
-    if (!cipher.keyed(sealed)) throw new Error(NOT_SEALED)
+    if (!cipher.keyed(sealed)) throw new Error(NOT_KEYED)
     const text = JSON.stringify({ version: FILE_VERSION, sealed })
     try {
       await mkdir(dirname(path), { recursive: true })

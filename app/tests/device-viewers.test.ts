@@ -438,7 +438,8 @@ describe('where no list can be kept', () => {
   it('writes nothing it would refuse to read: a seal anyone could make (review of #287)', async () => {
     const path = await listPath()
     const store = createViewerStore(path, cipher('ours', { unkeyed: true }), { isPerson })
-    await expect(store.add(approval())).rejects.toThrow('could not be reached')
+    // Said as what happened: the store was reached, and sealed under the wrong key (review of #289).
+    await expect(store.add(approval())).rejects.toThrow("sealed the list under a fixed key, not this computer's own")
     expect(await exists(path)).toBe(false)
     expect(store.list()).toEqual([])
   })
@@ -451,6 +452,19 @@ describe('where no list can be kept', () => {
     expect(await store.load()).toBe('unreadable')
     expect(store.list()).toBeNull()
     await expect(store.add(approval({ viewer: phone(2), name: 'Ben' }))).rejects.toThrow('kept as it is')
+    expect(await readFile(path, 'utf8')).toBe(text)
+  })
+
+  it('reads a list as locked, not unreadable, when the key store was out of reach at start (review of #289)', async () => {
+    // `OsCipher` asks the same call for both, once at start and again when reading: out of
+    // reach then holds no key and is not reachable now.
+    const path = await listPath()
+    const text = sealedFile({ viewers: [kept()] })
+    await writeFile(path, text)
+    const store = createViewerStore(path, cipher('ours', { holds: false, reachable: false }), { isPerson })
+    expect(await store.load()).toBe('locked')
+    expect(store.list()).toBeNull()
+    await expect(store.add(approval({ viewer: phone(2), name: 'Ben' }))).rejects.toThrow('could not be read just now')
     expect(await readFile(path, 'utf8')).toBe(text)
   })
 

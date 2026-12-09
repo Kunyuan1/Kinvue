@@ -1,15 +1,29 @@
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
-import type { KeyCipher } from '../main/cipher'
+import type { TrustCipher } from '../main/cipher'
 import { createDeviceKeyStore } from '../main/device-keys'
 import { publicKeys, signRequest } from '../main/envelope-seal'
+
+/** Every buffer the store fills with secrets, to see what it leaves in them (review of #289). */
+const filled = vi.hoisted(() => [] as Uint8Array[])
+vi.mock('node:crypto', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:crypto')>()
+  return {
+    ...actual,
+    randomFillSync: <T extends NodeJS.ArrayBufferView>(buffer: T): T => {
+      if (buffer instanceof Uint8Array) filled.push(buffer)
+      return actual.randomFillSync(buffer)
+    },
+  }
+})
 
 /**
  * The check-in device's own keys (KV-280), with a stand-in for the operating system's
  * cipher whose readiness the test controls, as `api-key.test.ts` has: whether it holds a
- * key at all, whether that key is on disk yet, whether it can be reached now.
+ * key at all, whether that key is on disk yet, whether it can be reached now, and whether
+ * what it seals is under that key.
  */
 
 function cipher(
@@ -24,6 +38,8 @@ function cipher(
     sealRefused?: boolean
     /** It seals, and what it sealed will not open again. */
     opensNothing?: boolean
+    /** Seals under a key anyone could seal with, marked as Linux's `v10` (KV-288). */
+    unkeyed?: boolean
   } = {},
 ) {
   const s = {
@@ -33,9 +49,10 @@ function cipher(
     lockedLooksLikeForeign: false,
     sealRefused: false,
     opensNothing: false,
+    unkeyed: false,
     ...state,
   }
-  const c: KeyCipher & { s: typeof s } = {
+  const c: TrustCipher & { s: typeof s } = {
     s,
     get holdsKey() {
       return s.holds
@@ -49,13 +66,18 @@ function cipher(
     },
     seal: (text) => {
       if (s.sealRefused) throw new Error('Error while encrypting the text provided to encryptString.')
-      return Buffer.from(`${name}:${text}`).toString('base64')
+      return Buffer.from(`${s.unkeyed ? 'v10' : 'v11'}:${name}:${text}`).toString('base64')
     },
     open: (sealed) => {
-      const text = Buffer.from(sealed, 'base64').toString()
+      // Any seal opens whatever its mark, or none, as Linux's `v10` does: what `keyed` is
+      // there for.
+      const text = Buffer.from(sealed, 'base64').toString().replace(/^v1[01]:/, '')
       if (s.opensNothing || !text.startsWith(`${name}:`)) throw new Error('not this key')
       return text.slice(name.length + 1)
     },
+    // Only the operating system's own mark is keyed, as `sealedWithKey` allows only `v11`
+    // (review of #289): anything else is not, whatever it is.
+    keyed: (sealed) => Buffer.from(sealed, 'base64').toString().startsWith('v11:'),
   }
   return c
 }
@@ -230,6 +252,27 @@ describe('making the device’s keys', () => {
     expect(keys.status()).toBe('ready')
   })
 
+  it.each([
+    ['the key store will not seal', { sealRefused: true }],
+    ['it seals under a key anyone could seal with', { unkeyed: true }],
+    ['they do not read back', { opensNothing: true }],
+  ])('overwrites the secrets it made when %s (review of #289)', async (_, state) => {
+    filled.length = 0
+    await expect(createDeviceKeyStore(await keysPath(), cipher('ours', state)).create()).rejects.toThrow()
+    expect(filled).toHaveLength(2)
+    for (const bytes of filled) expect(bytes.every((b) => b === 0)).toBe(true)
+  })
+
+  it('leaves the secrets it keeps as they were made', async () => {
+    filled.length = 0
+    const keys = createDeviceKeyStore(await keysPath(), cipher('ours'))
+    const made = await keys.create()
+    expect(filled).toHaveLength(2)
+    expect(filled.map((bytes) => b64(bytes))).toEqual([b64(made.signSeed), b64(made.receiveSecret)])
+    expect(made.signSeed.some((b) => b !== 0)).toBe(true)
+    expect(keys.secrets()).toEqual(made)
+  })
+
   it('removes a temporary file a crash left, before reading', async () => {
     const path = await keysPath()
     await writeFile(`${path}.tmp`, 'half a file', 'utf8')
@@ -290,6 +333,16 @@ describe('when the keys are not made', () => {
     expect(keys.status()).toBe('none')
     await keys.create()
     expect(keys.status()).toBe('ready')
+  })
+
+  it('makes none when the key store seals under a key anyone could seal with, and writes nothing (KV-288)', async () => {
+    const path = await keysPath()
+    const keys = createDeviceKeyStore(path, cipher('ours', { unkeyed: true }))
+    // Said as what happened: the store was reached, and sealed under the wrong key (review of #289).
+    await expect(keys.create()).rejects.toThrow(/sealed the device's keys under a fixed key, not this computer's own/)
+    expect(await exists(path)).toBe(false)
+    expect(keys.secrets()).toBeNull()
+    expect(keys.status()).toBe('none')
   })
 })
 
@@ -383,8 +436,50 @@ describe('a keys file that will not open', () => {
     await expect(keys.create()).rejects.toThrow(/not replaced/)
   })
 
+  it('is unreadable where the operating system holds no key, kept as it is, and never replaced (KV-288)', async () => {
+    const path = await keysPath()
+    const written = sealedFile(JSON.stringify({ signSeed: SEED, receiveSecret: SECRET }))
+    await writeFile(path, written, 'utf8')
+    const keys = createDeviceKeyStore(path, cipher('ours', { holds: false }))
+    expect(await keys.load()).toBe('unreadable')
+    await expect(keys.create()).rejects.toThrow(/not replaced/)
+    expect(keys.secrets()).toBeNull()
+    expect(keys.signer()).toBeNull()
+    expect(await readFile(path, 'utf8')).toBe(written)
+  })
+
+  it('is locked, not unreadable, when the key store was out of reach at start (review of #289)', async () => {
+    // `OsCipher` asks the same call for both, once at start and again when reading: out of
+    // reach then holds no key and is not reachable now.
+    const path = await keysPath()
+    const written = sealedFile(JSON.stringify({ signSeed: SEED, receiveSecret: SECRET }))
+    await writeFile(path, written, 'utf8')
+    const keys = createDeviceKeyStore(path, cipher('ours', { holds: false, reachable: false }))
+    expect(await keys.load()).toBe('locked')
+    await expect(keys.create()).rejects.toThrow(/read again when asked/)
+    expect(await readFile(path, 'utf8')).toBe(written)
+  })
+
   it.each([
     ['sealed with another key', () => JSON.stringify({ version: 1, sealed: cipher('theirs').seal('{}') })],
+    // Secrets that would be ready under `v11`: the seal alone is what is refused.
+    [
+      'sealed under a key anyone could seal with (Linux’s `v10`, KV-288)',
+      () =>
+        JSON.stringify({
+          version: 1,
+          sealed: Buffer.from(`v10:ours:${JSON.stringify({ signSeed: SEED, receiveSecret: SECRET })}`).toString('base64'),
+        }),
+    ],
+    // Not `v10`, and still not the operating system's mark (review of #289).
+    [
+      'sealed with no mark at all',
+      () =>
+        JSON.stringify({
+          version: 1,
+          sealed: Buffer.from(`ours:${JSON.stringify({ signSeed: SEED, receiveSecret: SECRET })}`).toString('base64'),
+        }),
+    ],
     ['not JSON', () => 'nope'],
     ['JSON but not an object', () => '7'],
     ['of another version', () => sealedFile(JSON.stringify({ signSeed: SEED, receiveSecret: SECRET }), 2)],
@@ -407,6 +502,28 @@ describe('a keys file that will not open', () => {
     await expect(keys.create()).rejects.toThrow(/not replaced/)
     expect(keys.secrets()).toBeNull()
     expect(await readFile(path, 'utf8')).toBe(written)
+  })
+
+  it('says in the log that a file is sealed under a key anyone could seal with, apart from a damaged one (review of #289)', async () => {
+    const said = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    try {
+      const unkeyed = await keysPath()
+      const inside = JSON.stringify({ signSeed: SEED, receiveSecret: SECRET })
+      await writeFile(unkeyed, JSON.stringify({ version: 1, sealed: Buffer.from(`v10:ours:${inside}`).toString('base64') }))
+      expect(await createDeviceKeyStore(unkeyed, cipher('ours')).load()).toBe('unreadable')
+      expect(said).toHaveBeenCalledTimes(1)
+      expect(String(said.mock.calls[0]?.[0])).toMatch(/not sealed under this computer's own key/)
+      // Nothing of what it holds is in the log.
+      expect(said.mock.calls.flat().join(' ')).not.toContain(SEED)
+
+      said.mockClear()
+      const damaged = await keysPath()
+      await writeFile(damaged, sealedFile('nope'))
+      expect(await createDeviceKeyStore(damaged, cipher('ours')).load()).toBe('unreadable')
+      expect(said).not.toHaveBeenCalled()
+    } finally {
+      said.mockRestore()
+    }
   })
 
   it('reads a well-formed file with these secrets as ready', async () => {

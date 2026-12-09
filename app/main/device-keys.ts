@@ -2,7 +2,7 @@ import { randomFillSync } from 'node:crypto'
 import { mkdir, readFile, unlink } from 'node:fs/promises'
 import { dirname } from 'node:path'
 import { keepToOwnUser, OWN_USER_ONLY, writeOnce } from '@kinvue/core/session/replace'
-import type { KeyCipher } from './cipher'
+import type { TrustCipher } from './cipher'
 import { type DeviceSecrets, type DeviceSigner, publicKeys, signRequest } from './envelope-seal'
 import { oneAtATime } from './one-at-a-time'
 
@@ -19,6 +19,12 @@ import { oneAtATime } from './one-at-a-time'
  *   because a plain history exposes only itself. A plain signing key is a forgery to every
  *   viewer that the person would never see, so where there is no key store (Linux's
  *   `basic_text`) no keys are made, and sharing is not offered.
+ * - **Read only from a seal under the operating system's own key** (KV-288). On Linux,
+ *   Chromium's key store opens text marked `v10` with the fixed key `basic_text` uses,
+ *   whatever backend is selected (`sealedWithKey`), so a keys file anyone could write
+ *   would open, and whoever wrote it could sign as this device. Such a file, and any file
+ *   found where the operating system holds no key, is not read; nothing is written that
+ *   would not be.
  * - **Never made before the operating system's key is on disk.** `api-key.ts` holds a key
  *   typed in that gap in memory and asks again after a crash. These cannot be held that
  *   way: once the relay knows the public halves, losing the secrets to a crash would
@@ -51,7 +57,8 @@ import { oneAtATime } from './one-at-a-time'
  * - `locked`: a keys file, and the key store out of reach now, or on macOS perhaps a
  *   Keychain prompt dismissed; kept, and read again when next asked.
  * - `unreadable`: a keys file the key store answered for and would not open, or not one
- *   this app wrote; kept as it is, and never replaced here.
+ *   this app wrote, or not sealed under the operating system's own key (KV-288); kept as
+ *   it is, and never replaced here.
  */
 export type DeviceKeysStatus =
   | 'unread'
@@ -130,8 +137,17 @@ const copyOf = (secrets: DeviceSecrets): DeviceSecrets => ({
   receiveSecret: new Uint8Array(secrets.receiveSecret),
 })
 
+/** A Buffer over `bytes` itself, never a copy, so no other buffer holds a secret (review of #289). */
+const viewOf = (bytes: Uint8Array): Buffer => Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+
 const same = (a: DeviceSecrets, b: DeviceSecrets): boolean =>
-  Buffer.from(a.signSeed).equals(b.signSeed) && Buffer.from(a.receiveSecret).equals(b.receiveSecret)
+  viewOf(a.signSeed).equals(b.signSeed) && viewOf(a.receiveSecret).equals(b.receiveSecret)
+
+/** Overwrites both secrets: what `create` made and did not keep, or read back to compare. */
+const zero = (secrets: DeviceSecrets): void => {
+  secrets.signSeed.fill(0)
+  secrets.receiveSecret.fill(0)
+}
 
 /** Why `create` will not make or give keys, by status. */
 function refusal(status: Exclude<DeviceKeysStatus, 'none' | 'ready'>): string {
@@ -157,10 +173,28 @@ function refusal(status: Exclude<DeviceKeysStatus, 'none' | 'ready'>): string {
 /** The key store refused to seal: nothing was made or written (review of #281). */
 const NOT_SEALED = "The key store could not be reached, so the device's keys were not made."
 
+/**
+ * The key store was reached, and sealed under a key any Linux install opens: nothing was
+ * written (KV-288), and said as its own refusal, not as a store out of reach (review of
+ * #289).
+ */
+const NOT_KEYED =
+  "This computer's key store sealed the device's keys under a fixed key, not this " +
+  "computer's own, so they were not made."
+
+/**
+ * A keys file sealed under a key anyone could seal with. This app never writes one, so it
+ * was written by something else: logged, without its contents, apart from a file that is
+ * merely damaged (review of #289).
+ */
+const FOUND_UNKEYED =
+  "The device's keys file is not sealed under this computer's own key, and this app never " +
+  'writes one that way. It is kept as it is, and not read.'
+
 /** Written, and would not open from the disk: removed again, never handed out. */
 const NOT_READ_BACK = "The device's keys did not read back as written, so they were not kept."
 
-export function createDeviceKeyStore(path: string, cipher: KeyCipher): DeviceKeyStore {
+export function createDeviceKeyStore(path: string, cipher: TrustCipher): DeviceKeyStore {
   /** What the file held when last read: not read yet, nothing, kept unread, or the secrets. */
   let found: 'unread' | 'nothing' | 'locked' | 'unreadable' | DeviceSecrets = 'unread'
   let reading: Promise<DeviceKeysStatus> | null = null
@@ -203,7 +237,17 @@ export function createDeviceKeyStore(path: string, cipher: KeyCipher): DeviceKey
     ) {
       return 'unreadable'
     }
+    // Opened only under a key anyone could not seal with (KV-288): a seal any Linux install
+    // opens, or one found where no key is held, could have been written by anyone, who
+    // could then sign as this device. Kept, as any file that will not open is. Whether a
+    // key is held is asked after whether the store is reachable (review of #289): one out
+    // of reach at start holds none for now, and its file is locked, not unreadable.
+    if (!cipher.keyed(file.sealed)) {
+      console.error(FOUND_UNKEYED)
+      return 'unreadable'
+    }
     if (!cipher.available()) return 'locked'
+    if (!cipher.holdsKey) return 'unreadable'
     let opened: string
     try {
       opened = cipher.open(file.sealed)
@@ -232,7 +276,12 @@ export function createDeviceKeyStore(path: string, cipher: KeyCipher): DeviceKey
       const file = JSON.parse(await readFile(path, 'utf8')) as { sealed?: unknown }
       if (typeof file.sealed !== 'string') return false
       const back = secretsIn(cipher.open(file.sealed))
-      return back !== null && same(back, made)
+      if (back === null) return false
+      try {
+        return same(back, made)
+      } finally {
+        zero(back)
+      }
     } catch {
       return false
     }
@@ -269,35 +318,43 @@ export function createDeviceKeyStore(path: string, cipher: KeyCipher): DeviceKey
           signSeed: randomFillSync(new Uint8Array(SECRET_BYTES)),
           receiveSecret: randomFillSync(new Uint8Array(SECRET_BYTES)),
         }
-        const sealed: Sealed = {
-          signSeed: Buffer.from(made.signSeed).toString('base64url'),
-          receiveSecret: Buffer.from(made.receiveSecret).toString('base64url'),
-        }
-        let text: string
+        // Overwritten on every way out but one: kept, where they are held from then on
+        // (review of #289). The base64 strings below are JavaScript's, and cannot be.
         try {
-          const seal = cipher.seal(JSON.stringify(sealed))
-          text = JSON.stringify({ version: FILE_VERSION, sealed: seal })
-        } catch {
-          throw new Error(NOT_SEALED)
-        }
-        try {
-          await mkdir(dirname(path), { recursive: true })
-          // Its own user's from before a byte is in it (KV-257), flushed, and never over a
-          // file already there (`writeOnce`).
-          await writeOnce(path, text, OWN_USER_ONLY)
-          if (!(await readsBack(made))) {
-            await unlink(path).catch(() => undefined)
-            throw new Error(NOT_READ_BACK)
+          const sealed: Sealed = {
+            signSeed: viewOf(made.signSeed).toString('base64url'),
+            receiveSecret: viewOf(made.receiveSecret).toString('base64url'),
           }
-        } catch (err) {
-          // Whatever is on disk now is read again before anything else is decided: a file
-          // that appeared meanwhile is never written over, and one left by a write that
-          // failed late is read for what it is.
-          found = 'unread'
-          throw err
+          let seal: string
+          try {
+            seal = cipher.seal(JSON.stringify(sealed))
+          } catch {
+            throw new Error(NOT_SEALED)
+          }
+          // Never written in a form it would refuse to read (KV-288).
+          if (!cipher.keyed(seal)) throw new Error(NOT_KEYED)
+          const text = JSON.stringify({ version: FILE_VERSION, sealed: seal })
+          try {
+            await mkdir(dirname(path), { recursive: true })
+            // Its own user's from before a byte is in it (KV-257), flushed, and never over a
+            // file already there (`writeOnce`).
+            await writeOnce(path, text, OWN_USER_ONLY)
+            if (!(await readsBack(made))) {
+              await unlink(path).catch(() => undefined)
+              throw new Error(NOT_READ_BACK)
+            }
+          } catch (err) {
+            // Whatever is on disk now is read again before anything else is decided: a file
+            // that appeared meanwhile is never written over, and one left by a write that
+            // failed late is read for what it is.
+            found = 'unread'
+            throw err
+          }
+          found = made
+          return copyOf(made)
+        } finally {
+          if (found !== made) zero(made)
         }
-        found = made
-        return copyOf(made)
       }),
   }
 }

@@ -58,8 +58,12 @@ export function reachable(storage: SafeStorageLike, platform: NodeJS.Platform): 
  * source, not measured here. On Windows and macOS every seal is under the operating
  * system's key, which only this account can use.
  *
- * Asked by the stores whose files decide who is trusted (`device-viewers.ts`), not by the
- * history's: a forged history misleads only its own reader.
+ * Asked by the stores whose files decide who is trusted: the device's keys
+ * (`device-keys.ts`, KV-288) and its viewers (`device-viewers.ts`). Not by the history's: a
+ * forged history misleads only its own reader. Nor by the household's key (`api-key.ts`),
+ * considered in the review of #289: a planted one would send the licence meter, when
+ * check-ins happen, to whoever planted it (T10), but trusts no one with a check-in, and
+ * where there is no key store it is kept plain already (T15).
  */
 export function sealedWithKey(sealed: string, platform: NodeJS.Platform): boolean {
   if (platform !== 'linux') return true
@@ -89,14 +93,14 @@ export const localStateHoldsKey =
 
 /**
  * A cipher, and whether the operating system holds a real key at all: what the household's
- * key (`api-key.ts`) and the device's keys (`device-keys.ts`) are kept with. `OsCipher` is
- * one; their tests give a stand-in.
+ * key (`api-key.ts`) is kept with. `OsCipher` is one; its tests give a stand-in.
  */
 export type KeyCipher = StoreCipher & { readonly holdsKey: boolean }
 
 /**
  * A key cipher that can also say whether a sealed text is under the operating system's own
- * key (`sealedWithKey`): what a file that decides who is trusted is read with.
+ * key (`sealedWithKey`): what a file that decides who is trusted is read with, the device's
+ * keys (`device-keys.ts`) and its viewers (`device-viewers.ts`).
  */
 export type TrustCipher = KeyCipher & { keyed(sealed: string): boolean }
 

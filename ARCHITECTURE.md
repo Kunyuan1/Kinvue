@@ -2284,6 +2284,18 @@ bug. It would look like a forgery, or teach people that a failed check is normal
     could tell the relay of them. Whether a file is there after a power cut that came just
     after the keys were made rests on those flushes. #40 should make the keys at the start
     of setting up sharing, not in the moment before the relay hears of them.
+  - **Read only from a seal under the operating system's own key** (KV-288, raised in
+    the review of #287). On Linux, Chromium's key store opens text marked `v10` with the
+    fixed key `basic_text` uses, whatever backend is selected, so a keys file made by hand
+    that way opens on any Linux install, and whoever made it could sign as the device to
+    every viewer (T13). That is from Chromium's OSCrypt source, not measured here. So a
+    file is read only where the operating system holds a key and, on Linux, its seal is
+    the keyring's `v11` (`sealedWithKey`), as the list of viewers is, and nothing is
+    written that would not be read. Any other file is `unreadable`, and kept by the rule
+    below. One not sealed under the operating system's own key is also said in the log,
+    without its contents, since this app never writes one (review of #289). A key store
+    out of reach at start holds no key for now: its file reads as locked, and is read
+    again when asked.
   - **A file that will not open is kept and never replaced** — locked, or answered for
     and still unreadable, or not one this app wrote. New keys are a new device, which the
     relay does not know and every viewer must approve again; that is the recovery card's
@@ -2296,7 +2308,8 @@ bug. It would look like a forgery, or teach people that a failed check is normal
     yet.
 
   In use, the keys are less contained than on disk. The store makes them in the arrays it
-  keeps and zeroes the buffers it decodes them through, but the base64 strings they are
+  keeps and zeroes the buffers it decodes them through, and keys `create` made and did not
+  keep are overwritten before it returns (review of #289). But the base64 strings they are
   sealed and opened as are JavaScript strings, which cannot be zeroed (review of #281).
   Signing zeroes the JavaScript copy of the private key, but libsodium-wrappers passes the seed and the key through its
   WebAssembly heap and frees that memory without zeroing it, so they stay in the main
@@ -2434,9 +2447,12 @@ revocation read this one record, and the device seals to nobody it does not hold
   opens it with the fixed key `basic_text` uses, whatever backend is selected, so anyone
   who can write the file could have made it. Only the keyring's `v11` is read, and
   nothing is written that would not be. That is from Chromium's OSCrypt source, not
-  measured here. **The device's keys file (KV-280) has the same gap**, older than this,
-  and is a ticket of its own; the history's reads are left as they are, since a forged
-  history misleads only its own reader.
+  measured here. The device's keys file (KV-280) had the same gap, older than this, and
+  KV-288 closed it the same way; the history's reads are left as they are, since a forged
+  history misleads only its own reader. So is the household's SmartSpectra key
+  (`api-key.ts`), considered in the review of #289: a planted one would send T10's licence
+  meter, when check-ins happen, to whoever planted it, but it trusts no one with a
+  check-in, and where there is no key store it is kept plain already (T15).
 - **Kept beside the history, never in an export.** A replacement device starts fresh, and
   each viewer is approved again at it (KV-33, T14).
 - **Written whole on each change, and held only once written** (`replaceFile`): a write
