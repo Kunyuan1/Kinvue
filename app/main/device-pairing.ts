@@ -240,12 +240,21 @@ function viewerOf(body: unknown, id: string): Viewer | null | undefined {
  * The signing keys of the viewers the relay holds for this device, from its answer to
  * GET /v1/deliveries, or null when it gave none to read. What a lost confirmation is read
  * from here, and what pending viewers are settled against (`sharing.ts`, KV-290).
+ *
+ * **Whole or not at all** (review of #291): one entry that cannot be read could be the
+ * viewer asked about, so it makes the answer null, "cannot tell", never "not held". Read as
+ * not held, it would drop a viewer the relay still delivers to, and nothing undoes that.
  */
 export function viewersAtRelay(answer: RelayAnswer | null): string[] | null {
   if (answer === null || answer.status !== 200 || !isObject(answer.body)) return null
   const { viewers } = answer.body
   if (!Array.isArray(viewers)) return null
-  return viewers.flatMap((v) => (isObject(v) && typeof v.viewer === 'string' ? [v.viewer] : []))
+  const keys: string[] = []
+  for (const v of viewers) {
+    if (!isObject(v) || typeof v.viewer !== 'string') return null
+    keys.push(v.viewer)
+  }
+  return keys
 }
 
 /** An open pairing, as this device holds it. */

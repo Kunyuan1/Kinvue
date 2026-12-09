@@ -2,6 +2,7 @@ import { isObject, type Keys } from '@kinvue/core/sync/protocol'
 import type {
   AccessNow,
   ApproveResult,
+  PairingResult,
   PairingShown,
   SetUpResult,
   SharingStatus,
@@ -18,7 +19,7 @@ import { APPROVAL_PROBLEM, type ViewerStore, type ViewersStatus } from './device
 import type { DeviceSigner } from './envelope-seal'
 import { oneAtATime } from './one-at-a-time'
 import type { RelayAddressStatus, RelayAddressStore } from './relay-address'
-import { addressProblem, enrolWords, type RelayClient } from './relay-client'
+import { addressProblem, enrolledBy, enrolWords, type RelayAnswer, type RelayClient } from './relay-client'
 
 /**
  * The check-in device's sharing, joined up in the main process (KV-290). Each part was
@@ -71,20 +72,24 @@ export interface Sharing {
   access(): Promise<AccessNow>
   /** The pairing as it stands, asking nothing. */
   pairing(): PairingShown
-  /** Opens a pairing. Throws, in words, where sharing is not ready here. */
-  open(): Promise<PairingShown>
+  /** Opens a pairing, where sharing is ready here. */
+  open(): Promise<PairingResult>
   /** Reads the relay and moves the pairing on: every few seconds while one is open. */
-  poll(): Promise<PairingShown>
+  poll(): Promise<PairingResult>
   /** The person's yes to the codes matching, with who is shared, under what name. */
   approve(asked: unknown): Promise<ApproveResult>
   /** The person closing the pairing: cancelled, the codes differ, or only the phone has one. */
-  close(reason: unknown): Promise<PairingShown>
+  close(reason: unknown): Promise<PairingResult>
   /**
-   * Whether `personId` has a viewer kept here, confirmed or pending; null when the list
-   * cannot be told. A person who has is not removed until #45 can end their shares.
+   * Runs `act` only while `personId` has no viewer kept here, confirmed or pending, and in
+   * the same turn as asking (review of #291), so no approval for them lands between the
+   * two. A person who has one is not removed until #45 can end their shares. `holds` is
+   * true when they have one and null when the list cannot be told; `act` did not run.
    */
-  holdsViewersFor(personId: string): Promise<boolean | null>
+  whileNoViewers<T>(personId: string, act: () => Promise<T>): Promise<WhileNoViewers<T>>
 }
+
+export type WhileNoViewers<T> = { done: true; value: T } | { done: false; holds: true | null }
 
 const NOT_OFFERED: Record<'no-key-store' | 'not-yet' | 'more-than-one', string> = {
   'no-key-store':
@@ -125,20 +130,48 @@ const HISTORY_WORDS =
   'and sharing cannot be set up.'
 
 const RELAY_HELD =
-  "The relay cannot be changed while anyone has access from this computer: they are " +
-  'viewers at the relay it has now.'
+  'The relay cannot be changed while anyone has access from this computer: they are ' +
+  'viewers at the relay it has now, and their access has to end first.'
+
+const NO_CODE = 'There is no code to compare yet. Wait for the phone to show one.'
+
+const PAIRING_OPEN =
+  'A pairing is open. Close it before changing the relay, so the phone is not left waiting ' +
+  'at the old one.'
 
 const NOT_READY = 'Sharing is not set up on this computer yet, so a pairing cannot be opened.'
 
 /** A pairing's state as the screen is shown it: never the viewer's keys. */
+/**
+ * Built field by field (review of #291), so a field added to a pairing's state, such as a
+ * key, reaches the page only when it is added here on purpose.
+ */
 function shown(state: PairingState): PairingShown {
   switch (state.step) {
+    case 'none':
+      return { step: 'none' }
+    case 'waiting':
+    case 'joined':
+      return { step: state.step, pairing: state.pairing, expiresAt: state.expiresAt }
+    case 'code':
+      return { step: 'code', pairing: state.pairing, expiresAt: state.expiresAt, code: state.code }
     case 'confirmed':
       return { step: 'confirmed' }
     case 'closed':
       return { step: 'closed', words: state.words }
-    default:
-      return state
+  }
+}
+
+/**
+ * What a call comes to, or its refusal in words (review of #291). What the pairing, the
+ * stores and `ready` throw is written for the person, so it is said, not passed on as
+ * Electron's "Error invoking remote method".
+ */
+async function inWords<R>(run: () => Promise<R>): Promise<R | { ok: false; words: string }> {
+  try {
+    return await run()
+  } catch (err) {
+    return { ok: false, words: err instanceof Error ? err.message : String(err) }
   }
 }
 
@@ -151,7 +184,30 @@ type Local =
 export function createSharing(options: SharingOptions): Sharing {
   const { keys, viewers, relay, people, connect } = options
   const pair = options.pair ?? ((client: RelayClient) => createDevicePairing({ client }))
-  const exclusive = oneAtATime()
+  const queue = oneAtATime()
+  /**
+   * The last call queued, when it is one a caller may share. Asked again before anything
+   * else is queued, `status` and `poll` answer with the one waiting or running rather than
+   * queue another (review of #291): #40 polls every few seconds, and against a slow relay
+   * those would otherwise pile up and then run one after another.
+   */
+  let shareable: { kind: 'status' | 'poll'; answer: Promise<unknown> } | null = null
+
+  /** One call at a time: settling the list never runs beside a confirmation. */
+  const exclusive = <T>(work: () => Promise<T>): Promise<T> => {
+    shareable = null
+    return queue(work)
+  }
+
+  /** As `exclusive`, answered by the same call already queued when nothing came after it. */
+  const sharedOrQueued = <T>(kind: 'status' | 'poll', work: () => Promise<T>): Promise<T> => {
+    if (shareable?.kind === kind) return shareable.answer as Promise<T>
+    const answer: Promise<T> = queue(work).finally(() => {
+      if (shareable?.answer === answer) shareable = null
+    })
+    shareable = { kind, answer }
+    return answer
+  }
 
   /** The client for the address kept, made once for it: the pairing it holds lives on it. */
   let current: { address: string; client: RelayClient; pairing: DevicePairing } | null = null
@@ -188,13 +244,28 @@ export function createSharing(options: SharingOptions): Sharing {
     const address = relay.address()
     const signer = keys.signer()
     if (address === null || signer === null) return { ready: false, status: { step: 'no-relay' } }
-    // Kept by a build whose rule for an address was not this one's: said, not thrown.
+    // Kept by a build whose rule for an address was not this one's: said, not thrown. A new
+    // one replaces it only while nobody has access (review of #291), so it says which.
     const problem = addressProblem(address)
     if (problem !== null) {
+      if (anyoneKept()) {
+        const words = `${problem} ${RELAY_HELD}`
+        return { ready: false, status: { step: 'will-not-open', words } }
+      }
       const words = `${problem} Set the relay's address again.`
       return { ready: false, status: { step: 'will-not-open', words }, settable: true }
     }
     return { ready: true, address, signer }
+  }
+
+  /** Whether anyone is kept here, confirmed or pending: a viewer at the relay kept now. */
+  const anyoneKept = (): boolean =>
+    (viewers.list()?.length ?? 0) + (viewers.pending()?.length ?? 0) > 0
+
+  /** Whether a pairing is open at the relay: waiting, joined, or showing a code. */
+  const pairingOpen = (): boolean => {
+    const step = current?.pairing.state().step
+    return step === 'waiting' || step === 'joined' || step === 'code'
   }
 
   /** The client for `address`, made once; a new address starts a new one. */
@@ -212,10 +283,10 @@ export function createSharing(options: SharingOptions): Sharing {
    * is dropped, no answer leaves them to be asked again. The share of a pairing still open
    * is left to that pairing.
    */
-  const settle = async (client: RelayClient): Promise<void> => {
+  const settle = async (answer: RelayAnswer | null): Promise<void> => {
     const pending = viewers.pending()
     if (pending === null || pending.length === 0) return
-    const listed = viewersAtRelay(await client.deliveries())
+    const listed = viewersAtRelay(answer)
     if (listed === null) return
     for (const p of pending) {
       if (p.shareId === shareId) continue
@@ -245,7 +316,7 @@ export function createSharing(options: SharingOptions): Sharing {
     return shown(state)
   }
 
-  /** The pairing, where sharing is set up here; throws, in words, where it is not. */
+  /** The pairing, where sharing is set up here; throws, in words `inWords` says, where not. */
   const ready = async (): Promise<DevicePairing> => {
     const here = await local()
     if (!here.ready) {
@@ -259,18 +330,21 @@ export function createSharing(options: SharingOptions): Sharing {
     const here = await local()
     if (!here.ready) return here.status
     const client = clientFor(here.address, here.signer)
-    const enrolled = await client.enrolled()
+    // One read of the relay's viewers says both whether it knows this device and whom it
+    // holds (review of #291): two reads would double the wait, and could disagree.
+    const answer = await client.deliveries()
+    const enrolled = enrolledBy(answer)
     if (enrolled === null) {
       const words = enrolWords('unreachable', client.address, null)
       return { step: 'unreachable', address: here.address, words }
     }
     if (!enrolled) return { step: 'not-enrolled', address: here.address }
-    await settle(client)
+    await settle(answer)
     return { step: 'ready', address: here.address }
   }
 
   return {
-    status: () => exclusive(status),
+    status: () => sharedOrQueued('status', status),
 
     setRelay: (typed) =>
       exclusive(async (): Promise<SetUpResult> => {
@@ -282,10 +356,14 @@ export function createSharing(options: SharingOptions): Sharing {
         // Checked before anything is made: a mistyped address makes no keys.
         const problem = addressProblem(typed)
         if (problem !== null) return { ok: false, words: problem }
-        const anyone = [...(viewers.list() ?? []), ...(viewers.pending() ?? [])]
-        // Asked of the origin it would keep, so the same relay typed again is no change.
-        const same = here.ready && new URL(typed.trim()).origin === here.address
-        if (anyone.length > 0 && !same) return { ok: false, words: RELAY_HELD }
+        // Asked of the origin it would keep, against the one kept, so the same relay typed
+        // again is no change (review of #291).
+        const same = new URL(typed.trim()).origin === relay.address()
+        if (!same) {
+          // Moving would leave the phone waiting at the old relay (review of #291).
+          if (pairingOpen()) return { ok: false, words: PAIRING_OPEN }
+          if (anyoneKept()) return { ok: false, words: RELAY_HELD }
+        }
         try {
           // The keys first, at the start of setting up (KV-280): nothing is kept without them.
           if (keys.status() === 'none') await keys.create()
@@ -308,8 +386,10 @@ export function createSharing(options: SharingOptions): Sharing {
         return { ok: true, status: await status() }
       }),
 
+    // Only read, so not queued behind a call to the relay (review of #291): the list's own
+    // queue keeps a read from meeting its write half-done.
     access: () =>
-      exclusive(async (): Promise<AccessNow> => {
+      (async (): Promise<AccessNow> => {
         const v = await viewers.load()
         const list = viewers.list()
         if (list === null) return { known: false, words: viewersWords(v) }
@@ -323,23 +403,29 @@ export function createSharing(options: SharingOptions): Sharing {
             approvedAt,
           })),
         }
-      }),
+      })(),
 
     pairing: () => (current === null ? { step: 'none' } : shown(current.pairing.state())),
 
     open: () =>
-      exclusive(async () => {
-        const pairing = await ready()
-        const state = await pairing.open()
-        return await kept(state)
-      }),
+      exclusive(() =>
+        inWords(async (): Promise<PairingResult> => {
+          const pairing = await ready()
+          return { ok: true, pairing: await kept(await pairing.open()) }
+        }),
+      ),
 
+    // Moves on the pairing `open` asked the gates for, without asking them again: each
+    // poll would otherwise read the whole history to count its people (review of #291).
+    // `approve` asks them again before anything is kept or confirmed.
     poll: () =>
-      exclusive(async () => {
-        if (current === null) return { step: 'none' } as const
-        const pairing = await ready()
-        return await kept(await pairing.poll())
-      }),
+      sharedOrQueued('poll', () =>
+        inWords(async (): Promise<PairingResult> => {
+          const held = current
+          if (held === null) return { ok: true, pairing: { step: 'none' } }
+          return { ok: true, pairing: await kept(await held.pairing.poll()) }
+        }),
+      ),
 
     approve: (asked) =>
       exclusive(async (): Promise<ApproveResult> => {
@@ -351,24 +437,23 @@ export function createSharing(options: SharingOptions): Sharing {
         ) {
           throw new Error('sharing:approve received a malformed approval.')
         }
-        const pairing = await ready()
-        const viewer: Keys | null = pairing.viewer()
-        if (viewer === null) throw new Error('Nothing to approve: there is no code yet.')
-        // Kept once for this pairing: a confirmation asked again after no answer sends the
-        // same viewer, whatever was typed the second time.
-        if (shareId === null) {
-          const added = await viewers.add({
-            personId: asked.personId,
-            viewer,
-            name: asked.name,
-            painNote: asked.painNote,
-          })
-          if (!added.ok) {
-            return { ok: false, problem: added.problem, words: APPROVAL_PROBLEM[added.problem] }
+        const { personId, name, painNote } = asked
+        const done = await inWords(async (): Promise<ApproveResult> => {
+          const pairing = await ready()
+          const viewer: Keys | null = pairing.viewer()
+          if (viewer === null) throw new Error(NO_CODE)
+          // Kept once for this pairing: a confirmation asked again after no answer sends the
+          // same viewer, whatever was typed the second time.
+          if (shareId === null) {
+            const added = await viewers.add({ personId, viewer, name, painNote })
+            if (!added.ok) {
+              return { ok: false, problem: added.problem, words: APPROVAL_PROBLEM[added.problem] }
+            }
+            shareId = added.viewer.shareId
           }
-          shareId = added.viewer.shareId
-        }
-        return { ok: true, pairing: await kept(await pairing.confirm()) }
+          return { ok: true, pairing: await kept(await pairing.confirm()) }
+        })
+        return 'problem' in done || done.ok ? done : { ...done, problem: null }
       }),
 
     close: (reason) =>
@@ -376,17 +461,24 @@ export function createSharing(options: SharingOptions): Sharing {
         const closes = PAIRING_CLOSES.find((r) => r === reason)
         if (closes === undefined) throw new Error('sharing:closePairing received a malformed reason.')
         // Closing needs nothing set up: a pairing held is always closed when asked.
-        if (current === null) return { step: 'none' } as const
-        return await kept(await current.pairing.close(closes))
+        const held = current
+        if (held === null) return { ok: true, pairing: { step: 'none' } } as const
+        return await inWords(async (): Promise<PairingResult> => ({
+          ok: true,
+          pairing: await kept(await held.pairing.close(closes)),
+        }))
       }),
 
-    holdsViewersFor: (personId) =>
-      exclusive(async () => {
+    whileNoViewers: <T>(personId: string, act: () => Promise<T>) =>
+      exclusive(async (): Promise<WhileNoViewers<T>> => {
         await viewers.load()
         const list = viewers.list()
         const pending = viewers.pending()
-        if (list === null || pending === null) return null
-        return [...list, ...pending].some((v) => v.personId === personId)
+        if (list === null || pending === null) return { done: false, holds: null }
+        if ([...list, ...pending].some((v) => v.personId === personId)) {
+          return { done: false, holds: true }
+        }
+        return { done: true, value: await act() }
       }),
   }
 }

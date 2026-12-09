@@ -2513,8 +2513,14 @@ answer carries a viewer's key.
   - not enrolled
   - ready
 
-  Each step asks the gates again, so a second person added mid-setup stops a pairing
-  from opening. Only "unreachable", "not enrolled" and "ready" ask the relay anything.
+  Each call that opens, keeps or sets up asks the gates again, so a second person added
+  mid-setup stops a pairing from opening or a viewer from being kept. Two do not, on
+  purpose (review of #291): **closing**, since a pairing held must always be closable,
+  and still asks the relay whether a lost confirmation landed; and **polling**, which
+  moves on the pairing that `open` let through rather than read the whole history every
+  few seconds to count its people. Only "unreachable", "not enrolled" and "ready" ask the
+  relay anything, and they ask it once: whether it knows the device and whom it holds
+  are one read of `GET /v1/deliveries`.
 - **The relay's address is sealed with the operating system's own key**, and read only
   when it is, as the list of viewers is. An address edited by hand points the device at
   another relay: one that does not know it, so sharing stops, or one that takes what it
@@ -2524,19 +2530,33 @@ answer carries a viewer's key.
   replaced, rather than lost.
 - **The keys are made when the relay's address is first kept**, the start of setting up
   (KV-280), and only once the address has passed: a mistyped one makes nothing.
-- **The relay changes only while nobody has access from here.** A viewer kept is a viewer
-  at one relay; moving is starting again, which is #45's.
+- **The relay changes only while nobody has access from here, and no pairing is open
+  there.** A viewer kept is a viewer at one relay; moving is starting again, which is
+  #45's. A pairing open at the old relay would leave the phone waiting until it lapsed,
+  so it is closed first (review of #291). An address a later build refuses is said with
+  the way out that fits: set it again while nobody has access, or wait for #45.
 - **One pairing at a time, over the client for the address kept.** Approving a code keeps
   the viewer, pending, before the confirmation is sent, once for that pairing however
   often it is asked again; whatever a call comes to is settled on the list straight away:
   confirmed is marked, closed is dropped. A pending viewer whose pairing is still open is
-  left to it when the rest are settled, since its confirmation may yet land.
-- **One call at a time**, so settling the list never runs beside a confirmation.
-- **Removing a person waits for their shares to end** (above). The refusal says someone
-  can see their check-ins, or that this computer cannot tell.
+  left to it when the rest are settled, since its confirmation may yet land. **Dropped
+  only against the whole of the relay's list** (review of #291): one entry that cannot
+  be read could be the viewer, so the answer is "cannot tell", and nothing is dropped.
+- **One call at a time**, so settling the list never runs beside a confirmation. Reads
+  that ask no relay (who has access, the pairing as it stands) skip the queue, so a slow
+  relay does not hold them; a poll or a status asked while the same one waits, with
+  nothing queued after it, is answered by that one rather than piling up.
+- **Removing a person waits for their shares to end** (above), asked and done in one turn
+  of that queue (review of #291), so no approval for them lands between the two. The
+  refusal says someone can see their check-ins, or that this computer cannot tell. It
+  can wait behind a call to the relay; holding the removal and an approval apart is what
+  the queue is for.
+- **Every refusal comes back in words** (review of #291): `{ ok: false, words }`, with
+  `problem` on an approval when the name or the keys are what to put right. Only a call
+  the screen would never make, one malformed, throws.
 - **Left to #40's screen:** the words and layout, the per-person lock that lifts the
   more-than-one gate, polling every few seconds while a pairing is open, and showing a
-  closed pairing's words rather than a bare failure. README's privacy section is rewritten
+  closed pairing's words. README's privacy section is rewritten
   with it, the first time anyone can make the app send (decided 2026-11-05).
 
 ### The caregiver's client (KV-34)

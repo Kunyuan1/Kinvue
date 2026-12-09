@@ -61,6 +61,7 @@ import { namedResult, shown, type NamedResult, type PeopleNow } from "../shared/
 import type {
   AccessNow,
   ApproveResult,
+  PairingResult,
   PairingShown,
   SetUpResult,
   SharingStatus,
@@ -690,21 +691,20 @@ function registerIpc(
       }
       // KV-290. Not while anyone can see their check-ins, or while that cannot be told:
       // removing them here would leave shares nobody's screen can end. Ending a share
-      // is #45's, at the relay as well as here, and comes first.
-      const holds = await sharing.holdsViewersFor(id);
-      if (holds === true) {
+      // is #45's, at the relay as well as here, and comes first. Asked and removed in one
+      // turn of sharing's queue (review of #291), so no approval lands between the two.
+      const removing = await sharing.whileNoViewers(id, () => store.removePerson(id, new Date()));
+      if (removing.done) return removing.value;
+      if (removing.holds === true) {
         throw new Error(
           "people:remove: someone can see this person's check-ins from this computer. " +
             "Their access has to end first, and nothing has been removed.",
         );
       }
-      if (holds === null) {
-        throw new Error(
-          "people:remove: this computer cannot tell who can see this person's check-ins, " +
-            "so nothing has been removed.",
-        );
-      }
-      return await store.removePerson(id, new Date());
+      throw new Error(
+        "people:remove: this computer cannot tell who can see this person's check-ins, " +
+          "so nothing has been removed.",
+      );
     },
   );
 
@@ -731,15 +731,15 @@ function registerIpc(
   handle("sharing:enrol", (_e, token: unknown): Promise<SetUpResult> => sharing.enrol(token));
   handle("sharing:access", (): Promise<AccessNow> => sharing.access());
   handle("sharing:pairing", (): PairingShown => sharing.pairing());
-  handle("sharing:openPairing", (): Promise<PairingShown> => sharing.open());
-  handle("sharing:pollPairing", (): Promise<PairingShown> => sharing.poll());
+  handle("sharing:openPairing", (): Promise<PairingResult> => sharing.open());
+  handle("sharing:pollPairing", (): Promise<PairingResult> => sharing.poll());
   handle(
     "sharing:approve",
     (_e, asked: unknown): Promise<ApproveResult> => sharing.approve(asked),
   );
   handle(
     "sharing:closePairing",
-    (_e, reason: unknown): Promise<PairingShown> => sharing.close(reason),
+    (_e, reason: unknown): Promise<PairingResult> => sharing.close(reason),
   );
 }
 
@@ -862,7 +862,8 @@ app.whenReady().then(async () => {
     isPerson: async (id) => (await store.people()).some((p) => p.id === id),
   });
   const relayAddress = createRelayAddressStore(join(userData, "relay.json"), cipher);
-  await Promise.all([deviceKeys.load(), viewers.load(), relayAddress.load()]);
+  // Not read here (review of #291): each sharing call reads what it needs, so nothing
+  // waits on a store, or on the operating system's key, before the window opens.
   const sharing = createSharing({
     keys: deviceKeys,
     viewers,

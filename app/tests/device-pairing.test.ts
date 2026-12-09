@@ -745,8 +745,27 @@ describe('the viewers the relay holds (KV-290)', () => {
     expect(viewersAtRelay(ok(200, { viewers: [] }))).toEqual([])
   })
 
-  it('skips an entry that is not a viewer, rather than reading the whole answer as none', () => {
-    expect(viewersAtRelay(ok(200, { viewers: [standing(7), 'x', standing(VIEWER.key)] }))).toEqual([VIEWER.key])
+  // One it cannot read may be the viewer asked about: never read as not held (review of #291).
+  it.each([
+    ['a viewer that is not text', [standing(7), standing(VIEWER.key)]],
+    ['an entry that is not an object', ['x', standing(VIEWER.key)]],
+  ])('gives null when one entry is %s: it cannot tell', (_, viewers) => {
+    expect(viewersAtRelay(ok(200, { viewers }))).toBeNull()
+  })
+
+  it('keeps the code, rather than closing, when a lost confirmation meets a relay entry it cannot read', async () => {
+    const { client } = standIn({
+      openPairing: [opened],
+      pairing: [ok(200, joined()), ok(200, joined(PAIRING.viewerValue))],
+      addPairingValue: [ok(204)],
+      confirmPairing: [ok(404, { error: 'no such pairing' })],
+      deliveries: [ok(200, { viewers: [standing(7)] })],
+    })
+    const { pairing } = pairingOver(client)
+    await pairing.open()
+    await pairing.poll()
+    await pairing.poll()
+    expect(await pairing.confirm()).toMatchObject({ step: 'code' })
   })
 
   it.each([

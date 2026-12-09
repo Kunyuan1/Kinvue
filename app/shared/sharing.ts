@@ -60,9 +60,17 @@ export interface ApprovalAsked {
 /** Why a viewer was not kept, for the person to put right. */
 export type ApprovalRefused = NameProblem | 'keys-held'
 
+/**
+ * A pairing call's answer: the pairing as it now stands, or why the call was refused, in
+ * words for the person. Every sharing call refuses this way (review of #291); only a call
+ * the screen would never make, one malformed, throws.
+ */
+export type PairingResult = { ok: true; pairing: PairingShown } | { ok: false; words: string }
+
+/** As a pairing call, and `problem` says when the name or the keys are what to put right. */
 export type ApproveResult =
   | { ok: true; pairing: PairingShown }
-  | { ok: false; problem: ApprovalRefused; words: string }
+  | { ok: false; problem: ApprovalRefused | null; words: string }
 
 /** A step of setting up that may be refused in words. */
 export type SetUpResult = { ok: true; status: SharingStatus } | { ok: false; words: string }

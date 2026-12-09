@@ -11,6 +11,7 @@ import type {
   ApprovalAsked,
   ApproveResult,
   PairingCloses,
+  PairingResult,
   PairingShown,
   SetUpResult,
   SharingStatus,
@@ -159,17 +160,17 @@ const api = {
   pairing: (): Promise<PairingShown> => ipcRenderer.invoke('sharing:pairing'),
 
   /** Opens a pairing for a phone to join. */
-  openPairing: (): Promise<PairingShown> => ipcRenderer.invoke('sharing:openPairing'),
+  openPairing: (): Promise<PairingResult> => ipcRenderer.invoke('sharing:openPairing'),
 
   /** Moves the pairing on: every few seconds while one is open. */
-  pollPairing: (): Promise<PairingShown> => ipcRenderer.invoke('sharing:pollPairing'),
+  pollPairing: (): Promise<PairingResult> => ipcRenderer.invoke('sharing:pollPairing'),
 
   /** The person's yes once both codes match: who is shared, under what name, with what. */
   approvePairing: (asked: ApprovalAsked): Promise<ApproveResult> =>
     ipcRenderer.invoke('sharing:approve', asked),
 
   /** Closes the pairing as the person says: cancelled, the codes differ, or only the phone has one. */
-  closePairing: (reason: PairingCloses): Promise<PairingShown> =>
+  closePairing: (reason: PairingCloses): Promise<PairingResult> =>
     ipcRenderer.invoke('sharing:closePairing', reason),
 
   /** Returns an unsubscribe function. */

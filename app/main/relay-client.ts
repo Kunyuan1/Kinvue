@@ -342,16 +342,23 @@ function pairingPath(id: string, rest = ''): string {
   return `${ROUTES.pairings}/${id}${rest}`
 }
 
+/**
+ * Whether the relay knows this device, from its answer to GET /v1/deliveries: the viewers
+ * for a device it knows, "not enrolled" for one it does not, and null for any other answer
+ * or none. One reading, so a caller that also wants the viewers asks once (review of #291).
+ */
+export function enrolledBy(answer: RelayAnswer | null): boolean | null {
+  if (answer === null) return null
+  if (answer.status === 200) return true
+  if (answer.status === 401 && errorOf(answer.body) === REFUSED.notEnrolled) return false
+  return null
+}
+
 export function createRelayClient(transport: RelayTransport): RelayClient {
   const { address } = transport
 
-  const enrolled = async (): Promise<boolean | null> => {
-    const answer = await transport.request('GET', ROUTES.deliveries)
-    if (answer === null) return null
-    if (answer.status === 200) return true
-    if (answer.status === 401 && errorOf(answer.body) === REFUSED.notEnrolled) return false
-    return null
-  }
+  const enrolled = async (): Promise<boolean | null> =>
+    enrolledBy(await transport.request('GET', ROUTES.deliveries))
 
   /** A request to a pairing's route; refused, as a rejection, unless `id` is a pairing's id. */
   const atPairing = async (
