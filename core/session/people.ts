@@ -135,11 +135,12 @@ export const comparable = (name: string): string =>
 /**
  * Whether `typed` may name a person beside `others`, and if so the name to
  * store. The rule is about how a name reads, not its bytes: two buttons a
- * person picks themselves from must never read the same (KV-18).
+ * person picks themselves from must never read the same (KV-18). The same
+ * rule names a person's viewers among themselves (KV-286).
  */
 export function checkName(
   typed: string,
-  others: readonly Person[],
+  others: readonly Pick<Person, 'name'>[],
 ): { ok: true; name: string } | { ok: false; problem: NameProblem } {
   const name = normalName(typed)
   if (name === '') return { ok: false, problem: 'empty' }

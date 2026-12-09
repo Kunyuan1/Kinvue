@@ -184,10 +184,16 @@ app/                     the desktop app (its package is still named `kinvue`, b
     device-pairing.ts    the device's half of a pairing: the commitment kept, the
                          reveal checked, the code derived, closed on a mismatch or a
                          stall; nothing calls it yet (KV-283, #40)
+    device-viewers.ts    who has access: each viewer the person approved, for whom,
+                         under what name, with which grants, since when; kept
+                         before the relay confirms, shared with only after;
+                         sealed under the OS's own key and read only then, never
+                         written over a file that will not open; nothing calls
+                         it yet (KV-286, #40)
     device-keys.ts       the check-in device's own keys: made when asked, sealed, never
                          plain, written once and never replaced; signs for the relay
                          client without handing them out (KV-280, KV-282, #40)
-    one-at-a-time.ts     the queue the key stores' writes take turns in
+    one-at-a-time.ts     the queue the key and viewer stores' writes take turns in
     vitals.ts            SmartSpectra capture → one Vitals object   ← KV-1, highest risk.
                          The only module that imports the SDK; what is worth testing is
                          split out of it, beside it:

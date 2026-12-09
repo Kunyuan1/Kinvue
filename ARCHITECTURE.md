@@ -1512,7 +1512,10 @@ one person, `demo-margaret`, whose name is the demo's even where the check-ins a
 - **Many-to-many, from the device's side.** Each person has their own viewers, and one
   viewer may follow several people — every share approved by that person, at the
   device, on its own (KV-31, #40, #42). Nothing built here assumes one person per
-  computer or one viewer per person.
+  computer or one viewer per person. **Each share is a key pair of its own** (KV-286,
+  review of #287): the relay holds viewers by their keys and knows no person, so a
+  caregiver following two people on one computer pairs twice, and their app (#42) makes
+  a key pair for each, and tells them apart by the label it keeps for each.
 - **A viewer names the people they follow themselves.** The name stays on the computer,
   so a viewer following several people needs another way to tell them apart (review of
   #199). It is the viewer's own label, given in their app when the share is paired —
@@ -2404,6 +2407,77 @@ would put that out of reach, but with a short margin for the check T3 and T13 re
   pairing, so it says nothing, while the phone is told that pairing has closed. #42's
   words for that 404 have to fit a household that only restarted the device, and #40's
   screen should not show a pairing it no longer holds.
+
+**Who has access, as the device keeps it (KV-286).** Built 2026-12-08, ahead of #40's
+screen (`app/main/device-viewers.ts`). A confirmed pairing ends with the viewer's two
+keys; this is where they are kept, with what KV-31 says the person must be able to read:
+who, for whom, what they get, and since when. #40's list, #41's outbox and #45's
+revocation read this one record, and the device seals to nobody it does not hold.
+
+- **Each viewer is kept with:**
+  - a share id of its own (`toShared`'s `shareId`, a random UUID, never the person's id)
+  - the person shared
+  - the viewer's two keys
+  - the name the person gave them, held to `checkName` among that person's viewers
+  - whether the pain note is on for them (KV-32, T11)
+  - when they were approved
+  - whether the relay has confirmed them
+  `sharingWith` gives the `Viewer` that `toShared` and `shareSet` take, so the grants are
+  read from one place, and a `per-viewer` field added to the share tables does not compile
+  there until each viewer records whether they have it. It refuses a viewer not yet
+  confirmed.
+- **Sealed with the operating system's own key, never plain, and read only when it is**,
+  for the keys' reason (KV-231): a list anyone could write adds a viewer by a hand edit.
+  Where the operating system holds no key none is kept, as no keys are made, and a file
+  found there is not read; until its key is on disk nobody is added. **On Linux a seal
+  marked `v10` is refused** (`sealedWithKey`, review of #287): Chromium's key store
+  opens it with the fixed key `basic_text` uses, whatever backend is selected, so anyone
+  who can write the file could have made it. Only the keyring's `v11` is read, and
+  nothing is written that would not be. That is from Chromium's OSCrypt source, not
+  measured here. **The device's keys file (KV-280) has the same gap**, older than this,
+  and is a ticket of its own; the history's reads are left as they are, since a forged
+  history misleads only its own reader.
+- **Kept beside the history, never in an export.** A replacement device starts fresh, and
+  each viewer is approved again at it (KV-33, T14).
+- **Written whole on each change, and held only once written** (`replaceFile`): a write
+  that fails leaves the list as it was, and starts reading the disk again (review of
+  #287), so the list cannot be told only until that read lands.
+- **Kept before the relay confirms, and shared with only after** (review of #287). The
+  screen keeps the viewer (`add`, `confirmed: false`), sends the confirmation, and marks
+  them confirmed once the relay has taken it (`confirm`); one the relay refused is
+  dropped (`drop`). Until confirmed a viewer is on neither the list (`list`) nor what
+  is sealed to (`sharingWith`), and their keys and name are held, since the relay may
+  have taken them. So neither order leaves the two disagreeing: a confirmation refused
+  leaves a pending entry to drop, and a crash between the relay's answer and the write
+  leaves one to settle. **#40 settles them** when the screen opens, against the relay's
+  viewers (`GET /v1/deliveries`, as KV-283 reads a lost confirmation): listed is
+  confirmed, not listed is dropped, no answer is asked again. A confirmed viewer is never
+  dropped here: ending a share is #45's, at the relay as well.
+- **Only for a person on this computer's list now** (review of #287). The store asks the
+  history (`isPerson`) as a viewer is added, so nobody is kept for an id that never was a
+  person, or for one removed while the approval screen was open. **A person removed with
+  viewers kept** leaves shares nobody's screen can end: #45 ends each of a person's shares,
+  at the relay and here, before the person goes, and until it does the removal path
+  should refuse a person who has viewers (#40 wires it).
+- **A file that will not open is kept, and never replaced here.** Writing a new list over
+  it would forget viewers the relay still delivers to, with nobody able to see them or end
+  their access. So nobody is added over it, and the list says it cannot tell who has
+  access rather than that nobody does; #40's screen must say so in those words, not show
+  an empty list.
+- **Read whole or not at all** (KV-181's habit): one entry that is not a viewer, or two
+  with the same share id or a key in common, and the file is not one this app wrote. A
+  name and a person id are read only as text, so a rule that moved between builds does
+  not cost the person their list, as it does not cost a person their name (review of
+  #200; the person id in review of #287). The stricter rules hold when a viewer is added.
+- **One key pair is one share.** Keys already on the list, confirmed or pending, in
+  either place and for any person, are refused, as the relay refuses to confirm keys that
+  are a viewer's already (`takenBy`). The rule is the relay's key model, which knows no
+  person, and the device holds the same one because its file does. It is not one phone
+  per person: KV-18's many-to-many is a caregiver pairing once for each person they
+  follow, with a key pair for each (review of #287). The refusal says that, and does not
+  say the phone already sees these check-ins: it may be another person's share.
+- **Not here:** removing a confirmed viewer (#45), and each viewer's stream number and
+  last envelope (#41).
 
 ### The caregiver's client (KV-34)
 
@@ -3370,7 +3444,7 @@ to check a card against. Integrity is protected as deliberately as confidentiali
 | T8 | The renderer is compromised (a bug, a malicious dependency) and reaches the camera, the key's use or the history | Malicious code in the page | Sandbox, one page, IPC answered only for it, every handler through one checked wrapper, enforced by lint (KV-29). | #29 | Done |
 | T9 | A malicious release reaches installs through the update channel or a dependency | Supply-chain attacker | **Today:** Electron and the SDK pinned exactly, each bump alone and launched before merge (KV-131, KV-145). **Decided (KV-19):** installers signed with Microsoft's Artifact Signing from a release workflow whose credentials never reach a developer's machine, and updates installed only when signed by the publisher the running app was built to trust — a name the release build refuses to leave empty, since without it the updater checks nothing; a build that is not signed never updates itself, by a build-time flag only the signing workflow sets. **Not yet:** building that (#19), deferred by the owner on 2026-10-11, and since KV-35 a public release is a tripwire; which dependencies may run install scripts (#147); and the caregiver app's native shell and its plugins — code on the phone holding the viewer's keys — pinned and reviewed, with its web code kept in the signed bundle (KV-34, #179). | #19, #147, #179 | Partly done; decided on #19, deferred; open on #147, #179 |
 | T10 | **The SDK's own traffic reveals the routine:** the licence meter carries each session's times and per-metric datapoint counts to the vendor, today, whatever Kinvue builds | The SDK vendor; whoever breaches it | Not mitigable in the app: a capture cannot run without it (KV-65). Established from the runtime's own schema, not by decrypting the traffic; *when* each report is sent is only partly known, but a report carrying the session's times says when the check-in happened whenever it arrives. `README.md` says so. Under KV-19 each household registers its own key, so the meter arrives under that household's registration rather than pooled under a developer's: the vendor can tie the routine to a named account (review of #192). Under KV-35's scope the vendor's terms are the household's own, accepted by whoever registered; the person measured is someone else, and no screen tells them what the meter reports — telling them at the device is owed, and not yet built. | #19, #35 | **Accepted, disclosed in the docs only; telling the person measured is open (KV-35)** |
-| T11 | The pain note, the most personal field, reaches people the person did not mean it for | Any viewer | Off by default; turned on per viewer by the person; the note field says who will read it as they type (KV-32). | #31, #37, #40 | Decided |
+| T11 | The pain note, the most personal field, reaches people the person did not mean it for | Any viewer | Off by default; turned on per viewer by the person; the note field says who will read it as they type (KV-32). The grant is kept with each viewer on the device, sealed, and read by `toShared` from there (KV-286). | #31, #37, #40, #286 | Decided; the grant's keeping built (KV-286) |
 | T12 | Data the person deleted, or withdrew, survives elsewhere | Any copy holder | Deletion travels as a tombstone; a revoked viewer's app deletes its copy on next contact, and one that never reconnects keeps it — a limit; partial deletion is tested as a flow because it looks like success. | #21, #45, #175 | Decided (KV-21: a tombstone wins over a copy coming back through restore or sync); #21, #45 to build. A rollback of the store file restores records and tombstones together — T7's limit |
 | T13 | **A delivered card is altered, fabricated, replayed or dropped**, so a viewer reads a day that did not happen, or misses one that did | The relay; a network attacker; whoever breaches the relay | A per-viewer envelope — viewer id, stream number, previous envelope's hash, record — signed by the check-in device (Ed25519) and verified on the viewer's device before it is shown, so drops, renumbering, replays and reordering show, and a gap is shown as one (with #44); the pairing code derived from all four public keys; the daily summary composed from verified records only (KV-33). **Rests on the check-in device's signing key**, which is protected only as T7's data is: malware running as the person can sign forgeries. **Kept (KV-231):** in the main process, encrypted with `safeStorage`, never in an export; sharing is not offered where the operating system holds no key. The pairing commits before it reveals (KV-276), so its six-digit code leaves a relay in the middle one guess in a million per pairing; each further guess costs a pairing the household opens. A miss shows as two codes that differ, or as a pairing that stalls once the viewer could show its code, and #40 closes either and says so (review of #279). | #33, #39, #40, #42, #43, #175, #231, #276 | Decided; rests on #175 |
 | T14 | **The check-in device is lost, broken, wiped or replaced**, and with it every share's authority: nothing can be revoked, and the person cannot see who still holds their check-ins | Accident; theft | A printed recovery card that can see who has access and end every share, never approve anyone new; using it is delayed 72 hours and announced to every viewer, and can be cancelled from the check-in device if it still exists, so a card misused to cut the person off alerts every caregiver instead of silencing them (KV-33). A replacement device starts fresh, each viewer approved again at it. **The history is recovered only if it was exported:** a restored export brings back the history and its baseline as of that export (KV-21); without one it goes with the device — a backup of the encrypted file cannot be read under another account or on another machine (KV-175) — and the baseline restarts from zero. | #33, #40, #45, #21 | Decided; #40, #45 to build; history loss a limit, unless exported (KV-21) |

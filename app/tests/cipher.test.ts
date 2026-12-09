@@ -8,6 +8,7 @@ import {
   osCipher,
   protectionOf,
   reachable,
+  sealedWithKey,
   type SafeStorageLike,
 } from '../main/cipher'
 import {
@@ -77,6 +78,29 @@ describe('osCipher', () => {
     expect(osCipher(storage(), 'darwin', async () => true).lockedLooksLikeForeign).toBe(true)
     expect(osCipher(storage(), 'win32', async () => true).lockedLooksLikeForeign).toBe(false)
     expect(osCipher(storage(), 'linux', async () => true).lockedLooksLikeForeign).toBe(false)
+  })
+})
+
+describe('sealedWithKey: a seal only this account could make (review of #287)', () => {
+  const marked = (prefix: string): string => Buffer.from(`${prefix}ciphertext`).toString('base64')
+
+  it('on Linux takes the keyring’s v11, and never v10, which any install opens', () => {
+    expect(sealedWithKey(marked('v11'), 'linux')).toBe(true)
+    expect(sealedWithKey(marked('v10'), 'linux')).toBe(false)
+    expect(sealedWithKey(marked(''), 'linux')).toBe(false)
+    expect(sealedWithKey(marked('v1'), 'linux')).toBe(false)
+  })
+
+  it('takes every seal on Windows and macOS, where the key is the account’s', () => {
+    for (const platform of ['win32', 'darwin'] as const) {
+      expect(sealedWithKey(marked('v10'), platform)).toBe(true)
+    }
+  })
+
+  it('is what osCipher answers, on its own platform', () => {
+    expect(osCipher(storage(), 'linux', async () => true).keyed(marked('v10'))).toBe(false)
+    expect(osCipher(storage(), 'linux', async () => true).keyed(marked('v11'))).toBe(true)
+    expect(osCipher(storage(), 'win32', async () => true).keyed(marked('v10'))).toBe(true)
   })
 })
 

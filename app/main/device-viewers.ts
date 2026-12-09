@@ -1,0 +1,437 @@
+import { randomUUID } from 'node:crypto'
+import { mkdir, readFile } from 'node:fs/promises'
+import { dirname } from 'node:path'
+import {
+  checkName,
+  DEMO_PERSON_ID,
+  MAX_NAME_LENGTH,
+  type NameProblem,
+} from '@kinvue/core/session/people'
+import { keepToOwnUser, OWN_USER_ONLY, replaceFile } from '@kinvue/core/session/replace'
+import type { Viewer } from '@kinvue/core/share'
+import { isKey, isObject, type Keys } from '@kinvue/core/sync/protocol'
+import type { TrustCipher } from './cipher'
+import { oneAtATime } from './one-at-a-time'
+
+/**
+ * The check-in device's record of who has access (KV-286): each viewer the person
+ * approved here, for whom, under what name, with which grants, and since when. The list
+ * of who has access (#40), the outbox (#41) and revocation (#45) all read this one record,
+ * and the device seals to nobody it does not hold (KV-31, KV-33).
+ *
+ * - **Kept in the main process, in a file of its own** beside the history and the keys,
+ *   never sent to the page and never in an export: a replacement device starts fresh,
+ *   and each viewer is approved again at it (KV-33, T14). Nothing here has an IPC handler.
+ * - **Never written plain, and never read unless sealed with the operating system's own
+ *   key**, for the reason the keys are not written plain (KV-231): a list anyone could write
+ *   adds a viewer by a hand edit, and the person would see it only by reading the list.
+ *   Where the operating system holds no key no list is kept or read, and sharing is not
+ *   offered; until its key is on disk nobody is added. On Linux a seal under the fixed key
+ *   any install opens is refused (`sealedWithKey`, review of #287).
+ * - **Written whole on each change, and held only once written** (`replaceFile`): a write
+ *   that fails leaves the list as it was, here and on disk.
+ * - **A file that will not open is kept, and never replaced here.** Writing a new list over
+ *   it would forget viewers the relay still delivers to, with nobody able to see them or
+ *   end their access. So nobody is added over it, and `list` says it cannot tell rather
+ *   than that nobody has access. A locked one is read again each time it is asked for.
+ * - **Kept before the relay confirms, and shared with only after** (review of #287). A
+ *   viewer is written `confirmed: false` before the confirmation is sent, and marked
+ *   confirmed once the relay has taken it. Until then it is on neither the list nor the
+ *   outbox's (`list`, `sharingWith`), and one the relay did not take is dropped. So
+ *   neither a refused confirmation nor a write that fails after one leaves the device and
+ *   the relay disagreeing: a pending viewer left by a crash is settled against the relay's
+ *   viewers when the screen opens (#40).
+ * - **Read whole or not at all**, as the history is (KV-181): one entry that is not a
+ *   viewer, or two with the same keys or share id, and the file is not one this app wrote.
+ *
+ * Takes the cipher rather than building it, so the rules are tested in plain node with a
+ * stand-in, as `device-keys.ts`'s are.
+ */
+
+/** One viewer the person approved on this device. */
+export interface ApprovedViewer {
+  /**
+   * The id the person is known by in this share: `toShared`'s `shareId`, so a viewer
+   * never learns the local one. A random UUID, one for each viewer.
+   */
+  shareId: string
+  /** Whose check-ins are shared: a person's id, never the demo's. */
+  personId: string
+  /** The viewer's two public keys, as the pairing confirmed them (KV-283). */
+  viewer: Keys
+  /** What the person calls them on the list, held to `checkName` when given. */
+  name: string
+  /** Whether the person turned the pain note on for them (KV-32): off until they do. */
+  painNote: boolean
+  /** When the person approved them: "since when", on the list (KV-31). */
+  approvedAt: string
+  /**
+   * Whether the relay has confirmed them (review of #287). Kept before the confirmation is
+   * sent, and never listed or sent anything until it is.
+   */
+  confirmed: boolean
+}
+
+/** What the person decided on the approval screen, for a viewer whose pairing confirmed. */
+export interface Approval {
+  personId: string
+  viewer: Keys
+  name: string
+  painNote: boolean
+}
+
+/**
+ * Where the list stands:
+ * - `unread`: the file not read yet; `load` reads it.
+ * - `ready`: read, or there is none and a list can be kept; `list` gives it.
+ * - `not-yet`: none, and the operating system's key is not on disk yet; asked again later.
+ * - `no-key-store`: none, and the operating system holds no key here, so none is kept.
+ * - `locked`: a file, and the key store out of reach now, or on macOS perhaps a Keychain
+ *   prompt dismissed; kept, and read again when next asked.
+ * - `unreadable`: a file the key store answered for and would not open, or not one this
+ *   app wrote; kept as it is, and never replaced here.
+ */
+export type ViewersStatus = 'unread' | 'ready' | 'not-yet' | 'no-key-store' | 'locked' | 'unreadable'
+
+/** Why a viewer was not added, for the person to put right: their name's problems, or a share's keys already held. */
+export type ApprovalProblem = NameProblem | 'keys-held'
+
+export type ApprovalResult =
+  | { ok: true; viewer: ApprovedViewer }
+  | { ok: false; problem: ApprovalProblem }
+
+/** What each problem says, beside the name field on the approval screen. */
+export const APPROVAL_PROBLEM: Record<ApprovalProblem, string> = {
+  empty: 'A name is needed, so the list says who this is.',
+  'too-long': `A name can be up to ${String(MAX_NAME_LENGTH)} characters.`,
+  invisible: 'That name has a character in it that does not show. Try typing it again.',
+  taken: 'Someone who sees these check-ins already has that name. Try another, such as a surname.',
+  // Not "can already see check-ins": the keys may be another person's share (review of #287).
+  'keys-held':
+    'That pairing is already on this computer’s list, so it was not added again. A caregiver ' +
+    'who follows more than one person here pairs once for each.',
+}
+
+export interface ViewerStore {
+  /**
+   * Reads the file, once it is there to read: again only while `locked`, or after an
+   * `add` that failed. Never throws: what it found is the status.
+   */
+  load(): Promise<ViewersStatus>
+  status(): ViewersStatus
+  /**
+   * Copies of the confirmed viewers, oldest first: who has access. Null while the list cannot be told:
+   * unread, locked or unreadable. Never an empty list then, which would say nobody has
+   * access when nobody can say who does. After an `add` whose write failed it is null
+   * until the file is read again, which that failure starts (review of #287).
+   */
+  list(): ApprovedViewer[] | null
+  /**
+   * Copies of the viewers kept and not yet confirmed at the relay, oldest first, or null
+   * while the list cannot be told: what the screen settles against the relay (#40).
+   */
+  pending(): ApprovedViewer[] | null
+  /**
+   * Keeps a viewer the person approved, not yet confirmed, written before it is held: done
+   * before the confirmation is sent. A name that does not hold, or keys already a share's,
+   * is a problem to show; a list that cannot be kept, an approval that is not one, or a
+   * key store that will not seal, throws, and nothing is written.
+   */
+  add(approval: Approval): Promise<ApprovalResult>
+  /**
+   * Marks a pending viewer confirmed, once the relay has taken the confirmation: from then
+   * on it is listed and sent to. Throws, writing nothing, for a share id not pending here.
+   */
+  confirm(shareId: string): Promise<ApprovedViewer>
+  /**
+   * Removes a pending viewer the relay did not confirm, and does nothing for a share id not
+   * kept, so settling against the relay can be asked twice. Throws, writing nothing, for a
+   * confirmed one: ending a share is #45's, at the relay as well as here.
+   */
+  drop(shareId: string): Promise<void>
+}
+
+const FILE_VERSION = 1
+
+/**
+ * What `toShared` and `shareSet` take for `approved`: grants read from one place. A
+ * `per-viewer` field added to the share tables does not compile here until a viewer
+ * records whether they have it.
+ */
+export function sharingWith(approved: ApprovedViewer): Viewer {
+  // Thrown, not skipped: a caller sealing to a pending viewer has the list wrong (review of #287).
+  if (!approved.confirmed) throw new Error('That viewer is not confirmed, so nothing is sent to them.')
+  return { shareId: approved.shareId, painNote: approved.painNote }
+}
+
+/** A person's id as the history keeps one: text with no blank ends, and never the demo's. */
+const isPersonId = (id: unknown): id is string =>
+  typeof id === 'string' && id !== '' && id.trim() === id && id !== DEMO_PERSON_ID
+
+/** Two keys, and two different ones: a viewer's signing and receiving keys are never one. */
+const isKeys = (value: unknown): value is Keys =>
+  isObject(value) && isKey(value.key) && isKey(value.receiveKey) && value.key !== value.receiveKey
+
+const isTime = (value: unknown): value is string =>
+  typeof value === 'string' && !Number.isNaN(Date.parse(value))
+
+/**
+ * `value` as a viewer, or null unless it is one, every field checked (KV-181's habit). Its
+ * name and its person only as text: whether each holds is checked when it is given, and a
+ * rule that moved between builds is no reason to lose who has access (review of #200, and
+ * of #287 for the person).
+ */
+function viewerIn(value: unknown): ApprovedViewer | null {
+  if (!isObject(value)) return null
+  const { shareId, personId, viewer, name, painNote, approvedAt, confirmed } = value
+  if (typeof shareId !== 'string' || shareId === '' || shareId.trim() !== shareId) return null
+  if (typeof personId !== 'string' || personId === '' || !isKeys(viewer)) return null
+  if (typeof name !== 'string' || typeof painNote !== 'boolean' || !isTime(approvedAt)) {
+    return null
+  }
+  if (typeof confirmed !== 'boolean') return null
+  return {
+    shareId,
+    personId,
+    viewer: { key: viewer.key, receiveKey: viewer.receiveKey },
+    name,
+    painNote,
+    approvedAt,
+    confirmed,
+  }
+}
+
+/** Whether any two of `viewers` share a share id, or either of their keys. */
+function overlaps(viewers: readonly ApprovedViewer[]): boolean {
+  const ids = new Set(viewers.map((v) => v.shareId))
+  const keys = new Set(viewers.flatMap((v) => [v.viewer.key, v.viewer.receiveKey]))
+  return ids.size !== viewers.length || keys.size !== viewers.length * 2
+}
+
+/** The viewers in what a list file's seal opened to, or null when it is not a list. */
+function viewersIn(opened: string): ApprovedViewer[] | null {
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(opened)
+  } catch {
+    return null
+  }
+  if (!isObject(parsed) || !Array.isArray(parsed.viewers)) return null
+  const viewers: ApprovedViewer[] = []
+  for (const item of parsed.viewers) {
+    const viewer = viewerIn(item)
+    if (viewer === null) return null
+    viewers.push(viewer)
+  }
+  return overlaps(viewers) ? null : viewers
+}
+
+const copyOf = (v: ApprovedViewer): ApprovedViewer => ({ ...v, viewer: { ...v.viewer } })
+
+/** Why `add` will not keep a viewer, by status. */
+function refusal(status: Exclude<ViewersStatus, 'ready'>): string {
+  switch (status) {
+    case 'not-yet':
+      return "The operating system's key is not saved yet, so nobody can be added."
+    case 'no-key-store':
+      return 'This computer keeps no key for the app, so it does not share, and nobody can be added.'
+    case 'locked':
+      return 'The list of who has access could not be read just now, so nobody was added.'
+    case 'unread':
+      return 'The list of who has access has not been read yet, so nobody was added.'
+    case 'unreadable':
+      return (
+        'The list of who has access will not open here. It is kept as it is, and nobody ' +
+        'can be added over it.'
+      )
+  }
+}
+
+/** The key store refused to seal: nothing was written. */
+const NOT_SEALED = 'The key store could not be reached, so nobody was added.'
+
+/** What the store asks of the rest of the app. */
+export interface ViewerStoreOptions {
+  /**
+   * Whether `personId` is a person on this computer's list now (review of #287): the
+   * history's `people()`, asked as a viewer is added, so nobody is kept for a person who
+   * never was one or was removed while the approval screen was open.
+   */
+  isPerson(personId: string): Promise<boolean>
+  now?: () => Date
+}
+
+export function createViewerStore(
+  path: string,
+  cipher: TrustCipher,
+  { isPerson, now = () => new Date() }: ViewerStoreOptions,
+): ViewerStore {
+  /** What the file held when last read: not read yet, nothing, kept unread, or the list. */
+  let found: 'unread' | 'nothing' | 'locked' | 'unreadable' | ApprovedViewer[] = 'unread'
+  let reading: Promise<ViewersStatus> | null = null
+  // Each add checks the list it writes over: one at a time.
+  const exclusive = oneAtATime()
+
+  const status = (): ViewersStatus => {
+    if (found === 'unread' || found === 'locked' || found === 'unreadable') return found
+    if (found !== 'nothing') return 'ready'
+    if (!cipher.holdsKey) return 'no-key-store'
+    return cipher.encrypts ? 'ready' : 'not-yet'
+  }
+
+  /** What the file at `path` holds, as `found` keeps it. Never throws. */
+  const read = async (): Promise<typeof found> => {
+    // A temporary file a crash left removed, and the file made its own user's (KV-257).
+    const said = await keepToOwnUser(path)
+    if (said !== null) console.error(said)
+    let text: string
+    try {
+      text = await readFile(path, 'utf8')
+    } catch (err) {
+      const code = (err as { code?: unknown }).code
+      if (code === 'ENOENT') return 'nothing'
+      if (code === 'EISDIR' || code === 'ENOTDIR') return 'unreadable'
+      return 'locked'
+    }
+    let file: unknown
+    try {
+      file = JSON.parse(text)
+    } catch {
+      return 'unreadable'
+    }
+    if (!isObject(file) || file.version !== FILE_VERSION || typeof file.sealed !== 'string') {
+      return 'unreadable'
+    }
+    // Opened only under a key anyone could not seal with (review of #287): with none held
+    // here, or a seal any install opens, the file is not one to trust, and it is kept.
+    if (!cipher.holdsKey || !cipher.keyed(file.sealed)) return 'unreadable'
+    if (!cipher.available()) return 'locked'
+    let opened: string
+    try {
+      opened = cipher.open(file.sealed)
+    } catch {
+      // On macOS a dismissed Keychain prompt fails like a key that is not ours: read as
+      // locked there, and asked again, since nothing here replaces it.
+      return cipher.lockedLooksLikeForeign ? 'locked' : 'unreadable'
+    }
+    return viewersIn(opened) ?? 'unreadable'
+  }
+
+  const load = (): Promise<ViewersStatus> => {
+    if (reading !== null) return reading
+    if (found !== 'unread' && found !== 'locked') return Promise.resolve(status())
+    reading = read().then((what) => {
+      found = what
+      reading = null
+      return status()
+    })
+    return reading
+  }
+
+  const held = (): ApprovedViewer[] | null =>
+    typeof found === 'object' ? found : found === 'nothing' ? [] : null
+
+  /** The list as it stands, once it can be changed; throws, in words, while it cannot. */
+  const changeable = async (): Promise<ApprovedViewer[]> => {
+    await load()
+    const standing = status()
+    if (standing !== 'ready') throw new Error(refusal(standing))
+    return held() ?? []
+  }
+
+  /** `after` sealed and written whole, then held: on any failure, nothing held changes. */
+  const write = async (after: ApprovedViewer[]): Promise<void> => {
+    // Asked before sealing, so a key store out of reach is said in words.
+    if (!cipher.available()) throw new Error(NOT_SEALED)
+    let sealed: string
+    try {
+      sealed = cipher.seal(JSON.stringify({ viewers: after }))
+    } catch {
+      throw new Error(NOT_SEALED)
+    }
+    // Never written in a form it would refuse to read (review of #287).
+    if (!cipher.keyed(sealed)) throw new Error(NOT_SEALED)
+    const text = JSON.stringify({ version: FILE_VERSION, sealed })
+    try {
+      await mkdir(dirname(path), { recursive: true })
+      // Its own user's from before a byte is in it (KV-257), flushed, then renamed.
+      await replaceFile(path, text, OWN_USER_ONLY)
+    } catch (err) {
+      // What is on disk now is read again before anything else is decided, and the
+      // reading starts here (review of #287): until it lands the list cannot be told,
+      // and nothing else would start it.
+      found = 'unread'
+      void load()
+      throw err
+    }
+    found = after
+  }
+
+  const where = (confirmed: boolean) => (): ApprovedViewer[] | null =>
+    held()
+      ?.filter((v) => v.confirmed === confirmed)
+      .map(copyOf) ?? null
+
+  return {
+    load,
+    status,
+    list: where(true),
+    pending: where(false),
+
+    add: (approval) =>
+      exclusive(async () => {
+        const before = await changeable()
+        const { personId, viewer, painNote } = approval
+        if (!isPersonId(personId)) throw new Error('That is not a person whose check-ins can be shared.')
+        if (!isKeys(viewer)) throw new Error("That is not a viewer's keys.")
+        if (typeof painNote !== 'boolean') throw new Error('Whether the pain note is shared is not said.')
+        // Checked here, so a caller that sends none is told so, not `normalize` failing (review of #287).
+        if (typeof approval.name !== 'string') throw new Error('That is not a name.')
+        if (!(await isPerson(personId))) {
+          throw new Error("That person is not on this computer's list now, so nobody was added.")
+        }
+        // Either key, in either place, whoever it was approved for: one key pair is one share,
+        // as the relay holds it (`takenBy`), so a caregiver following two people here pairs
+        // twice, with two pairs (KV-18's many-to-many; review of #287).
+        const keys = new Set(before.flatMap((v) => [v.viewer.key, v.viewer.receiveKey]))
+        if (keys.has(viewer.key) || keys.has(viewer.receiveKey)) {
+          return { ok: false, problem: 'keys-held' }
+        }
+        // Told apart among this person's viewers, as people are among themselves (KV-18).
+        const named = checkName(approval.name, before.filter((v) => v.personId === personId))
+        if (!named.ok) return named
+        const added: ApprovedViewer = {
+          shareId: randomUUID(),
+          personId,
+          viewer: { key: viewer.key, receiveKey: viewer.receiveKey },
+          name: named.name,
+          painNote,
+          approvedAt: now().toISOString(),
+          confirmed: false,
+        }
+        await write([...before, added])
+        return { ok: true, viewer: copyOf(added) }
+      }),
+
+    confirm: (shareId) =>
+      exclusive(async () => {
+        const before = await changeable()
+        const at = before.findIndex((v) => v.shareId === shareId && !v.confirmed)
+        const was = before[at]
+        if (was === undefined) throw new Error('That viewer is not waiting to be confirmed here.')
+        const made: ApprovedViewer = { ...was, confirmed: true }
+        await write(before.map((v, i) => (i === at ? made : v)))
+        return copyOf(made)
+      }),
+
+    drop: (shareId) =>
+      exclusive(async () => {
+        const before = await changeable()
+        const was = before.find((v) => v.shareId === shareId)
+        if (was === undefined) return
+        // Ending a confirmed share is revocation: at the relay as well as here (#45).
+        if (was.confirmed) throw new Error('That viewer is confirmed: ending their access is not done here.')
+        await write(before.filter((v) => v !== was))
+      }),
+  }
+}
