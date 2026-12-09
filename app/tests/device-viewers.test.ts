@@ -438,7 +438,8 @@ describe('where no list can be kept', () => {
   it('writes nothing it would refuse to read: a seal anyone could make (review of #287)', async () => {
     const path = await listPath()
     const store = createViewerStore(path, cipher('ours', { unkeyed: true }), { isPerson })
-    await expect(store.add(approval())).rejects.toThrow('could not be reached')
+    // Said as what happened: the store was reached, and sealed under the wrong key (review of #289).
+    await expect(store.add(approval())).rejects.toThrow("sealed the list under a fixed key, not this computer's own")
     expect(await exists(path)).toBe(false)
     expect(store.list()).toEqual([])
   })

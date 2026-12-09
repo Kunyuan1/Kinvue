@@ -250,6 +250,14 @@ function refusal(status: Exclude<ViewersStatus, 'ready'>): string {
 /** The key store refused to seal: nothing was written. */
 const NOT_SEALED = 'The key store could not be reached, so nobody was added.'
 
+/**
+ * The key store was reached, and sealed under a key any Linux install opens: nothing was
+ * written, and said as its own refusal, not as a store out of reach (review of #289).
+ */
+const NOT_KEYED =
+  "This computer's key store sealed the list under a fixed key, not this computer's own, " +
+  'so nobody was added.'
+
 /** What the store asks of the rest of the app. */
 export interface ViewerStoreOptions {
   /**
@@ -353,7 +361,7 @@ export function createViewerStore(
       throw new Error(NOT_SEALED)
     }
     // Never written in a form it would refuse to read (review of #287).
-    if (!cipher.keyed(sealed)) throw new Error(NOT_SEALED)
+    if (!cipher.keyed(sealed)) throw new Error(NOT_KEYED)
     const text = JSON.stringify({ version: FILE_VERSION, sealed })
     try {
       await mkdir(dirname(path), { recursive: true })
