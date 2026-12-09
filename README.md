@@ -179,21 +179,27 @@ app/                     the desktop app (its package is still named `kinvue`, b
                          (KV-231, #41, KV-282)
     relay-client.ts      the device's requests to the relay, signed through the key
                          store, HTTPS off this computer; enrolment with the
-                         household's token, and what each refusal says; nothing
-                         calls it yet (KV-282, #40)
+                         household's token, and what each refusal says
+                         (KV-282, #40)
     device-pairing.ts    the device's half of a pairing: the commitment kept, the
                          reveal checked, the code derived, closed on a mismatch or a
-                         stall; nothing calls it yet (KV-283, #40)
+                         stall (KV-283, #40)
     device-viewers.ts    who has access: each viewer the person approved, for whom,
                          under what name, with which grants, since when; kept
                          before the relay confirms, shared with only after;
                          sealed under the OS's own key and read only then, never
-                         written over a file that will not open; nothing calls
-                         it yet (KV-286, #40)
+                         written over a file that will not open (KV-286, #40)
     device-keys.ts       the check-in device's own keys: made when asked, sealed under
                          the OS's own key and read only then, written once and never
                          replaced; signs for the relay client without handing them
                          out (KV-280, KV-282, KV-288, #40)
+    relay-address.ts     where the household's relay is: sealed under the OS's own key
+                         and read only then, never written over a file that will not
+                         open (KV-290)
+    sharing.ts           the above joined up for #40's screen: where sharing stands,
+                         the relay kept and the keys made, enrolment, one pairing at a
+                         time with its viewer kept first, pending viewers settled;
+                         words and states only reach the page (KV-290, #40)
     one-at-a-time.ts     the queue the key and viewer stores' writes take turns in
     vitals.ts            SmartSpectra capture → one Vitals object   ← KV-1, highest risk.
                          The only module that imports the SDK; what is worth testing is
@@ -212,6 +218,8 @@ app/                     the desktop app (its package is still named `kinvue`, b
     camera-access.ts     the camera switches' answers, as the setup screen says them
     api-key.ts           where the key stands, as the screens say it — never the key
     people.ts            who takes readings here, as the screens see them — never a key
+    sharing.ts           where sharing stands, who has access and a pairing, as the
+                         sharing screen is told them — never a key (KV-290)
   renderer/
     index.html           CSP: default-src 'self' — the UI loads nothing off the
                          network. img-src also allows blob:, for the self-view.

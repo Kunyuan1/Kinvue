@@ -2304,8 +2304,8 @@ bug. It would look like a forgery, or teach people that a failed check is normal
     prompt fails like a foreign key, a file that will not open is read as locked too.
   - **Not reachable from the page**: no IPC handler gives them, and lint already keeps the
     renderer and the preload from importing anything in `app/main`. The relay client
-    signs through the store's `signer` (KV-282) and keeps no copy; nothing calls either
-    yet.
+    signs through the store's `signer` (KV-282) and keeps no copy. `sharing.ts` makes
+    both (KV-290), and what it gives the page carries no key.
 
   In use, the keys are less contained than on disk. The store makes them in the arrays it
   keeps and zeroes the buffers it decodes them through, and keys `create` made and did not
@@ -2465,16 +2465,16 @@ revocation read this one record, and the device seals to nobody it does not hold
   is sealed to (`sharingWith`), and their keys and name are held, since the relay may
   have taken them. So neither order leaves the two disagreeing: a confirmation refused
   leaves a pending entry to drop, and a crash between the relay's answer and the write
-  leaves one to settle. **#40 settles them** when the screen opens, against the relay's
-  viewers (`GET /v1/deliveries`, as KV-283 reads a lost confirmation): listed is
-  confirmed, not listed is dropped, no answer is asked again. A confirmed viewer is never
+  leaves one to settle. **They are settled whenever the relay is asked where sharing
+  stands** (KV-290), against its viewers (`GET /v1/deliveries`, as KV-283 reads a lost
+  confirmation): listed is confirmed, not listed is dropped, no answer is asked again. A confirmed viewer is never
   dropped here: ending a share is #45's, at the relay as well.
 - **Only for a person on this computer's list now** (review of #287). The store asks the
   history (`isPerson`) as a viewer is added, so nobody is kept for an id that never was a
   person, or for one removed while the approval screen was open. **A person removed with
   viewers kept** leaves shares nobody's screen can end: #45 ends each of a person's shares,
   at the relay and here, before the person goes, and until it does the removal path
-  should refuse a person who has viewers (#40 wires it).
+  refuses a person who has viewers, or whose viewers cannot be told (KV-290).
 - **A file that will not open is kept, and never replaced here.** Writing a new list over
   it would forget viewers the relay still delivers to, with nobody able to see them or end
   their access. So nobody is added over it, and the list says it cannot tell who has
@@ -2494,6 +2494,50 @@ revocation read this one record, and the device seals to nobody it does not hold
   say the phone already sees these check-ins: it may be another person's share.
 - **Not here:** removing a confirmed viewer (#45), and each viewer's stream number and
   last envelope (#41).
+
+**Sharing, joined up in the main process (KV-290).** Built 2026-12-09, ahead of #40's
+screen (`app/main/sharing.ts`, `app/main/relay-address.ts`). The keys, the relay client,
+the pairing and the list of viewers were each built and tested alone; this makes them
+one, in the order decided above, behind nine IPC calls for the screen
+(`app/shared/sharing.ts`). Words and states only cross: the device's keys, its signer, the
+client and the viewers' keys stay in the main process (KV-282), and a test holds that no
+answer carries a viewer's key.
+
+- **Where sharing stands** is one call, in the order it is set up:
+  - not offered here: no key store (KV-231), the key not on disk yet, or more than one
+    person who takes readings (KV-18, T2) until the screen gives each a lock
+  - a file that will not open: the keys, the list or the address, each in words, and
+    the history, whose people decide the last gate
+  - no relay yet
+  - a relay that did not answer, in the relay client's words
+  - not enrolled
+  - ready
+
+  Each step asks the gates again, so a second person added mid-setup stops a pairing
+  from opening. Only "unreachable", "not enrolled" and "ready" ask the relay anything.
+- **The relay's address is sealed with the operating system's own key**, and read only
+  when it is, as the list of viewers is. An address edited by hand points the device at
+  another relay: one that does not know it, so sharing stops, or one that takes what it
+  is sent, so the envelopes, sealed to the viewers either way, and when they were sent go
+  there. Nobody but the person here chooses the relay. Kept as the origin `addressProblem`
+  passed, read back only as text, so an address a later build refuses is said, and can be
+  replaced, rather than lost.
+- **The keys are made when the relay's address is first kept**, the start of setting up
+  (KV-280), and only once the address has passed: a mistyped one makes nothing.
+- **The relay changes only while nobody has access from here.** A viewer kept is a viewer
+  at one relay; moving is starting again, which is #45's.
+- **One pairing at a time, over the client for the address kept.** Approving a code keeps
+  the viewer, pending, before the confirmation is sent, once for that pairing however
+  often it is asked again; whatever a call comes to is settled on the list straight away:
+  confirmed is marked, closed is dropped. A pending viewer whose pairing is still open is
+  left to it when the rest are settled, since its confirmation may yet land.
+- **One call at a time**, so settling the list never runs beside a confirmation.
+- **Removing a person waits for their shares to end** (above). The refusal says someone
+  can see their check-ins, or that this computer cannot tell.
+- **Left to #40's screen:** the words and layout, the per-person lock that lifts the
+  more-than-one gate, polling every few seconds while a pairing is open, and showing a
+  closed pairing's words rather than a bare failure. README's privacy section is rewritten
+  with it, the first time anyone can make the app send (decided 2026-11-05).
 
 ### The caregiver's client (KV-34)
 

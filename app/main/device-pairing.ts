@@ -108,6 +108,11 @@ export type PersonCloses = 'cancelled' | 'codes-differ' | 'other-code'
 
 export interface DevicePairing {
   state(): PairingState
+  /**
+   * The keys of the viewer who joined, once there is a code: who the person is approving,
+   * kept on the list before the confirmation is sent (KV-286, KV-290). Null otherwise.
+   */
+  viewer(): Keys | null
   /** Opens a pairing. Refused while one is open: the person closes it first. */
   open(): Promise<PairingState>
   /** Reads the relay and moves on. Call it every few seconds while a pairing is open. */
@@ -231,6 +236,18 @@ function viewerOf(body: unknown, id: string): Viewer | null | undefined {
   return { key, receiveKey, commitment, value }
 }
 
+/**
+ * The signing keys of the viewers the relay holds for this device, from its answer to
+ * GET /v1/deliveries, or null when it gave none to read. What a lost confirmation is read
+ * from here, and what pending viewers are settled against (`sharing.ts`, KV-290).
+ */
+export function viewersAtRelay(answer: RelayAnswer | null): string[] | null {
+  if (answer === null || answer.status !== 200 || !isObject(answer.body)) return null
+  const { viewers } = answer.body
+  if (!Array.isArray(viewers)) return null
+  return viewers.flatMap((v) => (isObject(v) && typeof v.viewer === 'string' ? [v.viewer] : []))
+}
+
 /** An open pairing, as this device holds it. */
 interface Held {
   pairing: string
@@ -302,12 +319,8 @@ export function createDevicePairing(options: {
    * before.
    */
   const holdsViewer = async (h: Held): Promise<boolean | null> => {
-    const standing = await client.deliveries()
-    if (standing === null || standing.status !== 200 || !isObject(standing.body)) return null
-    const { viewers } = standing.body
-    if (!Array.isArray(viewers)) return null
-    const key = (h.kept as Viewer).key
-    return viewers.some((v) => isObject(v) && v.viewer === key)
+    const held = viewersAtRelay(await client.deliveries())
+    return held === null ? null : held.includes((h.kept as Viewer).key)
   }
 
   /**
@@ -394,6 +407,12 @@ export function createDevicePairing(options: {
 
   return {
     state,
+    viewer: () => {
+      const h = held
+      return h === null || h.code === null || h.kept === null
+        ? null
+        : { key: h.kept.key, receiveKey: h.kept.receiveKey }
+    },
 
     open: () =>
       exclusive(async () => {

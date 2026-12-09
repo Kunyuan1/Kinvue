@@ -14,6 +14,7 @@ import {
   createDevicePairing,
   type DevicePairing,
   REVEAL_WAIT_MS,
+  viewersAtRelay,
 } from '../main/device-pairing'
 import type { RelayAnswer, RelayClient } from '../main/relay-client'
 
@@ -476,6 +477,28 @@ describe('confirming', () => {
     expect(asked.filter((a) => a.startsWith('confirmPairing'))).toEqual([])
   })
 
+  it('gives the joined viewer’s keys only once there is a code, for the list to keep (KV-290)', async () => {
+    const { client } = standIn({
+      openPairing: [opened],
+      pairing: [ok(200, joined()), ok(200, joined(PAIRING.viewerValue))],
+      addPairingValue: [ok(204)],
+      confirmPairing: [ok(204)],
+    })
+    const { pairing } = pairingOver(client)
+    expect(pairing.viewer()).toBeNull()
+    await pairing.open()
+    expect(pairing.viewer()).toBeNull()
+    // Joined, the value sent, no reveal yet: nothing for the person to approve.
+    expect(await pairing.poll()).toMatchObject({ step: 'joined' })
+    expect(pairing.viewer()).toBeNull()
+    expect(await pairing.poll()).toMatchObject({ step: 'code' })
+    expect(pairing.viewer()).toEqual(keysOf(VIEWER))
+    // A copy of the keys alone: neither the commitment nor the value.
+    expect(Object.keys(pairing.viewer() ?? {})).toEqual(['key', 'receiveKey'])
+    await pairing.confirm()
+    expect(pairing.viewer()).toBeNull()
+  })
+
   it('confirms the viewer that joined once the person says the codes match', async () => {
     const { pairing, asked } = await coded({ confirmPairing: [ok(204)] })
     expect(await pairing.confirm()).toEqual({ step: 'confirmed', viewer: keysOf(VIEWER) })
@@ -708,5 +731,30 @@ describe('the words', () => {
   it('names the relay that did not answer, and the status refused', () => {
     expect(closedWords('unreachable', ADDRESS, null)).toContain(ADDRESS)
     expect(closedWords('refused', ADDRESS, 409)).toContain('(409)')
+  })
+})
+
+describe('the viewers the relay holds (KV-290)', () => {
+  const standing = (viewer: unknown) => ({ viewer, fetchedAt: [], ackedThrough: 0, highestWaiting: null })
+
+  it('reads each viewer’s signing key from GET /v1/deliveries', () => {
+    expect(viewersAtRelay(ok(200, { viewers: [standing(VIEWER.key), standing(DEVICE.key)] }))).toEqual([
+      VIEWER.key,
+      DEVICE.key,
+    ])
+    expect(viewersAtRelay(ok(200, { viewers: [] }))).toEqual([])
+  })
+
+  it('skips an entry that is not a viewer, rather than reading the whole answer as none', () => {
+    expect(viewersAtRelay(ok(200, { viewers: [standing(7), 'x', standing(VIEWER.key)] }))).toEqual([VIEWER.key])
+  })
+
+  it.each([
+    ['no answer', null],
+    ['a refusal', ok(401, { error: 'x' })],
+    ['a body that is not an object', ok(200, 'viewers')],
+    ['no list of viewers', ok(200, { viewers: 'all' })],
+  ])('gives null, not an empty list, for %s: the relay did not say', (_, answer) => {
+    expect(viewersAtRelay(answer)).toBeNull()
   })
 })

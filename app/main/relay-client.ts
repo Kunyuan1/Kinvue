@@ -52,8 +52,8 @@ import type { DeviceSigner } from './envelope-seal'
  *   another device, or too many attempts, the client asks the relay whether it knows this
  *   device, at a route the lockout does not close.
  *
- * Where the relay's address is kept, and whether this device has enrolled, are the
- * screen's that asks for them (#40).
+ * Where the relay's address is kept is `relay-address.ts`'s, and whether this device has
+ * enrolled is asked of the relay each time (`sharing.ts`, KV-290).
  */
 
 /**
