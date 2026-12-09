@@ -1,0 +1,667 @@
+import { afterEach, describe, expect, it } from 'vitest'
+import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { REFUSED, type Keys } from '@kinvue/core/sync/protocol'
+import type { TrustCipher } from '../main/cipher'
+import { createDeviceKeyStore } from '../main/device-keys'
+import type { DevicePairing, PairingState } from '../main/device-pairing'
+import { createViewerStore } from '../main/device-viewers'
+import { createRelayAddressStore } from '../main/relay-address'
+import { enrolledBy, type Enrolment, type RelayAnswer, type RelayClient } from '../main/relay-client'
+import { createSharing } from '../main/sharing'
+
+/**
+ * The check-in device's sharing, joined up (KV-290): the real keys, viewer and address
+ * stores, with a stand-in for the operating system's cipher, and stand-ins for the relay
+ * client and the pairing, whose answers each test scripts.
+ */
+
+function cipher(state: { holds?: boolean; landed?: boolean } = {}) {
+  const s = { holds: true, landed: true, ...state }
+  const c: TrustCipher & { s: typeof s } = {
+    s,
+    get holdsKey() {
+      return s.holds
+    },
+    get encrypts() {
+      return s.holds && s.landed
+    },
+    available: () => true,
+    lockedLooksLikeForeign: false,
+    seal: (text) => Buffer.from(`v11:${text}`).toString('base64'),
+    open: (sealed) => Buffer.from(sealed, 'base64').toString().replace(/^v11:/, ''),
+    keyed: (sealed) => Buffer.from(sealed, 'base64').toString().startsWith('v11:'),
+  }
+  return c
+}
+
+const keyOf = (n: number): string => Buffer.alloc(32, n).toString('base64url')
+const phone = (n: number): Keys => ({ key: keyOf(2 * n), receiveKey: keyOf(2 * n + 1) })
+
+const PERSON = '4f1c2a7e-9b3d-4e5f-8a6b-1c2d3e4f5a6b'
+const SECOND = '9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d'
+const RELAY = 'https://relay.example'
+
+/** The relay, as each test scripts it. */
+function relay() {
+  const r = {
+    enrolled: false as boolean | null,
+    enrolment: { outcome: 'enrolled' } as Enrolment,
+    /** The viewers it holds, by signing key; null for no answer. */
+    holds: [] as string[] | null,
+    deliveriesAsked: 0,
+    connected: [] as string[],
+    /** Held until this settles, as a slow relay would be; null to answer at once. */
+    slow: null as Promise<void> | null,
+  }
+  /** As the relay answers GET /v1/deliveries: the device unknown, no answer, or its viewers. */
+  const deliveries = async (): Promise<RelayAnswer | null> => {
+    r.deliveriesAsked += 1
+    if (r.slow !== null) await r.slow
+    if (r.enrolled === false) {
+      return Promise.resolve({ status: 401, body: { error: REFUSED.notEnrolled } })
+    }
+    if (r.enrolled === null || r.holds === null) return Promise.resolve(null)
+    return Promise.resolve({ status: 200, body: { viewers: r.holds.map((viewer) => ({ viewer })) } })
+  }
+  const client = (address: string): RelayClient => ({
+    address,
+    keys: () => Promise.resolve(phone(50)),
+    // As the real client reads it: from GET /v1/deliveries, so it counts as a read.
+    enrolled: async () => enrolledBy(await deliveries()),
+    enrol: () => {
+      if (r.enrolment.outcome === 'enrolled') r.enrolled = true
+      return Promise.resolve(r.enrolment)
+    },
+    deliveries,
+    openPairing: () => Promise.reject(new Error('the stand-in pairing does this')),
+    pairing: () => Promise.reject(new Error('the stand-in pairing does this')),
+    addPairingValue: () => Promise.reject(new Error('the stand-in pairing does this')),
+    confirmPairing: () => Promise.reject(new Error('the stand-in pairing does this')),
+    closePairing: () => Promise.reject(new Error('the stand-in pairing does this')),
+  })
+  return { r, client }
+}
+
+/** A pairing whose next states each test sets. */
+function pairing() {
+  const open: PairingState = { step: 'waiting', pairing: 'p-1', expiresAt: 1 }
+  const code: PairingState = { step: 'code', pairing: 'p-1', expiresAt: 1, code: '123 456' }
+  const p = {
+    state: { step: 'none' } as PairingState,
+    viewer: phone(1),
+    /** What `poll`, `confirm` and `close` come to. */
+    polled: code as PairingState,
+    confirmed: { step: 'confirmed', viewer: phone(1) } as PairingState,
+    closed: { step: 'closed', reason: 'cancelled', words: 'Closed.' } as PairingState,
+    confirms: 0,
+    polls: 0,
+    /** Held until this settles, as a poll of a slow relay would be; null to answer at once. */
+    slow: null as Promise<void> | null,
+    /** What `open` throws, as the pairing refuses a second one; null to open. */
+    openRefuses: null as string | null,
+    /** Called as the confirmation is sent, to see what is kept at that moment. */
+    onConfirm: (): void => undefined,
+  }
+  const pair: DevicePairing = {
+    state: () => p.state,
+    viewer: () => (p.state.step === 'code' ? p.viewer : null),
+    open: () =>
+      p.openRefuses === null ? Promise.resolve((p.state = open)) : Promise.reject(new Error(p.openRefuses)),
+    poll: async () => {
+      p.polls += 1
+      if (p.slow !== null) await p.slow
+      return (p.state = p.polled)
+    },
+    confirm: () => {
+      p.confirms += 1
+      p.onConfirm()
+      return Promise.resolve((p.state = p.confirmed))
+    },
+    close: () => Promise.resolve((p.state = p.closed)),
+  }
+  return { p, pair }
+}
+
+const dirs: string[] = []
+async function setUp(
+  options: {
+    os?: ReturnType<typeof cipher>
+    people?: string[] | (() => Promise<never>)
+  } = {},
+) {
+  const dir = await mkdtemp(join(tmpdir(), 'kinvue-sharing-'))
+  dirs.push(dir)
+  const os = options.os ?? cipher()
+  const people = options.people ?? [PERSON]
+  const counted = { people: 0 }
+  const peopleNow = (): Promise<Array<{ id: string }>> => {
+    counted.people += 1
+    return typeof people === 'function' ? people() : Promise.resolve(people.map((id) => ({ id })))
+  }
+  const paths = {
+    keys: join(dir, 'device-keys.json'),
+    viewers: join(dir, 'viewers.json'),
+    relay: join(dir, 'relay.json'),
+  }
+  const keys = createDeviceKeyStore(paths.keys, os)
+  const viewers = createViewerStore(paths.viewers, os, {
+    isPerson: async (id) => (await peopleNow()).some((p) => p.id === id),
+  })
+  const address = createRelayAddressStore(paths.relay, os)
+  const { r, client } = relay()
+  const { p, pair } = pairing()
+  const sharing = createSharing({
+    keys,
+    viewers,
+    relay: address,
+    people: peopleNow,
+    connect: (to) => {
+      r.connected.push(to)
+      return client(to)
+    },
+    pair: () => pair,
+  })
+  return { sharing, keys, viewers, address, r, p, paths, os, counted }
+}
+afterEach(async () => {
+  await Promise.all(dirs.splice(0).map((d) => rm(d, { recursive: true, force: true })))
+})
+
+const exists = (path: string): Promise<boolean> =>
+  stat(path).then(
+    () => true,
+    () => false,
+  )
+
+/** Set up as far as enrolled: the relay kept, the keys made, the relay knowing this device. */
+async function enrolled(options: Parameters<typeof setUp>[0] = {}) {
+  const t = await setUp(options)
+  t.r.enrolled = true
+  expect(await t.sharing.setRelay(RELAY)).toEqual({
+    ok: true,
+    status: { step: 'ready', address: RELAY },
+  })
+  return t
+}
+
+describe('where sharing stands', () => {
+  it('is not offered where the operating system holds no key, and makes nothing', async () => {
+    const t = await setUp({ os: cipher({ holds: false }) })
+    expect(await t.sharing.status()).toMatchObject({ step: 'not-offered', why: 'no-key-store' })
+    expect(await t.sharing.setRelay(RELAY)).toMatchObject({ ok: false, words: expect.stringMatching(/keeps no key/) })
+    expect(await exists(t.paths.keys)).toBe(false)
+    expect(await exists(t.paths.relay)).toBe(false)
+  })
+
+  it('is not offered before the operating system’s key is on disk', async () => {
+    const t = await setUp({ os: cipher({ landed: false }) })
+    expect(await t.sharing.status()).toMatchObject({ step: 'not-offered', why: 'not-yet' })
+    expect(await t.sharing.setRelay(RELAY)).toMatchObject({ ok: false })
+    expect(await exists(t.paths.keys)).toBe(false)
+  })
+
+  it('is not offered on a computer more than one person takes readings on (T2), and makes nothing', async () => {
+    const t = await setUp({ people: [PERSON, SECOND] })
+    expect(await t.sharing.status()).toMatchObject({ step: 'not-offered', why: 'more-than-one' })
+    expect(await t.sharing.setRelay(RELAY)).toMatchObject({ ok: false, words: expect.stringMatching(/More than one person/) })
+    expect(await exists(t.paths.keys)).toBe(false)
+    expect(await t.sharing.open()).toEqual({ ok: false, words: expect.stringMatching(/More than one person/) })
+  })
+
+  it('stops a pairing from opening once a second person is added mid-setup', async () => {
+    const people = [PERSON]
+    const t = await enrolled({ people })
+    people.push(SECOND)
+    expect(await t.sharing.status()).toMatchObject({ step: 'not-offered', why: 'more-than-one' })
+    expect(await t.sharing.open()).toEqual({ ok: false, words: expect.stringMatching(/More than one person/) })
+  })
+
+  it('says the history will not open, rather than throwing, when the people cannot be read', async () => {
+    const t = await setUp({ people: () => Promise.reject(new Error('not this key')) })
+    expect(await t.sharing.status()).toMatchObject({ step: 'will-not-open', words: expect.stringMatching(/history will not open/) })
+  })
+
+  it('asks for a relay first, and asks the relay nothing until there is one', async () => {
+    const t = await setUp()
+    expect(await t.sharing.status()).toEqual({ step: 'no-relay' })
+    expect(t.r.connected).toEqual([])
+  })
+
+  it('says a keys file that will not open, and sets nothing up over it', async () => {
+    const t = await setUp()
+    await writeFile(t.paths.keys, 'not a keys file')
+    expect(await t.sharing.status()).toMatchObject({ step: 'will-not-open', words: expect.stringMatching(/sharing keys will not open/) })
+    expect(await t.sharing.setRelay(RELAY)).toMatchObject({ ok: false })
+    expect(await readFile(t.paths.keys, 'utf8')).toBe('not a keys file')
+    expect(await exists(t.paths.relay)).toBe(false)
+  })
+
+  it('says a list of viewers that will not open as “cannot tell”, never as nobody', async () => {
+    const t = await setUp()
+    await writeFile(t.paths.viewers, 'not a list')
+    expect(await t.sharing.status()).toMatchObject({ step: 'will-not-open', words: expect.stringMatching(/cannot tell who has access/) })
+    expect(await t.sharing.access()).toMatchObject({ known: false, words: expect.stringMatching(/cannot tell who has access/) })
+  })
+
+  it('says an unreachable relay in words, and a relay that does not know this device as not enrolled', async () => {
+    const t = await setUp()
+    t.r.enrolled = null
+    expect(await t.sharing.setRelay(RELAY)).toMatchObject({
+      ok: true,
+      status: { step: 'unreachable', address: RELAY, words: /did not answer/ },
+    })
+    t.r.enrolled = false
+    expect(await t.sharing.status()).toEqual({ step: 'not-enrolled', address: RELAY })
+  })
+})
+
+describe('setting up', () => {
+  it('makes the device’s keys when the relay is first kept, then keeps the relay sealed', async () => {
+    const t = await setUp()
+    expect(await exists(t.paths.keys)).toBe(false)
+    expect(await t.sharing.setRelay(' https://relay.example ')).toMatchObject({ ok: true })
+    expect(t.keys.status()).toBe('ready')
+    expect(t.address.address()).toBe(RELAY)
+    const file = JSON.parse(await readFile(t.paths.relay, 'utf8')) as { sealed: string }
+    expect(await readFile(t.paths.relay, 'utf8')).not.toContain('relay.example')
+    expect(t.os.open(file.sealed)).toBe(JSON.stringify({ address: RELAY }))
+  })
+
+  it('makes no keys for an address that is not one, and says why', async () => {
+    const t = await setUp()
+    expect(await t.sharing.setRelay('http://relay.example')).toMatchObject({ ok: false, words: expect.stringMatching(/https:\/\//) })
+    expect(await exists(t.paths.keys)).toBe(false)
+    expect(await exists(t.paths.relay)).toBe(false)
+  })
+
+  it('enrols with the token, and says a refused one in the relay client’s words', async () => {
+    const t = await setUp()
+    await t.sharing.setRelay(RELAY)
+    t.r.enrolment = { outcome: 'token-refused', status: 401, words: 'The relay refused that token.' }
+    expect(await t.sharing.enrol('a-token')).toEqual({ ok: false, words: 'The relay refused that token.' })
+    t.r.enrolment = { outcome: 'enrolled' }
+    expect(await t.sharing.enrol('a-token')).toEqual({ ok: true, status: { step: 'ready', address: RELAY } })
+  })
+
+  it('says an address an earlier build kept and this one refuses, and lets a new one replace it', async () => {
+    const t = await setUp()
+    await t.sharing.setRelay(RELAY)
+    // As a build with another rule for an address would have kept it, read by a fresh start.
+    await writeFile(
+      t.paths.relay,
+      JSON.stringify({ version: 1, sealed: t.os.seal(JSON.stringify({ address: 'http://relay.example' })) }),
+    )
+    const u = await setUp({ os: t.os })
+    await writeFile(u.paths.keys, await readFile(t.paths.keys, 'utf8'))
+    await writeFile(u.paths.relay, await readFile(t.paths.relay, 'utf8'))
+    expect(await u.sharing.status()).toMatchObject({ step: 'will-not-open', words: expect.stringMatching(/https:\/\/.*Set the relay's address again/s) })
+    expect(u.r.connected).toEqual([])
+    expect(await u.sharing.setRelay(RELAY)).toMatchObject({ ok: true })
+    expect(u.address.address()).toBe(RELAY)
+  })
+
+  it('says, once anyone has access, that a refused old address cannot change until it ends (review of #291)', async () => {
+    const t = await setUp()
+    await t.sharing.setRelay(RELAY)
+    await t.viewers.add({ personId: PERSON, viewer: phone(2), name: 'Ben', painNote: false })
+    await writeFile(
+      t.paths.relay,
+      JSON.stringify({ version: 1, sealed: t.os.seal(JSON.stringify({ address: 'http://relay.example' })) }),
+    )
+    const u = await setUp({ os: t.os })
+    for (const file of ['keys', 'viewers', 'relay'] as const) {
+      await writeFile(u.paths[file], await readFile(t.paths[file], 'utf8'))
+    }
+    const status = await u.sharing.status()
+    expect(status).toMatchObject({ step: 'will-not-open', words: expect.stringMatching(/access has to end first/) })
+    expect(status).not.toMatchObject({ words: expect.stringMatching(/Set the relay's address again/) })
+    expect(await u.sharing.setRelay(RELAY)).toMatchObject({ ok: false })
+  })
+
+  it('refuses to enrol before there is a relay', async () => {
+    const t = await setUp()
+    expect(await t.sharing.enrol('a-token')).toMatchObject({ ok: false })
+    expect(t.r.connected).toEqual([])
+  })
+
+  it('changes the relay only while nobody has access from here', async () => {
+    const t = await enrolled()
+    await t.sharing.open()
+    await t.sharing.poll()
+    await t.sharing.approve({ personId: PERSON, name: 'Ana', painNote: false })
+    expect(await t.sharing.setRelay('https://other.example')).toEqual({
+      ok: false,
+      words: expect.stringMatching(/cannot be changed while anyone has access/),
+    })
+    expect(t.address.address()).toBe(RELAY)
+    // The same relay, typed again, is no change.
+    expect(await t.sharing.setRelay('https://relay.example/')).toMatchObject({ ok: true })
+  })
+
+  it('changes no relay while a pairing is open there, and says to close it first (review of #291)', async () => {
+    const t = await enrolled()
+    await t.sharing.open()
+    expect(await t.sharing.setRelay('https://other.example')).toEqual({
+      ok: false,
+      words: expect.stringMatching(/A pairing is open\. Close it/),
+    })
+    expect(t.address.address()).toBe(RELAY)
+    expect(t.sharing.pairing()).toMatchObject({ step: 'waiting' })
+    // Closed, it may move.
+    await t.sharing.close('cancelled')
+    expect(await t.sharing.setRelay('https://other.example')).toMatchObject({ ok: true })
+  })
+
+  it('refuses what is not text, as a call the screen would never make', async () => {
+    const t = await setUp()
+    await expect(t.sharing.setRelay(7)).rejects.toThrow(/needs an address/)
+    await expect(t.sharing.enrol(null)).rejects.toThrow(/needs a token/)
+  })
+})
+
+describe('a pairing, and the viewer it keeps (KV-286’s order)', () => {
+  it('keeps the viewer before confirming, and lists them once the relay took them', async () => {
+    const t = await enrolled()
+    expect(await t.sharing.open()).toEqual({ ok: true, pairing: { step: 'waiting', pairing: 'p-1', expiresAt: 1 } })
+    expect(await t.sharing.poll()).toEqual({
+      ok: true,
+      pairing: { step: 'code', pairing: 'p-1', expiresAt: 1, code: '123 456' },
+    })
+    // What is kept at the moment the confirmation goes out: the viewer, pending (KV-286).
+    let whenSent: unknown = null
+    t.p.onConfirm = () => {
+      whenSent = { pending: t.viewers.pending(), list: t.viewers.list() }
+    }
+    const result = await t.sharing.approve({ personId: PERSON, name: 'Ana', painNote: true })
+    expect(result).toEqual({ ok: true, pairing: { step: 'confirmed' } })
+    expect(whenSent).toMatchObject({ pending: [{ name: 'Ana', confirmed: false, viewer: phone(1) }], list: [] })
+    expect(t.p.confirms).toBe(1)
+    expect(t.viewers.pending()).toEqual([])
+    expect(t.viewers.list()).toMatchObject([{ personId: PERSON, name: 'Ana', painNote: true, viewer: phone(1) }])
+  })
+
+  it('drops the viewer when the relay refused the confirmation', async () => {
+    const t = await enrolled()
+    await t.sharing.open()
+    await t.sharing.poll()
+    t.p.confirmed = { step: 'closed', reason: 'refused', words: 'The relay refused.' }
+    expect(await t.sharing.approve({ personId: PERSON, name: 'Ana', painNote: false })).toEqual({
+      ok: true,
+      pairing: { step: 'closed', words: 'The relay refused.' },
+    })
+    expect(t.viewers.pending()).toEqual([])
+    expect(t.viewers.list()).toEqual([])
+  })
+
+  it('keeps the viewer once across a confirmation asked again, and lists them when a close finds the relay took it', async () => {
+    const t = await enrolled()
+    await t.sharing.open()
+    await t.sharing.poll()
+    // No answer: the code stays, to be confirmed again.
+    t.p.confirmed = { step: 'code', pairing: 'p-1', expiresAt: 1, code: '123 456' }
+    await t.sharing.approve({ personId: PERSON, name: 'Ana', painNote: false })
+    // Sent again, not refused as keys already held: the viewer kept is the one confirmed.
+    expect(await t.sharing.approve({ personId: PERSON, name: 'Someone else', painNote: true })).toMatchObject({ ok: true })
+    expect(t.p.confirms).toBe(2)
+    expect(t.viewers.pending()).toMatchObject([{ name: 'Ana', painNote: false }])
+    // The relay's viewers say it landed.
+    t.p.closed = { step: 'confirmed', viewer: phone(1) }
+    expect(await t.sharing.close('cancelled')).toEqual({ ok: true, pairing: { step: 'confirmed' } })
+    expect(t.viewers.list()).toMatchObject([{ name: 'Ana' }])
+    expect(t.viewers.pending()).toEqual([])
+  })
+
+  it('says a name that does not hold, and confirms nothing at the relay', async () => {
+    const t = await enrolled()
+    await t.sharing.open()
+    await t.sharing.poll()
+    const result = await t.sharing.approve({ personId: PERSON, name: '   ', painNote: false })
+    expect(result).toMatchObject({ ok: false, words: expect.any(String) })
+    expect(t.p.confirms).toBe(0)
+    expect(t.viewers.pending()).toEqual([])
+  })
+
+  it('approves nothing before there is a code, and says so in words (review of #291)', async () => {
+    const t = await enrolled()
+    await t.sharing.open()
+    expect(await t.sharing.approve({ personId: PERSON, name: 'Ana', painNote: false })).toEqual({
+      ok: false,
+      problem: null,
+      words: expect.stringMatching(/no code to compare yet/),
+    })
+    expect(t.viewers.pending()).toEqual([])
+  })
+
+  it('refuses in words, never by throwing, whatever is in the way (review of #291)', async () => {
+    const t = await setUp()
+    // Not set up.
+    expect(await t.sharing.open()).toEqual({ ok: false, words: expect.stringMatching(/not set up/) })
+    expect(await t.sharing.approve({ personId: PERSON, name: 'Ana', painNote: false })).toEqual({
+      ok: false,
+      problem: null,
+      words: expect.stringMatching(/not set up/),
+    })
+    // A pairing open already, as the pairing refuses it.
+    const u = await enrolled()
+    await u.sharing.open()
+    u.p.openRefuses = 'A pairing is open: close it first.'
+    expect(await u.sharing.open()).toEqual({ ok: false, words: 'A pairing is open: close it first.' })
+  })
+
+  it('refuses an approval or a reason that is not one', async () => {
+    const t = await enrolled()
+    await t.sharing.open()
+    await t.sharing.poll()
+    await expect(t.sharing.approve({ personId: PERSON, name: 'Ana' })).rejects.toThrow(/malformed/)
+    await expect(t.sharing.approve('yes')).rejects.toThrow(/malformed/)
+    await expect(t.sharing.close('whatever')).rejects.toThrow(/malformed/)
+  })
+
+  it('shows a pairing field by field, so one added to its state does not reach the page (review of #291)', async () => {
+    const t = await enrolled()
+    await t.sharing.open()
+    t.p.polled = { step: 'code', pairing: 'p-1', expiresAt: 1, code: '123 456', viewer: phone(1) } as PairingState
+    expect(await t.sharing.poll()).toEqual({
+      ok: true,
+      pairing: { step: 'code', pairing: 'p-1', expiresAt: 1, code: '123 456' },
+    })
+    expect(t.sharing.pairing()).toEqual({ step: 'code', pairing: 'p-1', expiresAt: 1, code: '123 456' })
+  })
+
+  it('never shows the screen a viewer’s keys', async () => {
+    const t = await enrolled()
+    await t.sharing.open()
+    await t.sharing.poll()
+    const result = await t.sharing.approve({ personId: PERSON, name: 'Ana', painNote: false })
+    const access = await t.sharing.access()
+    const said = JSON.stringify([result, access, t.sharing.pairing()])
+    expect(said).not.toContain(phone(1).key)
+    expect(said).not.toContain(phone(1).receiveKey)
+    expect(access).toEqual({
+      known: true,
+      viewers: [
+        {
+          shareId: expect.any(String),
+          personId: PERSON,
+          name: 'Ana',
+          painNote: false,
+          approvedAt: expect.any(String),
+        },
+      ],
+    })
+  })
+})
+
+describe('settling viewers left pending', () => {
+  /** A viewer kept and never confirmed: what a crash between the two would leave. */
+  async function leftPending(t: Awaited<ReturnType<typeof setUp>>, n: number, name: string) {
+    const added = await t.viewers.add({ personId: PERSON, viewer: phone(n), name, painNote: false })
+    if (!added.ok) throw new Error('not added')
+    return added.viewer
+  }
+
+  it('confirms those the relay holds, drops those it does not, when asked where sharing stands', async () => {
+    const t = await enrolled()
+    await leftPending(t, 2, 'Ben')
+    await leftPending(t, 3, 'Cleo')
+    t.r.holds = [phone(2).key]
+    expect(await t.sharing.status()).toEqual({ step: 'ready', address: RELAY })
+    expect(t.viewers.list()).toMatchObject([{ name: 'Ben' }])
+    expect(t.viewers.pending()).toEqual([])
+  })
+
+  it('drops nobody when one of the relay’s entries cannot be read (review of #291)', async () => {
+    const t = await enrolled()
+    await leftPending(t, 2, 'Ben')
+    t.r.holds = [7 as unknown as string]
+    await t.sharing.status()
+    expect(t.viewers.pending()).toMatchObject([{ name: 'Ben' }])
+  })
+
+  it('leaves them pending when the relay gives no answer', async () => {
+    const t = await enrolled()
+    await leftPending(t, 2, 'Ben')
+    t.r.holds = null
+    await t.sharing.status()
+    expect(t.viewers.pending()).toMatchObject([{ name: 'Ben' }])
+  })
+
+  it('leaves the open pairing’s own viewer to that pairing', async () => {
+    const t = await enrolled()
+    await t.sharing.open()
+    await t.sharing.poll()
+    t.p.confirmed = { step: 'code', pairing: 'p-1', expiresAt: 1, code: '123 456' }
+    await t.sharing.approve({ personId: PERSON, name: 'Ana', painNote: false })
+    t.r.holds = []
+    await t.sharing.status()
+    expect(t.viewers.pending()).toMatchObject([{ name: 'Ana' }])
+  })
+
+  it('asks the relay once for where sharing stands and whom it holds (review of #291)', async () => {
+    const t = await enrolled()
+    await leftPending(t, 2, 'Ben')
+    t.r.holds = [phone(2).key]
+    const before = t.r.deliveriesAsked
+    await t.sharing.status()
+    expect(t.r.deliveriesAsked - before).toBe(1)
+    expect(t.viewers.list()).toMatchObject([{ name: 'Ben' }])
+  })
+})
+
+/** A promise held until `release` is called. */
+function held() {
+  let release = (): void => undefined
+  const until = new Promise<void>((r) => (release = r))
+  return { until, release: () => release() }
+}
+
+describe('calls that wait on the relay (review of #291)', () => {
+  it('answers a poll asked while one waits with that one, rather than queue another', async () => {
+    const t = await enrolled()
+    await t.sharing.open()
+    const relay = held()
+    t.p.slow = relay.until
+    const first = t.sharing.poll()
+    const second = t.sharing.poll()
+    relay.release()
+    expect(await second).toEqual(await first)
+    expect(t.p.polls).toBe(1)
+  })
+
+  it('queues a poll afresh once another call came after the one waiting', async () => {
+    const t = await enrolled()
+    await t.sharing.open()
+    const relay = held()
+    t.p.slow = relay.until
+    const first = t.sharing.poll()
+    const closing = t.sharing.close('cancelled')
+    const after = t.sharing.poll()
+    relay.release()
+    await Promise.all([first, closing, after])
+    expect(t.p.polls).toBe(2)
+  })
+
+  it('answers a status asked while one waits with that one, asking the relay once', async () => {
+    const t = await enrolled()
+    const relay = held()
+    t.r.slow = relay.until
+    const before = t.r.deliveriesAsked
+    const both = Promise.all([t.sharing.status(), t.sharing.status()])
+    relay.release()
+    const [a, b] = await both
+    expect(b).toEqual(a)
+    expect(t.r.deliveriesAsked - before).toBe(1)
+  })
+
+  it('says who has access, and the pairing, without waiting behind a call to the relay', async () => {
+    const t = await enrolled()
+    const relay = held()
+    t.r.slow = relay.until
+    const waiting = t.sharing.status()
+    const now = await Promise.race([
+      t.sharing.access(),
+      new Promise((r) => setTimeout(() => r('waited'), 200)),
+    ])
+    expect(now).toEqual({ known: true, viewers: [] })
+    expect(t.sharing.pairing()).toEqual({ step: 'none' })
+    relay.release()
+    await waiting
+  })
+
+  it('reads no history to poll: the gates are asked at open and approve', async () => {
+    const t = await enrolled()
+    await t.sharing.open()
+    const before = t.counted.people
+    await t.sharing.poll()
+    await t.sharing.poll()
+    expect(t.counted.people).toBe(before)
+    await t.sharing.approve({ personId: PERSON, name: 'Ana', painNote: false })
+    expect(t.counted.people).toBeGreaterThan(before)
+  })
+})
+
+describe('removing a person only while they have no viewers', () => {
+  const removes = () => {
+    const ran: string[] = []
+    return { ran, act: (id: string) => () => Promise.resolve(ran.push(id)) }
+  }
+
+  it('runs for nobody kept, not for one confirmed or pending, and not when it cannot tell', async () => {
+    const t = await enrolled()
+    const { ran, act } = removes()
+    expect(await t.sharing.whileNoViewers(PERSON, act(PERSON))).toEqual({ done: true, value: 1 })
+    await t.viewers.add({ personId: PERSON, viewer: phone(2), name: 'Ben', painNote: false })
+    expect(await t.sharing.whileNoViewers(PERSON, act(PERSON))).toEqual({ done: false, holds: true })
+    expect(await t.sharing.whileNoViewers(SECOND, act(SECOND))).toEqual({ done: true, value: 2 })
+
+    const u = await setUp()
+    await writeFile(u.paths.viewers, 'not a list')
+    expect(await u.sharing.whileNoViewers(PERSON, act(PERSON))).toEqual({ done: false, holds: null })
+    expect(ran).toEqual([PERSON, SECOND])
+  })
+
+  it('lets no approval land between asking and removing (review of #291)', async () => {
+    const people = [PERSON]
+    // Read afresh on every call, so emptying it removes the person.
+    const t = await enrolled({ people })
+    await t.sharing.open()
+    await t.sharing.poll()
+    let release = (): void => undefined
+    const removing = t.sharing.whileNoViewers(PERSON, async () => {
+      await new Promise<void>((r) => (release = r))
+      people.splice(0)
+    })
+    const approving = t.sharing.approve({ personId: PERSON, name: 'Ben', painNote: false })
+    await new Promise((r) => setTimeout(r, 20))
+    // Asked while the removal held the turn, the approval has not run.
+    expect(t.p.confirms).toBe(0)
+    release()
+    expect(await removing).toMatchObject({ done: true })
+    // After it, the person is gone, so the viewer is refused and nothing is confirmed.
+    expect(await approving).toMatchObject({ ok: false })
+    expect(t.p.confirms).toBe(0)
+    expect(t.viewers.pending()).toEqual([])
+  })
+})

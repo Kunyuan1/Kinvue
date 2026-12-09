@@ -6,6 +6,16 @@ import type { CameraAccess } from '../shared/camera-access'
 import type { KeyStatus, SetKeyResult } from '../shared/api-key'
 import { fromCaptureReply } from '../shared/capture-reply'
 import type { NamedResult, PeopleNow } from '../shared/people'
+import type {
+  AccessNow,
+  ApprovalAsked,
+  ApproveResult,
+  PairingCloses,
+  PairingResult,
+  PairingShown,
+  SetUpResult,
+  SharingStatus,
+} from '../shared/sharing'
 
 /**
  * The entire surface the renderer gets. Everything is a named call — no generic
@@ -130,6 +140,38 @@ const api = {
   /** Deletes the check-ins `which` names, keeping tombstones. Resolves to how many. */
   removeCheckIns: (personId: string, which: Removal): Promise<number> =>
     ipcRenderer.invoke('history:remove', personId, which),
+
+  /**
+   * Where sharing stands at this computer (KV-290): not offered, a file that will not
+   * open, no relay, not enrolled, or ready. Asks the relay once one is set up.
+   */
+  sharingStatus: (): Promise<SharingStatus> => ipcRenderer.invoke('sharing:status'),
+
+  /** Keeps the relay's address, the first step of setting up; the device's keys are made then. */
+  setRelay: (address: string): Promise<SetUpResult> => ipcRenderer.invoke('sharing:setRelay', address),
+
+  /** Enrols this computer with the relay's one-time token. */
+  enrolDevice: (token: string): Promise<SetUpResult> => ipcRenderer.invoke('sharing:enrol', token),
+
+  /** Who has access, or that this computer cannot tell. Never a key. */
+  sharingAccess: (): Promise<AccessNow> => ipcRenderer.invoke('sharing:access'),
+
+  /** The pairing as it stands, asking nothing. */
+  pairing: (): Promise<PairingShown> => ipcRenderer.invoke('sharing:pairing'),
+
+  /** Opens a pairing for a phone to join. */
+  openPairing: (): Promise<PairingResult> => ipcRenderer.invoke('sharing:openPairing'),
+
+  /** Moves the pairing on: every few seconds while one is open. */
+  pollPairing: (): Promise<PairingResult> => ipcRenderer.invoke('sharing:pollPairing'),
+
+  /** The person's yes once both codes match: who is shared, under what name, with what. */
+  approvePairing: (asked: ApprovalAsked): Promise<ApproveResult> =>
+    ipcRenderer.invoke('sharing:approve', asked),
+
+  /** Closes the pairing as the person says: cancelled, the codes differ, or only the phone has one. */
+  closePairing: (reason: PairingCloses): Promise<PairingResult> =>
+    ipcRenderer.invoke('sharing:closePairing', reason),
 
   /** Returns an unsubscribe function. */
   onCaptureProgress: (fn: (elapsedSec: number) => void): (() => void) => {

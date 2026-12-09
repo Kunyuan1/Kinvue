@@ -42,6 +42,11 @@ import { APP_PAGE_URL, APP_SCHEME, serveApp } from "./app-protocol";
 import { cameraAccess, readWindowsSwitch, type CameraAccess } from "./camera-access";
 import { openLink } from "./links";
 import { checkKey, createApiKeyStore, keySource, type ApiKeyStore } from "./api-key";
+import { createDeviceKeyStore } from "./device-keys";
+import { createViewerStore } from "./device-viewers";
+import { createRelayAddressStore } from "./relay-address";
+import { createRelayClient, createRelayTransport } from "./relay-client";
+import { createSharing, type Sharing } from "./sharing";
 import { settleOnce } from "./seal-loop";
 import type { KeyStatus, SetKeyResult } from "../shared/api-key";
 import { protectedRestores, unconfirmedRestores, type PageEvents } from "./protected-restore";
@@ -53,6 +58,14 @@ import { bringForward } from "./single-instance";
 import { toCaptureReply, type CaptureReply } from "../shared/capture-reply";
 import type { Protection } from "../shared/protection";
 import { namedResult, shown, type NamedResult, type PeopleNow } from "../shared/people";
+import type {
+  AccessNow,
+  ApproveResult,
+  PairingResult,
+  PairingShown,
+  SetUpResult,
+  SharingStatus,
+} from "../shared/sharing";
 
 /**
  * In development, `.env` holds the SmartSpectra key, and this loads it into
@@ -242,6 +255,7 @@ function registerIpc(
   store: SessionStore,
   protection: () => Promise<Protection>,
   keys: ApiKeyStore,
+  sharing: Sharing,
 ): void {
   // Which key a capture uses: the stored key in a packaged build, `.env`'s in
   // development when it is a key at all (KV-19). See `keySource`.
@@ -675,7 +689,22 @@ function registerIpc(
           "people:remove: the demo is not a person on the list; its days are deleted as a history.",
         );
       }
-      return await store.removePerson(id, new Date());
+      // KV-290. Not while anyone can see their check-ins, or while that cannot be told:
+      // removing them here would leave shares nobody's screen can end. Ending a share
+      // is #45's, at the relay as well as here, and comes first. Asked and removed in one
+      // turn of sharing's queue (review of #291), so no approval lands between the two.
+      const removing = await sharing.whileNoViewers(id, () => store.removePerson(id, new Date()));
+      if (removing.done) return removing.value;
+      if (removing.holds === true) {
+        throw new Error(
+          "people:remove: someone can see this person's check-ins from this computer. " +
+            "Their access has to end first, and nothing has been removed.",
+        );
+      }
+      throw new Error(
+        "people:remove: this computer cannot tell who can see this person's check-ins, " +
+          "so nothing has been removed.",
+      );
     },
   );
 
@@ -692,6 +721,26 @@ function registerIpc(
   // refuses unless every day going and every day coming is seeded, so no measured
   // check-in can be deleted this way.
   handle("demo:reseed", (): Promise<number> => store.reseedDemo(seedDemoHistory()));
+
+  // KV-290. Sharing, for #40's screen: where it stands, setting it up, who has
+  // access and one pairing at a time. Words and states only: the device's keys,
+  // its signer and the viewers' keys stay here (KV-282). Every input is checked
+  // in `sharing.ts`, not taken on the screen's word.
+  handle("sharing:status", (): Promise<SharingStatus> => sharing.status());
+  handle("sharing:setRelay", (_e, typed: unknown): Promise<SetUpResult> => sharing.setRelay(typed));
+  handle("sharing:enrol", (_e, token: unknown): Promise<SetUpResult> => sharing.enrol(token));
+  handle("sharing:access", (): Promise<AccessNow> => sharing.access());
+  handle("sharing:pairing", (): PairingShown => sharing.pairing());
+  handle("sharing:openPairing", (): Promise<PairingResult> => sharing.open());
+  handle("sharing:pollPairing", (): Promise<PairingResult> => sharing.poll());
+  handle(
+    "sharing:approve",
+    (_e, asked: unknown): Promise<ApproveResult> => sharing.approve(asked),
+  );
+  handle(
+    "sharing:closePairing",
+    (_e, reason: unknown): Promise<PairingResult> => sharing.close(reason),
+  );
 }
 
 app.whenReady().then(async () => {
@@ -803,7 +852,27 @@ app.whenReady().then(async () => {
     again();
   };
 
-  registerIpc(store, protection, keys);
+  // KV-290. The check-in device's sharing: its keys, the list of who has
+  // access and the relay's address, beside the history and sealed with the
+  // operating system's own key. Read here, never made: the keys are made when
+  // sharing is first set up, and a household that never shares has none.
+  const userData = app.getPath("userData");
+  const deviceKeys = createDeviceKeyStore(join(userData, "device-keys.json"), cipher);
+  const viewers = createViewerStore(join(userData, "viewers.json"), cipher, {
+    isPerson: async (id) => (await store.people()).some((p) => p.id === id),
+  });
+  const relayAddress = createRelayAddressStore(join(userData, "relay.json"), cipher);
+  // Not read here (review of #291): each sharing call reads what it needs, so nothing
+  // waits on a store, or on the operating system's key, before the window opens.
+  const sharing = createSharing({
+    keys: deviceKeys,
+    viewers,
+    relay: relayAddress,
+    people: () => store.people(),
+    connect: (address, signer) => createRelayClient(createRelayTransport({ address, signer })),
+  });
+
+  registerIpc(store, protection, keys, sharing);
   createWindow();
   started = true;
 
