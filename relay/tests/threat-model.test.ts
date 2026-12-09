@@ -69,7 +69,7 @@ describe('the threat model (KV-36), revisited against the relay (KV-233)', () =>
     expect(start).toBeGreaterThan(-1)
     expect(ids).toEqual(ids.map((_, i) => `T${String(i + 1)}`))
     expect(new Set(ids).size, 'a row id used twice').toBe(ids.length)
-    expect(ids).toContain('T21')
+    expect(ids).toContain('T22')
     for (const [id, cells] of rows) {
       expect(cells, id).toHaveLength(5)
       const [, , , owner = '', status = ''] = cells
@@ -80,7 +80,13 @@ describe('the threat model (KV-36), revisited against the relay (KV-233)', () =>
 
   it('says when it was last revisited, and before what it is revisited next', () => {
     expect(section).toMatch(/\*\*Revisited\s+\d{4}-\d{2}-\d{2} \(KV-233\) against the relay as built\*\*/)
-    expect(section).toMatch(/\*\*Revisit it next before #40 pairs a real viewer\*\*/)
+    // And against the check-in device's half, before #40's screen pairs a real viewer (KV-292).
+    expect(section).toMatch(
+      /\*\*Revisited again\s+\d{4}-\d{2}-\d{2} \(KV-292\) against the check-in device's half as\s+built\*\*/,
+    )
+    expect(section).toMatch(
+      /\*\*Revisit it next once #40's screen and #41's outbox are built, before\s+either ships\*\*/,
+    )
   })
 
   it("states the relay's own numbers", () => {
