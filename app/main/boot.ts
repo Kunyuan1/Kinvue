@@ -1,7 +1,7 @@
 import { app, dialog, protocol } from 'electron'
-import { APP_PAGE_URL, APP_SCHEME } from './app-protocol'
+import { resolvedPage, resolverRules } from './app-page'
+import { APP_SCHEME } from './app-protocol'
 import { runtimeLibraryPath } from './runtime-path'
-import { resolveAppPage, resolverRules } from './security'
 
 /**
  * The main process's first code (KV-19): everything that must happen before
@@ -19,13 +19,10 @@ import { resolveAppPage, resolverRules } from './security'
 // preload keeps. Before `ready`, as Electron requires (KV-29).
 app.enableSandbox()
 
-// Chromium resolves no name (KV-294): what that closes, and why it costs nothing,
-// is `resolverRules`'s. A switch, so before `ready`, and here for the reason the
-// sandbox is. The page is worked out again in `index.ts`, from the same two values.
-app.commandLine.appendSwitch(
-  'host-resolver-rules',
-  resolverRules(resolveAppPage(process.env.ELECTRON_RENDERER_URL, APP_PAGE_URL).page),
-)
+// Chromium resolves no name (KV-294): what that closes, and what it costs, is
+// `resolverRules`'s. A switch, so before `ready`, and here for the reason the
+// sandbox is. The page is the one `index.ts` loads: one value, `app-page.ts`'s.
+app.commandLine.appendSwitch('host-resolver-rules', resolverRules(resolvedPage.page))
 
 // The built page's own scheme, in place of `file://` (Electron's checklist
 // item 18), registered before `ready` as Electron requires: standard, so the
@@ -74,12 +71,14 @@ function runtimeProblem(): string | null {
  * is what makes it hold at all.
  *
  * Asked here, before `index.ts` is loaded — and so before the SDK's runtime
- * and the store, which is what the lock is for; this file's own two imports
- * and the two calls above run first, and touch neither. The second copy leaves
- * without any of them, and the first is told, and brings its window forward
- * (`index.ts`). The lock is Electron's, kept with `userData`, so a copy
- * started on another folder (`--user-data-dir`, as README's scratch launches
- * are) is another history and runs beside this one.
+ * and the store, which is what the lock is for. This file's own imports
+ * (`app-page`, `app-protocol`, `runtime-path`, which load nothing else of the
+ * app's, as `tests/single-instance.test.ts` holds) and the calls above (the
+ * sandbox, the resolver rules, the scheme's privileges) run first, and touch
+ * neither. The second copy leaves without any of them, and the first is told,
+ * and brings its window forward (`index.ts`). The lock is Electron's, kept
+ * with `userData`, so a copy started on another folder (`--user-data-dir`, as
+ * README's scratch launches are) is another history and runs beside this one.
  *
  * **The copy that leaves says why**, on its terminal (review of #246). With
  * the installed app open, `npm run dev` is a second copy on the same folder

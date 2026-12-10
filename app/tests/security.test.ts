@@ -4,7 +4,8 @@ import ts from 'typescript'
 import { pathToFileURL } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import { APP_PAGE_URL } from '../main/app-protocol'
-import { isAppUrl, isTrustedSender, resolveAppPage, resolverRules, RESOLVE_NOTHING } from '../main/security'
+import { resolveAppPage, resolverRules, RESOLVE_NOTHING } from '../main/app-page'
+import { isAppUrl, isTrustedSender } from '../main/security'
 
 /**
  * The window's trust boundary (KV-29): the one page the window may be at, and
@@ -235,6 +236,13 @@ describe('the page has no way onto the network past its CSP (KV-294)', () => {
       )
     })
 
+    it('names an IPv6 dev host without the brackets its URL puts round it (review of #295)', () => {
+      // Measured: `EXCLUDE [::1]` matched nothing, and the dev page did not load.
+      expect(resolverRules(resolveAppPage('http://[::1]:5173/', BUILT_URL).page)).toBe(
+        'MAP * ~NOTFOUND, EXCLUDE ::1',
+      )
+    })
+
     it('excepts nothing for a file page, or a dev address that fell back to the built page', () => {
       expect(resolverRules(resolveAppPage(pathToFileURL('/tmp/index.html').href, BUILT_URL).page)).toBe(
         RESOLVE_NOTHING,
@@ -244,29 +252,64 @@ describe('the page has no way onto the network past its CSP (KV-294)', () => {
     })
   })
 
-  it('sets the resolver rules in boot, at the top level, from resolverRules, before index is loaded', () => {
+  /** The module a file imports `name` from, by a static import; undefined when it does not. */
+  const importedFrom = (file: ts.SourceFile, name: string): string | undefined =>
+    file.statements
+      .filter(ts.isImportDeclaration)
+      .find((d) => {
+        const bindings = d.importClause?.namedBindings
+        return (
+          bindings !== undefined && ts.isNamedImports(bindings) && bindings.elements.some((e) => e.name.text === name)
+        )
+      })
+      ?.moduleSpecifier.getText(file)
+      .slice(1, -1)
+
+  it('sets the resolver rules in boot, at the top level, for the page index loads, before index is loaded', () => {
     const at = boot.statements.findIndex((s) => {
       if (!ts.isExpressionStatement(s) || !ts.isCallExpression(s.expression)) return false
       const call = s.expression
       const [name, value] = call.arguments
       return (
         call.expression.getText(boot) === 'app.commandLine.appendSwitch' &&
+        call.arguments.length === 2 &&
         name !== undefined &&
         ts.isStringLiteral(name) &&
         name.text === 'host-resolver-rules' &&
         value !== undefined &&
         ts.isCallExpression(value) &&
-        value.expression.getText(boot) === 'resolverRules'
+        value.expression.getText(boot) === 'resolverRules' &&
+        // Given the one page, not a page of its own (review of #295).
+        value.arguments.map((a) => a.getText(boot)).join() === 'resolvedPage.page'
       )
     })
     const loadsIndex = boot.statements.findIndex((s) => s.getText(boot).includes("import('./index')"))
     expect(at).toBeGreaterThanOrEqual(0)
     expect(loadsIndex).toBeGreaterThan(at)
     // Once: a second switch would be the one Chromium keeps.
-    const switches = nodesOf(boot).filter(
-      (n) => ts.isStringLiteral(n) && n.text === 'host-resolver-rules',
-    )
+    const switches = nodesOf(boot).filter((n) => ts.isStringLiteral(n) && n.text === 'host-resolver-rules')
     expect(switches).toHaveLength(1)
+    expect(importedFrom(boot, 'resolvedPage')).toBe('./app-page')
+    expect(importedFrom(boot, 'resolverRules')).toBe('./app-page')
+  })
+
+  it('works the page out once, for boot and index alike (review of #295)', () => {
+    // index loads and checks the page `resolvedPage` holds, and nothing in main
+    // works out a page of its own beside it.
+    expect(importedFrom(index, 'resolvedPage')).toBe('./app-page')
+    const taken = nodesOf(index).filter(
+      (n) =>
+        ts.isVariableDeclaration(n) &&
+        ts.isObjectBindingPattern(n.name) &&
+        n.initializer?.getText(index) === 'resolvedPage',
+    )
+    expect(taken).toHaveLength(1)
+    for (const file of [boot, index, read('security.ts')]) {
+      const calls = nodesOf(file).filter(
+        (n) => ts.isCallExpression(n) && n.expression.getText(file) === 'resolveAppPage',
+      )
+      expect(calls, file.fileName).toEqual([])
+    }
   })
 
   it('sends WebRTC UDP only through a proxy, for every web contents', () => {
@@ -279,18 +322,27 @@ describe('the page has no way onto the network past its CSP (KV-294)', () => {
         n.arguments[0].text === 'web-contents-created',
     )
     expect(created).toBeDefined()
+    const listener = created?.arguments[1]
+    expect(listener !== undefined && (ts.isArrowFunction(listener) || ts.isFunctionExpression(listener))).toBe(true)
+    const fn = listener as ts.ArrowFunction | ts.FunctionExpression
+    // The web contents the listener is handed: its second parameter.
+    const contents = fn.parameters[1]?.name.getText(index)
+    expect(contents).toBeDefined()
+    expect(fn.body !== undefined && ts.isBlock(fn.body)).toBe(true)
     const policies = nodesOf(index).filter(
       (n): n is ts.CallExpression =>
         ts.isCallExpression(n) && n.expression.getText(index).endsWith('.setWebRTCIPHandlingPolicy'),
     )
     expect(policies).toHaveLength(1)
     const [policy] = policies
+    // On that web contents, not on one window's (review of #295)…
+    expect(policy?.expression.getText(index)).toBe(`${contents}.setWebRTCIPHandlingPolicy`)
     expect(policy?.arguments.map((a) => (ts.isStringLiteral(a) ? a.text : a.getText(index)))).toEqual([
       'disable_non_proxied_udp',
     ])
-    // Inside the listener every web contents passes through, not on one window.
-    let parent: ts.Node | undefined = policy
-    while (parent !== undefined && parent !== created) parent = parent.parent
-    expect(parent).toBe(created)
+    // …and a statement of the listener's own body, so under no condition.
+    const statement = policy?.parent
+    expect(statement !== undefined && ts.isExpressionStatement(statement)).toBe(true)
+    expect((fn.body as ts.Block).statements).toContain(statement)
   })
 })

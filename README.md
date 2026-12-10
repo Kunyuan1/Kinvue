@@ -150,13 +150,15 @@ app/                     the desktop app (its package is still named `kinvue`, b
                          the Windows installer (KV-19)
   main/
     boot.ts              the main process's first code: everything before `ready`, and
-                         where the SDK's runtime is, then index.ts (KV-19). Chromium
-                         resolves no name, set here (KV-294). It takes the
+                         where the SDK's runtime is, then index.ts (KV-19). Chromium's
+                         resolver rules are set here (KV-294). It takes the
                          single-instance lock before index.ts is loaded: one Kinvue for
                          each history (KV-222)
     index.ts             window, IPC handlers, store wiring
-    security.ts          which page is Kinvue's own, and the only frame IPC answers (KV-29);
-                         what Chromium may resolve: nothing but the dev server (KV-294)
+    app-page.ts          the page the window loads, worked out once for boot.ts and
+                         index.ts, and what Chromium may resolve: nothing but the dev
+                         server (KV-294)
+    security.ts          which page is Kinvue's own, and the only frame IPC answers (KV-29)
     window-show.ts       the window reaches the screen by more than one road (KV-139)
     single-instance.ts   started again while running: the window comes forward (KV-222)
     links.ts             the one place app/main opens a link out, from a fixed list
@@ -225,8 +227,9 @@ app/                     the desktop app (its package is still named `kinvue`, b
   renderer/
     index.html           CSP: default-src 'self' — the UI loads nothing off the
                          network. img-src also allows blob:, for the self-view.
-                         What a CSP does not govern, WebRTC and DNS prefetch, is
-                         closed in the main process (KV-294)
+                         The routes past the CSP that were measured to reach the
+                         network, WebRTC and DNS prefetch, are closed in the main
+                         process (KV-294); one nobody has found is not
     main.tsx             mounts App
     App.tsx              caregiver dashboard shell
     dashboardError.ts    a sentence for every store failure, should one arrive without its own
@@ -651,9 +654,11 @@ them checkable:
   own framing — held only long enough to draw, never saved, and never sent anywhere else.
 - **No backend of ours, and no check-in leaves this machine.** Sessions are written and
   read locally; nothing here uploads them. The renderer's CSP is `default-src 'self'`, so
-  the UI cannot load or call out to a remote origin even by accident, and the two ways a
-  page reaches the network that a CSP does not govern, WebRTC and DNS prefetch, are closed
-  in the main process (KV-294).
+  the UI cannot load or call out to a remote origin even by accident. The routes past a
+  CSP that were measured to reach the network from the page, WebRTC and DNS prefetch, are
+  closed in the main process, and measured closed (KV-294). That is every route tried, not
+  every route there is: one nobody has found yet is not covered, nor was a proxy set for
+  the whole system measured (ARCHITECTURE.md, T8).
 - **The SDK itself contacts Presage during a capture, and a capture cannot run without
   it.** Measured, not assumed, with the SDK's own telemetry switched off. What goes out is
   a licence meter — session times and, per metric, how many readings were taken, not
@@ -805,7 +810,9 @@ a push to it (KV-54).
   the SDK's native runtime does not load under it. It runs on Linux, with no window, no
   camera and no key. So it does not prove that the window draws, that the Windows runtime
   the app ships with loads, or that a capture works. **An Electron bump is always
-  launched before merging** (KV-145). Launch it from a separate worktree: the key comes
+  launched before merging** (KV-145), **and `node app/scripts/page-network.ts` run on it**
+  (KV-294), which fails if the page reaches the network by any route it tries: what keeps
+  them closed is Chromium's behaviour, which a bump can change. Launch it from a separate worktree: the key comes
   from `.env`, which is loaded from the working directory and is untracked, so a worktree
   has none, and `--user-data-dir` moves only the store — a launch from your own checkout
   would find the key, and *Take a reading* would start a real capture.
