@@ -144,6 +144,11 @@ app.on("web-contents-created", (_event, contents) => {
   });
   contents.setWindowOpenHandler(() => ({ action: "deny" }));
   contents.on("will-attach-webview", (event) => event.preventDefault());
+  // KV-294. WebRTC sends UDP only through a proxy, and there is none, so it sends
+  // none: measured from the built page, STUN over UDP reached a server the page
+  // named, past its CSP, which does not govern WebRTC. Its TCP is closed by the
+  // resolver rules `boot.ts` sets.
+  contents.setWebRTCIPHandlingPolicy("disable_non_proxied_udp");
 });
 
 /**

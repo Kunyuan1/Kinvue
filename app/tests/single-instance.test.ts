@@ -97,9 +97,10 @@ describe('the single-instance lock (KV-222)', () => {
     // copy about to be refused, with all of them green. So the imports are a
     // list. Adding to it is a decision: the module, and everything it imports
     // in turn, runs in the second copy too.
-    expect(staticImports(boot).sort()).toEqual(['./app-protocol', './runtime-path', 'electron'])
-    // And those two reach nothing of the app's: Node's own modules only.
-    for (const path of ['main/app-protocol.ts', 'main/runtime-path.ts']) {
+    // `./security` for the resolver rules, which are a switch and so set here (KV-294).
+    expect(staticImports(boot).sort()).toEqual(['./app-protocol', './runtime-path', './security', 'electron'])
+    // And those three reach nothing of the app's: Node's own modules only.
+    for (const path of ['main/app-protocol.ts', 'main/runtime-path.ts', 'main/security.ts']) {
       const reached = staticImports(parse(path)).filter((name) => !name.startsWith('node:'))
       expect(reached, `${path} imports`).toEqual([])
     }

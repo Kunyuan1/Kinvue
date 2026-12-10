@@ -150,11 +150,13 @@ app/                     the desktop app (its package is still named `kinvue`, b
                          the Windows installer (KV-19)
   main/
     boot.ts              the main process's first code: everything before `ready`, and
-                         where the SDK's runtime is, then index.ts (KV-19). It takes the
+                         where the SDK's runtime is, then index.ts (KV-19). Chromium
+                         resolves no name, set here (KV-294). It takes the
                          single-instance lock before index.ts is loaded: one Kinvue for
                          each history (KV-222)
     index.ts             window, IPC handlers, store wiring
-    security.ts          which page is Kinvue's own, and the only frame IPC answers (KV-29)
+    security.ts          which page is Kinvue's own, and the only frame IPC answers (KV-29);
+                         what Chromium may resolve: nothing but the dev server (KV-294)
     window-show.ts       the window reaches the screen by more than one road (KV-139)
     single-instance.ts   started again while running: the window comes forward (KV-222)
     links.ts             the one place app/main opens a link out, from a fixed list
@@ -223,6 +225,8 @@ app/                     the desktop app (its package is still named `kinvue`, b
   renderer/
     index.html           CSP: default-src 'self' — the UI loads nothing off the
                          network. img-src also allows blob:, for the self-view.
+                         What a CSP does not govern, WebRTC and DNS prefetch, is
+                         closed in the main process (KV-294)
     main.tsx             mounts App
     App.tsx              caregiver dashboard shell
     dashboardError.ts    a sentence for every store failure, should one arrive without its own
@@ -647,7 +651,9 @@ them checkable:
   own framing — held only long enough to draw, never saved, and never sent anywhere else.
 - **No backend of ours, and no check-in leaves this machine.** Sessions are written and
   read locally; nothing here uploads them. The renderer's CSP is `default-src 'self'`, so
-  the UI cannot load or call out to a remote origin even by accident.
+  the UI cannot load or call out to a remote origin even by accident, and the two ways a
+  page reaches the network that a CSP does not govern, WebRTC and DNS prefetch, are closed
+  in the main process (KV-294).
 - **The SDK itself contacts Presage during a capture, and a capture cannot run without
   it.** Measured, not assumed, with the SDK's own telemetry switched off. What goes out is
   a licence meter — session times and, per metric, how many readings were taken, not

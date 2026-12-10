@@ -1,6 +1,7 @@
 import { app, dialog, protocol } from 'electron'
-import { APP_SCHEME } from './app-protocol'
+import { APP_PAGE_URL, APP_SCHEME } from './app-protocol'
 import { runtimeLibraryPath } from './runtime-path'
+import { resolveAppPage, resolverRules } from './security'
 
 /**
  * The main process's first code (KV-19): everything that must happen before
@@ -17,6 +18,14 @@ import { runtimeLibraryPath } from './runtime-path'
 // preload needs only `contextBridge` and `ipcRenderer`, which a sandboxed
 // preload keeps. Before `ready`, as Electron requires (KV-29).
 app.enableSandbox()
+
+// Chromium resolves no name (KV-294): what that closes, and why it costs nothing,
+// is `resolverRules`'s. A switch, so before `ready`, and here for the reason the
+// sandbox is. The page is worked out again in `index.ts`, from the same two values.
+app.commandLine.appendSwitch(
+  'host-resolver-rules',
+  resolverRules(resolveAppPage(process.env.ELECTRON_RENDERER_URL, APP_PAGE_URL).page),
+)
 
 // The built page's own scheme, in place of `file://` (Electron's checklist
 // item 18), registered before `ready` as Electron requires: standard, so the

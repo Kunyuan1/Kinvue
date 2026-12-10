@@ -89,6 +89,29 @@ export function resolveAppPage(devUrl: string | undefined, builtUrl: string): Re
 }
 
 /**
+ * What Chromium may resolve in this app: no name at all (KV-294). Its own network
+ * here carries only the page's loads of its `app://` files and the main process's
+ * reads of them, and neither resolves a name; the relay client uses Node's `fetch`,
+ * and the SDK its runtime's own connection, each with a resolver of its own.
+ *
+ * So resolving nothing costs the app nothing, and closes two ways onto the network
+ * that the page's CSP does not govern, each measured from the built app's page: a
+ * `<link rel="dns-prefetch">` sent the name it carries to the network's DNS, and
+ * WebRTC over TCP reached a TURN server the page named — resolved by Chromium even
+ * when it is an address, so an address is closed too. Its UDP is closed apart, by the
+ * window's WebRTC policy (`index.ts`).
+ *
+ * The dev server is the one exception, and only while it is the page: in development
+ * the window loads from it by name.
+ */
+export const RESOLVE_NOTHING = 'MAP * ~NOTFOUND'
+
+export function resolverRules(page: AppPage): string {
+  if (page.kind !== 'dev') return RESOLVE_NOTHING
+  return `${RESOLVE_NOTHING}, EXCLUDE ${new URL(page.url).hostname}`
+}
+
+/**
  * Whether `url` is Kinvue's own page: the one place the window may navigate
  * to, and the only frame IPC is answered for. A query or a fragment does not
  * make it another page; another origin, another file or another scheme does.

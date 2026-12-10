@@ -4,7 +4,7 @@ import ts from 'typescript'
 import { pathToFileURL } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import { APP_PAGE_URL } from '../main/app-protocol'
-import { isAppUrl, isTrustedSender, resolveAppPage } from '../main/security'
+import { isAppUrl, isTrustedSender, resolveAppPage, resolverRules, RESOLVE_NOTHING } from '../main/security'
 
 /**
  * The window's trust boundary (KV-29): the one page the window may be at, and
@@ -201,5 +201,96 @@ describe('the main process turns the sandbox on', () => {
         ts.isPropertyAssignment(n) && n.name.getText(source) === 'sandbox',
     )
     expect(sandbox.map((p) => p.initializer.kind)).toEqual([ts.SyntaxKind.TrueKeyword])
+  })
+})
+
+describe('the page has no way onto the network past its CSP (KV-294)', () => {
+  // Measured from the built app's page: WebRTC (STUN over UDP, TURN over TCP) and
+  // `<link rel="dns-prefetch">` reached the network, which the CSP does not govern.
+  // What closes them is set in the main process, so it is held here as it is set.
+  const read = (name: string): ts.SourceFile =>
+    ts.createSourceFile(name, readFileSync(join(__dirname, `../main/${name}`), 'utf8'), ts.ScriptTarget.Latest, true)
+  const boot = read('boot.ts')
+  const index = read('index.ts')
+  const nodesOf = (file: ts.SourceFile): ts.Node[] => {
+    const nodes: ts.Node[] = []
+    const walk = (node: ts.Node): void => {
+      nodes.push(node)
+      ts.forEachChild(node, walk)
+    }
+    walk(file)
+    return nodes
+  }
+
+  describe('resolverRules', () => {
+    it('resolves nothing for the built page', () => {
+      expect(RESOLVE_NOTHING).toBe('MAP * ~NOTFOUND')
+      expect(resolverRules(BUILT)).toBe(RESOLVE_NOTHING)
+    })
+
+    it('excepts the dev server, and only it, while it is the page', () => {
+      expect(resolverRules(DEV)).toBe('MAP * ~NOTFOUND, EXCLUDE localhost')
+      expect(resolverRules(resolveAppPage('http://127.0.0.1:5173/', BUILT_URL).page)).toBe(
+        'MAP * ~NOTFOUND, EXCLUDE 127.0.0.1',
+      )
+    })
+
+    it('excepts nothing for a file page, or a dev address that fell back to the built page', () => {
+      expect(resolverRules(resolveAppPage(pathToFileURL('/tmp/index.html').href, BUILT_URL).page)).toBe(
+        RESOLVE_NOTHING,
+      )
+      expect(resolverRules(resolveAppPage('localhost:5173', BUILT_URL).page)).toBe(RESOLVE_NOTHING)
+      expect(resolverRules(resolveAppPage('ftp://example.com/', BUILT_URL).page)).toBe(RESOLVE_NOTHING)
+    })
+  })
+
+  it('sets the resolver rules in boot, at the top level, from resolverRules, before index is loaded', () => {
+    const at = boot.statements.findIndex((s) => {
+      if (!ts.isExpressionStatement(s) || !ts.isCallExpression(s.expression)) return false
+      const call = s.expression
+      const [name, value] = call.arguments
+      return (
+        call.expression.getText(boot) === 'app.commandLine.appendSwitch' &&
+        name !== undefined &&
+        ts.isStringLiteral(name) &&
+        name.text === 'host-resolver-rules' &&
+        value !== undefined &&
+        ts.isCallExpression(value) &&
+        value.expression.getText(boot) === 'resolverRules'
+      )
+    })
+    const loadsIndex = boot.statements.findIndex((s) => s.getText(boot).includes("import('./index')"))
+    expect(at).toBeGreaterThanOrEqual(0)
+    expect(loadsIndex).toBeGreaterThan(at)
+    // Once: a second switch would be the one Chromium keeps.
+    const switches = nodesOf(boot).filter(
+      (n) => ts.isStringLiteral(n) && n.text === 'host-resolver-rules',
+    )
+    expect(switches).toHaveLength(1)
+  })
+
+  it('sends WebRTC UDP only through a proxy, for every web contents', () => {
+    const created = nodesOf(index).find(
+      (n): n is ts.CallExpression =>
+        ts.isCallExpression(n) &&
+        n.expression.getText(index) === 'app.on' &&
+        n.arguments[0] !== undefined &&
+        ts.isStringLiteral(n.arguments[0]) &&
+        n.arguments[0].text === 'web-contents-created',
+    )
+    expect(created).toBeDefined()
+    const policies = nodesOf(index).filter(
+      (n): n is ts.CallExpression =>
+        ts.isCallExpression(n) && n.expression.getText(index).endsWith('.setWebRTCIPHandlingPolicy'),
+    )
+    expect(policies).toHaveLength(1)
+    const [policy] = policies
+    expect(policy?.arguments.map((a) => (ts.isStringLiteral(a) ? a.text : a.getText(index)))).toEqual([
+      'disable_non_proxied_udp',
+    ])
+    // Inside the listener every web contents passes through, not on one window.
+    let parent: ts.Node | undefined = policy
+    while (parent !== undefined && parent !== created) parent = parent.parent
+    expect(parent).toBe(created)
   })
 })
