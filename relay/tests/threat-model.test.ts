@@ -35,6 +35,15 @@ const ANY_COMMITMENT = 'c'.repeat(64)
  * relay, and not only to its words being somewhere in `relay/server.ts`: T17 once quoted
  * a refusal the relay sends, but never in T17's case (review of #267). And the model's own
  * rule — "a mitigation counts only when a ticket owns it" — is checked for every row.
+ *
+ * Not held here: the check-in device's rules that T2, T8 and T22 state (KV-292) are the
+ * desktop app's, which this workspace does not import. They quote no number and no
+ * refusal, and each is held where it is made (review of #293): the more-than-one gate,
+ * the relay kept only while nobody has access and no pairing is open, an `http://` address
+ * refused, and a viewer kept only at the code step, in `app/tests/sharing.test.ts`; the
+ * address read only from a seal under the operating system's own key, in
+ * `app/tests/relay-address.test.ts`; `https://` or loopback by number, in
+ * `app/tests/relay-client.test.ts`. A row changed without its rule is for review to catch.
  */
 
 const ROOT = join(__dirname, '..', '..')
@@ -69,7 +78,7 @@ describe('the threat model (KV-36), revisited against the relay (KV-233)', () =>
     expect(start).toBeGreaterThan(-1)
     expect(ids).toEqual(ids.map((_, i) => `T${String(i + 1)}`))
     expect(new Set(ids).size, 'a row id used twice').toBe(ids.length)
-    expect(ids).toContain('T21')
+    expect(ids).toContain('T22')
     for (const [id, cells] of rows) {
       expect(cells, id).toHaveLength(5)
       const [, , , owner = '', status = ''] = cells
@@ -80,7 +89,13 @@ describe('the threat model (KV-36), revisited against the relay (KV-233)', () =>
 
   it('says when it was last revisited, and before what it is revisited next', () => {
     expect(section).toMatch(/\*\*Revisited\s+\d{4}-\d{2}-\d{2} \(KV-233\) against the relay as built\*\*/)
-    expect(section).toMatch(/\*\*Revisit it next before #40 pairs a real viewer\*\*/)
+    // And against the check-in device's half, before #40's screen pairs a real viewer (KV-292).
+    expect(section).toMatch(
+      /\*\*Revisited again\s+\d{4}-\d{2}-\d{2} \(KV-292\) against the check-in device's half as\s+built\*\*/,
+    )
+    expect(section).toMatch(
+      /\*\*Revisit it next once #40's screen and #41's outbox are built, before\s+either ships\*\*/,
+    )
   })
 
   it("states the relay's own numbers", () => {
