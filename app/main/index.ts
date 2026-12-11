@@ -38,7 +38,7 @@ import {
 } from "./capture-length";
 import { loadDotEnv } from "./env";
 import { exportFileName, readExport } from "./history-file";
-import { APP_PAGE_URL, APP_SCHEME, serveApp } from "./app-protocol";
+import { APP_SCHEME, serveApp } from "./app-protocol";
 import { cameraAccess, readWindowsSwitch, type CameraAccess } from "./camera-access";
 import { openLink } from "./links";
 import { checkKey, createApiKeyStore, keySource, type ApiKeyStore } from "./api-key";
@@ -53,7 +53,8 @@ import { protectedRestores, unconfirmedRestores, type PageEvents } from "./prote
 import { localStateHoldsKey, osCipher, protectionOf } from "./cipher";
 import { captureVitals } from "./vitals";
 import { ERR_ABORTED, loadFailureMessage, showWhenReady } from "./window-show";
-import { isAppUrl, isTrustedSender, resolveAppPage } from "./security";
+import { resolvedPage } from "./app-page";
+import { isAppUrl, isTrustedSender } from "./security";
 import { bringForward } from "./single-instance";
 import { toCaptureReply, type CaptureReply } from "../shared/capture-reply";
 import type { Protection } from "../shared/protection";
@@ -111,16 +112,14 @@ if (!app.isPackaged) {
  * apply.
  *
  * Kinvue's own page, the one place the window may be and the only frame IPC
- * answers: the dev server in development, the built `index.html` otherwise.
- * `createWindow` loads `page.url` itself, so what is loaded and what is
+ * answers: the dev server in development, the built `index.html` otherwise,
+ * worked out once in `app-page.ts`, where `boot.ts` read it too (review of
+ * #295). `createWindow` loads `page.url` itself, so what is loaded and what is
  * checked are one string. A dev address that is not one is reported once the
  * app is ready, like a `.env` that cannot be read, rather than throwing here
  * with no window to say why (review of #169).
  */
-const { page, problem: pageProblem } = resolveAppPage(
-  process.env.ELECTRON_RENDERER_URL,
-  APP_PAGE_URL,
-);
+const { page, problem: pageProblem } = resolvedPage;
 
 // Everything that must happen before `ready` — the sandbox for every renderer,
 // and the `app://` scheme's privileges — is `boot.ts`'s, which runs before this
@@ -144,6 +143,12 @@ app.on("web-contents-created", (_event, contents) => {
   });
   contents.setWindowOpenHandler(() => ({ action: "deny" }));
   contents.on("will-attach-webview", (event) => event.preventDefault());
+  // KV-294. WebRTC sends UDP only through a proxy, and there is none, so it sends
+  // none: measured from the built page (`scripts/page-network.ts`), a STUN server
+  // and a peer at a remote ICE candidate each received UDP from it, past its CSP,
+  // which does not govern WebRTC. Its TCP is closed by the resolver rules
+  // `boot.ts` sets.
+  contents.setWebRTCIPHandlingPolicy("disable_non_proxied_udp");
 });
 
 /**
