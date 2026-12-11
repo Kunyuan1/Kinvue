@@ -99,6 +99,16 @@ export type ApprovalProblem = NameProblem | 'keys-held'
 export type ApprovalResult =
   | { ok: true; viewer: ApprovedViewer }
   | { ok: false; problem: ApprovalProblem }
+  /** `askFirst` was answered no: nothing was written (KV-296). */
+  | { ok: false; declined: true }
+
+/** What `add` is about to keep, as it will keep it: for the person to confirm first. */
+export interface AboutToKeep {
+  personId: string
+  /** The name as it will be kept: normalised, and through `checkName`. */
+  name: string
+  painNote: boolean
+}
 
 /** What each problem says, beside the name field on the approval screen. */
 export const APPROVAL_PROBLEM: Record<ApprovalProblem, string> = {
@@ -136,8 +146,12 @@ export interface ViewerStore {
    * before the confirmation is sent. A name that does not hold, or keys already a share's,
    * is a problem to show; a list that cannot be kept, an approval that is not one, or a
    * key store that will not seal, throws, and nothing is written.
+   *
+   * `askFirst`, when given, is asked once every check has passed and before anything is
+   * written, with the viewer as they will be kept (KV-296): the person confirms what is
+   * kept, not what was asked for. No writes nothing, and comes back `declined`.
    */
-  add(approval: Approval): Promise<ApprovalResult>
+  add(approval: Approval, askFirst?: (keeping: AboutToKeep) => Promise<boolean>): Promise<ApprovalResult>
   /**
    * Marks a pending viewer confirmed, once the relay has taken the confirmation: from then
    * on it is listed and sent to. Throws, writing nothing, for a share id not pending here.
@@ -389,7 +403,7 @@ export function createViewerStore(
     list: where(true),
     pending: where(false),
 
-    add: (approval) =>
+    add: (approval, askFirst) =>
       exclusive(async () => {
         const before = await changeable()
         const { personId, viewer, painNote } = approval
@@ -411,6 +425,11 @@ export function createViewerStore(
         // Told apart among this person's viewers, as people are among themselves (KV-18).
         const named = checkName(approval.name, before.filter((v) => v.personId === personId))
         if (!named.ok) return named
+        // Asked last, of what is kept: a name the dialog shows has passed `checkName`, so it
+        // holds no break that could draw a line of its own (KV-296).
+        if (askFirst !== undefined && !(await askFirst({ personId, name: named.name, painNote }))) {
+          return { ok: false, declined: true }
+        }
         const added: ApprovedViewer = {
           shareId: randomUUID(),
           personId,

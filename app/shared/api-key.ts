@@ -29,8 +29,10 @@ export type KeyStatus =
  * not a key at all, or the key store out of reach with a saved key it will not
  * replace unseen.
  */
+/** `declined`: the person said no in the dialog main drew, and nothing was kept (KV-296). */
 export type SetKeyResult =
-  { ok: true; status: KeyStatus } | { ok: false; why: 'not-a-key' | 'locked'; status: KeyStatus }
+  | { ok: true; status: KeyStatus }
+  | { ok: false; why: 'not-a-key' | 'locked' | 'declined'; status: KeyStatus }
 
 /** Whether a reading can run with the key as it stands. */
 export const keyReady = (status: KeyStatus | undefined): boolean =>

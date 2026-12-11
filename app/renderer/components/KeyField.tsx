@@ -1,5 +1,5 @@
 import { useId, useState } from 'react'
-import type { KeyStatus } from '../../shared/api-key'
+import type { KeyStatus, SetKeyResult } from '../../shared/api-key'
 
 const BUTTON =
   'rounded-lg border border-(--color-line) px-4 py-2' +
@@ -21,6 +21,21 @@ export const KEPT: Record<KeyStatus, string | null> = {
   locked: null,
   environment: null,
   unknown: null,
+}
+
+/**
+ * Why a key was not kept, said beside the field. Total over the refusals, so a new one
+ * does not compile until it is said here. `declined`: the person said no in the dialog
+ * the main process drew to confirm it (KV-296).
+ */
+export const KEY_REFUSED: Record<Extract<SetKeyResult, { ok: false }>['why'], string> = {
+  locked:
+    "This computer's key store is not available just now, so the saved key is left as it is. " +
+    'Kinvue will try again the next time it starts.',
+  'not-a-key':
+    'That does not look like a SmartSpectra key. Copy it again from the SmartSpectra page, with ' +
+    'nothing before or after it.',
+  declined: 'The key was not kept: it was not confirmed. Nothing has changed.',
 }
 
 /**
@@ -54,13 +69,7 @@ export default function KeyField({
     try {
       const result = await window.kinvue.setApiKey(typed)
       if (!result.ok) {
-        setSaid(
-          result.why === 'locked'
-            ? "This computer's key store is not available just now, so the saved key is left " +
-                'as it is. Kinvue will try again the next time it starts.'
-            : 'That does not look like a SmartSpectra key. Copy it again from the SmartSpectra ' +
-                'page, with nothing before or after it.',
-        )
+        setSaid(KEY_REFUSED[result.why])
         return
       }
       setTyped('')

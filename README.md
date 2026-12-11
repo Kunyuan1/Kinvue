@@ -204,6 +204,9 @@ app/                     the desktop app (its package is still named `kinvue`, b
                          the relay kept and the keys made, enrolment, one pairing at a
                          time with its viewer kept first, pending viewers settled;
                          words and states only reach the page (KV-290, #40)
+    confirmation.ts      keeping a relay, approving a viewer and keeping a key, each
+                         confirmed in a dialog main draws, which the page cannot
+                         answer, showing main's own copy; refusing by default (KV-296)
     one-at-a-time.ts     the queue the key and viewer stores' writes take turns in
     vitals.ts            SmartSpectra capture → one Vitals object   ← KV-1, highest risk.
                          The only module that imports the SDK; what is worth testing is
