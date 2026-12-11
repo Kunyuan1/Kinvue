@@ -46,6 +46,7 @@ import { createDeviceKeyStore } from "./device-keys";
 import { createViewerStore } from "./device-viewers";
 import { createRelayAddressStore } from "./relay-address";
 import { createRelayClient, createRelayTransport } from "./relay-client";
+import { AGREE, confirmationDialog, keyEnding, type Confirm } from "./confirmation";
 import { createSharing, type Sharing } from "./sharing";
 import { settleOnce } from "./seal-loop";
 import type { KeyStatus, SetKeyResult } from "../shared/api-key";
@@ -205,6 +206,21 @@ function handle(
 // repo's .gitignore also covers sessions/ for anyone who points this at ./.
 const storePath = (): string =>
   join(app.getPath("userData"), "sessions", "sessions.json");
+
+/**
+ * KV-296. Asks the person in a dialog this process draws, over the window whose page asked:
+ * the page cannot press its buttons, and what it shows is main's own copy of what will be
+ * kept (`confirmation.ts`). Refusing is the default. With no window to draw it over, the
+ * answer is no.
+ */
+const confirmIn =
+  (event: IpcMainInvokeEvent): Confirm =>
+  async (asked) => {
+    const window = BrowserWindow.fromWebContents(event.sender);
+    if (window === null) return false;
+    const { response } = await dialog.showMessageBox(window, confirmationDialog(asked));
+    return response === AGREE;
+  };
 
 function createWindow(): BrowserWindow {
   const window = new BrowserWindow({
@@ -484,12 +500,17 @@ function registerIpc(
 
   // The key, typed on the setup screen or the dashboard. Checked here as well as
   // there: a line with a label or a break in it is refused before it is kept.
-  handle("setup:setApiKey", async (_e, typed: unknown): Promise<SetKeyResult> => {
-    if (typeof typed !== "string" || checkKey(typed) === null) {
-      return { ok: false, why: "not-a-key", status: apiKey.status() };
-    }
+  handle("setup:setApiKey", async (event, typed: unknown): Promise<SetKeyResult> => {
+    const key = typeof typed === "string" ? checkKey(typed) : null;
+    if (key === null) return { ok: false, why: "not-a-key", status: apiKey.status() };
     if (keys.status() === "locked") return { ok: false, why: "locked", status: "locked" };
-    await keys.set(typed);
+    // KV-296. The key decides whose vendor account is told when each reading runs (T10),
+    // so it is confirmed where the page cannot answer, by the ending of the key checked
+    // here, not of anything the page shows.
+    if (!(await confirmIn(event)({ kind: "key", ending: keyEnding(key) }))) {
+      return { ok: false, why: "declined", status: apiKey.status() };
+    }
+    await keys.set(key);
     return { ok: true, status: apiKey.status() };
   });
 
@@ -732,7 +753,12 @@ function registerIpc(
   // its signer and the viewers' keys stay here (KV-282). Every input is checked
   // in `sharing.ts`, not taken on the screen's word.
   handle("sharing:status", (): Promise<SharingStatus> => sharing.status());
-  handle("sharing:setRelay", (_e, typed: unknown): Promise<SetUpResult> => sharing.setRelay(typed));
+  // KV-296. Keeping a new relay and approving a viewer are confirmed in a dialog this
+  // process draws, over this window (`confirmIn`), before anything is kept.
+  handle(
+    "sharing:setRelay",
+    (event, typed: unknown): Promise<SetUpResult> => sharing.setRelay(typed, confirmIn(event)),
+  );
   handle("sharing:enrol", (_e, token: unknown): Promise<SetUpResult> => sharing.enrol(token));
   handle("sharing:access", (): Promise<AccessNow> => sharing.access());
   handle("sharing:pairing", (): PairingShown => sharing.pairing());
@@ -740,7 +766,7 @@ function registerIpc(
   handle("sharing:pollPairing", (): Promise<PairingResult> => sharing.poll());
   handle(
     "sharing:approve",
-    (_e, asked: unknown): Promise<ApproveResult> => sharing.approve(asked),
+    (event, asked: unknown): Promise<ApproveResult> => sharing.approve(asked, confirmIn(event)),
   );
   handle(
     "sharing:closePairing",

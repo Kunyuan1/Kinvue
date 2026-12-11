@@ -20,6 +20,7 @@ import type { DeviceSigner } from './envelope-seal'
 import { oneAtATime } from './one-at-a-time'
 import type { RelayAddressStatus, RelayAddressStore } from './relay-address'
 import { addressProblem, enrolledBy, enrolWords, type RelayAnswer, type RelayClient } from './relay-client'
+import { type Confirm, NOT_CONFIRMED } from './confirmation'
 
 /**
  * The check-in device's sharing, joined up in the main process (KV-290). Each part was
@@ -44,6 +45,12 @@ import { addressProblem, enrolledBy, enrolWords, type RelayAnswer, type RelayCli
  * - **Whoever signs stays here.** The client and its signer are made in this module and
  *   never returned; what leaves is `shared/sharing.ts`'s, words and states only.
  * - **One call at a time**, so settling the list never runs beside a confirmation.
+ * - **Keeping a relay and approving a viewer are confirmed first** (KV-296), in a dialog
+ *   the page cannot answer, showing what will be kept from this module's own copy: the
+ *   address as parsed; the person's name from the history, the viewer's name as the list
+ *   keeps it, the pain note and the code. The caller gives the `confirm` that asks, so a
+ *   call cannot keep either without one. The queue waits while it is asked, so nothing
+ *   kept changes between the question and the answer.
  *
  * Takes the stores and a way to connect rather than building them, so it is tested in
  * plain node with stand-ins.
@@ -54,7 +61,7 @@ export interface SharingOptions {
   viewers: ViewerStore
   relay: RelayAddressStore
   /** The people who take readings here, never the demo: the history's `people()`. */
-  people(): Promise<ReadonlyArray<{ id: string }>>
+  people(): Promise<ReadonlyArray<{ id: string; name: string | null }>>
   /** A client for the relay at `address`, signing with `signer`. */
   connect(address: string, signer: DeviceSigner): RelayClient
   /** A pairing over `client`; `createDevicePairing` unless a test stands one in. */
@@ -64,8 +71,11 @@ export interface SharingOptions {
 export interface Sharing {
   /** Where sharing stands. Asks the relay once one is set up, and settles pending viewers. */
   status(): Promise<SharingStatus>
-  /** Keeps the relay's address, making the device's keys first if there are none. */
-  setRelay(typed: unknown): Promise<SetUpResult>
+  /**
+   * Keeps the relay's address, making the device's keys first if there are none. A new
+   * address is confirmed with `confirm` first (KV-296); the one kept, typed again, is not.
+   */
+  setRelay(typed: unknown, confirm: Confirm): Promise<SetUpResult>
   /** Enrols this computer with the household's one-time token. */
   enrol(token: unknown): Promise<SetUpResult>
   /** Who has access: the confirmed viewers, or that this computer cannot tell. */
@@ -76,8 +86,12 @@ export interface Sharing {
   open(): Promise<PairingResult>
   /** Reads the relay and moves the pairing on: every few seconds while one is open. */
   poll(): Promise<PairingResult>
-  /** The person's yes to the codes matching, with who is shared, under what name. */
-  approve(asked: unknown): Promise<ApproveResult>
+  /**
+   * The person's yes to the codes matching, with who is shared, under what name. Confirmed
+   * with `confirm` before the viewer is kept (KV-296); asked again for the same pairing,
+   * once kept, it keeps nothing new and asks nothing.
+   */
+  approve(asked: unknown, confirm: Confirm): Promise<ApproveResult>
   /** The person closing the pairing: cancelled, the codes differ, or only the phone has one. */
   close(reason: unknown): Promise<PairingResult>
   /**
@@ -140,6 +154,8 @@ const PAIRING_OPEN =
   'at the old one.'
 
 const NOT_READY = 'Sharing is not set up on this computer yet, so a pairing cannot be opened.'
+
+const PERSON_GONE = "That person is not on this computer's list now, so nobody was added."
 
 /** A pairing's state as the screen is shown it: never the viewer's keys. */
 /**
@@ -346,7 +362,7 @@ export function createSharing(options: SharingOptions): Sharing {
   return {
     status: () => sharedOrQueued('status', status),
 
-    setRelay: (typed) =>
+    setRelay: (typed, confirm) =>
       exclusive(async (): Promise<SetUpResult> => {
         if (typeof typed !== 'string') throw new Error('sharing:setRelay needs an address.')
         const here = await local()
@@ -358,11 +374,17 @@ export function createSharing(options: SharingOptions): Sharing {
         if (problem !== null) return { ok: false, words: problem }
         // Asked of the origin it would keep, against the one kept, so the same relay typed
         // again is no change (review of #291).
-        const same = new URL(typed.trim()).origin === relay.address()
+        const origin = new URL(typed.trim()).origin
+        const same = origin === relay.address()
         if (!same) {
           // Moving would leave the phone waiting at the old relay (review of #291).
           if (pairingOpen()) return { ok: false, words: PAIRING_OPEN }
           if (anyoneKept()) return { ok: false, words: RELAY_HELD }
+          // KV-296. Asked last, once nothing else refuses it, of the origin kept: never the
+          // text typed, which may carry a path or spaces the dialog would repeat.
+          if (!(await confirm({ kind: 'relay', address: origin }))) {
+            return { ok: false, words: NOT_CONFIRMED.relay }
+          }
         }
         try {
           // The keys first, at the start of setting up (KV-280): nothing is kept without them.
@@ -427,7 +449,7 @@ export function createSharing(options: SharingOptions): Sharing {
         }),
       ),
 
-    approve: (asked) =>
+    approve: (asked, confirm) =>
       exclusive(async (): Promise<ApproveResult> => {
         if (
           !isObject(asked) ||
@@ -445,7 +467,23 @@ export function createSharing(options: SharingOptions): Sharing {
           // Kept once for this pairing: a confirmation asked again after no answer sends the
           // same viewer, whatever was typed the second time.
           if (shareId === null) {
-            const added = await viewers.add({ personId, viewer, name, painNote })
+            const state = pairing.state()
+            if (state.step !== 'code') throw new Error(NO_CODE)
+            // KV-296. Confirmed once every check has passed and before anything is kept, with
+            // main's own copy: the person's name from the history, the viewer's as the list
+            // will keep it, and the code from this pairing, never the screen's.
+            const added = await viewers.add({ personId, viewer, name, painNote }, async (keeping) => {
+              const person = (await people()).find((p) => p.id === keeping.personId)
+              if (person === undefined) throw new Error(PERSON_GONE)
+              return confirm({
+                kind: 'viewer',
+                person: person.name,
+                viewer: keeping.name,
+                painNote: keeping.painNote,
+                code: state.code,
+              })
+            })
+            if ('declined' in added) return { ok: false, problem: null, words: NOT_CONFIRMED.viewer }
             if (!added.ok) {
               return { ok: false, problem: added.problem, words: APPROVAL_PROBLEM[added.problem] }
             }

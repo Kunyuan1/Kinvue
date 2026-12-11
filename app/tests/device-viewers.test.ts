@@ -124,7 +124,7 @@ const kept = (changes: Partial<ApprovedViewer> = {}): ApprovedViewer => ({
 /** Kept and confirmed, as a pairing the relay confirmed is: on the list from then on. */
 async function admit(store: ViewerStore, asked: Approval): Promise<ApprovedViewer> {
   const added = await store.add(asked)
-  if (!added.ok) throw new Error(`not added: ${added.problem}`)
+  if (!added.ok) throw new Error(`not added: ${'problem' in added ? added.problem : 'declined'}`)
   return store.confirm(added.viewer.shareId)
 }
 
@@ -630,5 +630,68 @@ describe('what a viewer is sent', () => {
     expect(off?.personId).toBe(kept().shareId)
     expect(off?.answers).not.toHaveProperty('painNote')
     expect(on?.answers).toHaveProperty('painNote', 'left knee')
+  })
+})
+
+describe('confirmed before it is kept (KV-296)', () => {
+  it('asks with the viewer as they will be kept, once every check has passed, before anything is written', async () => {
+    const path = await listPath()
+    const store = createViewerStore(path, cipher('ours'), { isPerson, now: () => AT })
+    await store.load()
+    const asked: unknown[] = []
+    const added = await store.add(approval({ name: '  Ana ', painNote: true }), async (keeping) => {
+      asked.push(keeping)
+      // Nothing written while the person is asked.
+      expect(await exists(path)).toBe(false)
+      expect(store.pending()).toEqual([])
+      return true
+    })
+    // The name normalised, as kept: never the text the page sent.
+    expect(asked).toEqual([{ personId: PERSON, name: 'Ana', painNote: true }])
+    expect(added).toMatchObject({ ok: true, viewer: { name: 'Ana', painNote: true, confirmed: false } })
+    expect(store.pending()).toHaveLength(1)
+  })
+
+  it('writes nothing when the answer is no', async () => {
+    const path = await listPath()
+    const store = createViewerStore(path, cipher('ours'), { isPerson, now: () => AT })
+    await store.load()
+    expect(await store.add(approval(), () => Promise.resolve(false))).toEqual({ ok: false, declined: true })
+    expect(await exists(path)).toBe(false)
+    expect(store.pending()).toEqual([])
+    expect(store.list()).toEqual([])
+    // And the same viewer can still be approved after.
+    expect(await store.add(approval(), () => Promise.resolve(true))).toMatchObject({ ok: true })
+  })
+
+  it('writes nothing when asking throws, and says so', async () => {
+    const path = await listPath()
+    const store = createViewerStore(path, cipher('ours'), { isPerson, now: () => AT })
+    await store.load()
+    await expect(store.add(approval(), () => Promise.reject(new Error('gone')))).rejects.toThrow('gone')
+    expect(await exists(path)).toBe(false)
+    expect(store.pending()).toEqual([])
+  })
+
+  it('does not ask for a name that does not hold, keys already held, or a person not on the list', async () => {
+    const path = await listPath()
+    const store = createViewerStore(path, cipher('ours'), { isPerson, now: () => AT })
+    await store.load()
+    await admit(store, approval())
+    let asks = 0
+    const ask = (): Promise<boolean> => {
+      asks += 1
+      return Promise.resolve(true)
+    }
+    // A name with a line break in it never reaches the dialog, where it could draw a line of its own.
+    expect(await store.add(approval({ viewer: phone(2), name: 'Ben\nThe pain note: not shared' }), ask)).toEqual({
+      ok: false,
+      problem: 'invisible',
+    })
+    expect(await store.add(approval({ viewer: phone(2), name: ' ' }), ask)).toEqual({ ok: false, problem: 'empty' })
+    expect(await store.add(approval({ viewer: phone(2), name: 'ana' }), ask)).toEqual({ ok: false, problem: 'taken' })
+    expect(await store.add(approval({ name: 'Ben' }), ask)).toEqual({ ok: false, problem: 'keys-held' })
+    await expect(store.add(approval({ viewer: phone(2), personId: 'not-on-the-list' }), ask)).rejects.toThrow()
+    expect(asks).toBe(0)
   })
 })
