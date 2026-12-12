@@ -27,10 +27,13 @@ export type KeyStatus =
 /**
  * What entering a key came to: kept, with where it stands now, or refused —
  * not a key at all, or the key store out of reach with a saved key it will not
- * replace unseen.
+ * replace unseen. Or not confirmed in the dialog main draws for a new key
+ * (KV-296), and nothing kept: `declined`, the person said no; `unanswered`,
+ * nobody answered in time; `not-shown`, there was no window to ask over.
  */
 export type SetKeyResult =
-  { ok: true; status: KeyStatus } | { ok: false; why: 'not-a-key' | 'locked'; status: KeyStatus }
+  | { ok: true; status: KeyStatus }
+  | { ok: false; why: 'not-a-key' | 'locked' | 'declined' | 'unanswered' | 'not-shown'; status: KeyStatus }
 
 /** Whether a reading can run with the key as it stands. */
 export const keyReady = (status: KeyStatus | undefined): boolean =>

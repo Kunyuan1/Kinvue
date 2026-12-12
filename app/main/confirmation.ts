@@ -1,0 +1,182 @@
+/**
+ * The steps that send somewhere new, confirmed where the page cannot answer (KV-296,
+ * #36's T8).
+ *
+ * Since KV-290 the page can drive every step of sharing, and nothing tells its calls from
+ * the person's own clicks. So each step that keeps something which sends check-ins, or
+ * their times, somewhere is asked again in a dialog the main process draws: keeping a
+ * relay, approving a viewer, keeping a SmartSpectra key. The page cannot press its
+ * buttons. What it shows is main's own copy of what will be kept, never the page's request
+ * repeated: the relay's address as parsed, the person's name from the history, the viewer's
+ * name once it has passed `checkName`, the code from main's own pairing, the key's ending
+ * from what main checked, and the ending of the key it would replace.
+ *
+ * **Refusing is the default.** The dialog can open while the person is typing on the page;
+ * an Enter meant for the page then refuses rather than agrees, and the same for Escape.
+ *
+ * **Only a yes is a yes.** No, a dialog nobody answered in time, and one that could not be
+ * shown all keep nothing, each said for what it was (review of #297). An approval answered
+ * with anything but yes closes its pairing too, so the page cannot ask about the same
+ * phone again until a yes comes by reflex.
+ *
+ * Only the words are built here, with no Electron import, so the plain suite tests them;
+ * `index.ts` shows them with Electron's `dialog`, over the window that asked.
+ */
+
+/** What is about to be kept, as main holds it. */
+export type Confirmation =
+  /** The relay's address, as it will be kept: the origin main parsed. */
+  | { kind: 'relay'; address: string }
+  /**
+   * A viewer, before they are kept: whose check-ins, who, the pain note, the code. `person`
+   * is null for someone kept from before names (KV-18), called "this person" as the
+   * dashboard does. `expiresAt`, the pairing's end on the relay's clock: no answer after it
+   * could land, so the question is not left open past it.
+   */
+  | { kind: 'viewer'; person: string | null; viewer: string; painNote: boolean; code: string; expiresAt: number }
+  /**
+   * A SmartSpectra key, by its last four characters: the field it is typed in hides it.
+   * `replacing`, the ending of the key in use now, if there is one (review of #297).
+   */
+  | { kind: 'key'; ending: string; replacing: string | null }
+
+/**
+ * What the person's answer came to:
+ * - `yes`: the one button that keeps.
+ * - `no`: a refusal, by its button, Enter or Escape.
+ * - `codes-differ`: for an approval, the codes did not match (KV-283's words close it).
+ * - `timed-out`: nobody answered by `waitFor`'s time; taken as a no (review of #297).
+ * - `not-shown`: there was no window to draw it over, so nobody was asked.
+ */
+export type Answer = 'yes' | 'no' | 'codes-differ' | 'timed-out' | 'not-shown'
+
+/** Asks the person. */
+export type Confirm = (asked: Confirmation) => Promise<Answer>
+
+/** What Electron's `dialog.showMessageBox` is given: refusing first, and the default. */
+export interface MessageBox {
+  type: 'question'
+  title: string
+  message: string
+  detail: string
+  buttons: string[]
+  defaultId: 0
+  cancelId: 0
+  /** Buttons as buttons on Windows, not command links that hide the refusal's look. */
+  noLink: true
+}
+
+/** The box, and what each of its buttons means, in the same order. */
+export interface ConfirmationDialog {
+  box: MessageBox
+  answers: readonly Answer[]
+}
+
+/** How long a question waits for an answer before it is taken as a no (review of #297). */
+export const CONFIRM_FOR_MS = 3 * 60 * 1000
+
+/**
+ * How long to wait for `asked` from `now`: `CONFIRM_FOR_MS`, and for an approval no longer
+ * than its pairing lasts. Zero or less: not asked at all, and taken as `timed-out`. The
+ * queues sharing's calls take turns in wait while a question is open, so it must end.
+ */
+export function waitFor(asked: Confirmation, now: number): number {
+  if (asked.kind !== 'viewer') return CONFIRM_FOR_MS
+  return Math.min(CONFIRM_FOR_MS, asked.expiresAt - now)
+}
+
+/** What the box's answer came to: the button pressed, unless the wait ran out first. */
+export function answerFor(shown: ConfirmationDialog, response: number, timedOut: boolean): Answer {
+  if (timedOut) return 'timed-out'
+  return shown.answers[response] ?? 'no'
+}
+
+/** How many characters of a key are shown: the end, as a card's number is. */
+export const KEY_ENDING_LENGTH = 4
+
+/** The last characters of a key, for the dialog. */
+export const keyEnding = (key: string): string => key.slice(-KEY_ENDING_LENGTH)
+
+const dialog = (
+  message: string,
+  detail: string,
+  buttons: ReadonlyArray<readonly [string, Answer]>,
+): ConfirmationDialog => ({
+  box: {
+    type: 'question',
+    title: 'Kinvue',
+    message,
+    detail,
+    buttons: buttons.map(([label]) => label),
+    defaultId: 0,
+    cancelId: 0,
+    noLink: true,
+  },
+  answers: buttons.map(([, answer]) => answer),
+})
+
+/** The dialog for `asked`. The refusal is first, so it is the default. */
+export function confirmationDialog(asked: Confirmation): ConfirmationDialog {
+  switch (asked.kind) {
+    case 'relay':
+      return dialog(
+        'Keep this relay for sharing?',
+        `Sharing from this computer will go through:\n\n${asked.address}\n\n` +
+          "Keep it only if it is your household's own relay. Once someone is given access, " +
+          'their check-ins are sent there, sealed so only they can open them.',
+        [
+          ["Don't keep it", 'no'],
+          ['Keep this relay', 'yes'],
+        ],
+      )
+    case 'viewer': {
+      const whose = asked.person === null ? "this person's" : `${asked.person}'s`
+      return dialog(
+        `Let ${asked.viewer} see ${whose} check-ins?`,
+        `Whose check-ins: ${asked.person ?? 'this person, not named on this computer yet'}\n` +
+          `Who will see them: ${asked.viewer}\n` +
+          `The pain note: ${asked.painNote ? 'shared with them' : 'not shared with them'}\n\n` +
+          `The code on their phone should read:\n\n${asked.code}\n\n` +
+          'Say yes only if the code on their phone is exactly this. If it is different, ' +
+          'say the codes differ: someone else may be in the way. Anything but yes closes ' +
+          'this pairing, and nobody is added.',
+        [
+          ["No, don't share", 'no'],
+          ['The codes differ', 'codes-differ'],
+          ['Yes, share', 'yes'],
+        ],
+      )
+    }
+    case 'key':
+      return dialog(
+        'Keep this SmartSpectra key?',
+        `The key ends in ${asked.ending}.` +
+          (asked.replacing === null ? '' : ` It replaces the key ending in ${asked.replacing}.`) +
+          '\n\nCheck that this matches the end of the key on your SmartSpectra page. Readings ' +
+          'run under the SmartSpectra account this key belongs to, and that account is told ' +
+          "when each reading runs. Keep it only if it is your household's own key.",
+        [
+          ["Don't keep it", 'no'],
+          ['Keep this key', 'yes'],
+        ],
+      )
+  }
+}
+
+/** Why nothing was kept, for each answer but yes and codes-differ, which closes in KV-283's words. */
+const WHY: Record<Exclude<Answer, 'yes' | 'codes-differ'>, string> = {
+  no: 'it was not confirmed',
+  'timed-out': 'nobody answered the question in time, which counts as no',
+  'not-shown': 'the question confirming it could not be shown',
+}
+
+const WHAT: Record<Confirmation['kind'], string> = {
+  relay: 'The relay was not kept',
+  viewer: 'Nobody was given access',
+  key: 'The key was not kept',
+}
+
+/** What a refusal says, back on the page. Nothing was kept. */
+export function notConfirmed(kind: Confirmation['kind'], answer: Exclude<Answer, 'yes' | 'codes-differ'>): string {
+  return `${WHAT[kind]}: ${WHY[answer]}.`
+}

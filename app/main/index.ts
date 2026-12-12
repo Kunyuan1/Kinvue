@@ -46,6 +46,14 @@ import { createDeviceKeyStore } from "./device-keys";
 import { createViewerStore } from "./device-viewers";
 import { createRelayAddressStore } from "./relay-address";
 import { createRelayClient, createRelayTransport } from "./relay-client";
+import {
+  answerFor,
+  confirmationDialog,
+  keyEnding,
+  waitFor,
+  type Answer,
+  type Confirm,
+} from "./confirmation";
 import { createSharing, type Sharing } from "./sharing";
 import { settleOnce } from "./seal-loop";
 import type { KeyStatus, SetKeyResult } from "../shared/api-key";
@@ -205,6 +213,37 @@ function handle(
 // repo's .gitignore also covers sessions/ for anyone who points this at ./.
 const storePath = (): string =>
   join(app.getPath("userData"), "sessions", "sessions.json");
+
+/** KV-296. Why a key was not kept, from the answer to the question confirming it. */
+const KEY_NOT_KEPT: Record<Exclude<Answer, "yes">, "declined" | "unanswered" | "not-shown"> = {
+  no: "declined",
+  "codes-differ": "declined",
+  "timed-out": "unanswered",
+  "not-shown": "not-shown",
+};
+
+/**
+ * KV-296. Asks the person in a dialog this process draws, over the window whose page asked:
+ * the page cannot press its buttons, and what it shows is main's own copy of what will be
+ * kept (`confirmation.ts`). Refusing is the default. With no window to draw it over, nobody
+ * was asked, and it says so (review of #297).
+ *
+ * It closes itself once `waitFor`'s time is up, as a refusal: sharing's calls queue behind
+ * an open question, and one nobody answers (a person who walked away, a box behind another
+ * window) must not hold them for ever (review of #297).
+ */
+const confirmIn =
+  (event: IpcMainInvokeEvent): Confirm =>
+  async (asked) => {
+    const window = BrowserWindow.fromWebContents(event.sender);
+    if (window === null) return "not-shown";
+    const wait = waitFor(asked, Date.now());
+    if (wait <= 0) return "timed-out";
+    const signal = AbortSignal.timeout(wait);
+    const shown = confirmationDialog(asked);
+    const { response } = await dialog.showMessageBox(window, { ...shown.box, signal });
+    return answerFor(shown, response, signal.aborted);
+  };
 
 function createWindow(): BrowserWindow {
   const window = new BrowserWindow({
@@ -484,12 +523,24 @@ function registerIpc(
 
   // The key, typed on the setup screen or the dashboard. Checked here as well as
   // there: a line with a label or a break in it is refused before it is kept.
-  handle("setup:setApiKey", async (_e, typed: unknown): Promise<SetKeyResult> => {
-    if (typeof typed !== "string" || checkKey(typed) === null) {
-      return { ok: false, why: "not-a-key", status: apiKey.status() };
-    }
+  handle("setup:setApiKey", async (event, typed: unknown): Promise<SetKeyResult> => {
+    const key = typeof typed === "string" ? checkKey(typed) : null;
+    if (key === null) return { ok: false, why: "not-a-key", status: apiKey.status() };
     if (keys.status() === "locked") return { ok: false, why: "locked", status: "locked" };
-    await keys.set(typed);
+    // KV-296. The key decides whose vendor account is told when each reading runs (T10),
+    // so a new one is confirmed where the page cannot answer, by the ending of the key
+    // checked here and of the one it replaces, not of anything the page shows. The key in
+    // use, typed again, changes nobody's account and asks nothing, as the relay kept does
+    // (review of #297): a question that only repeats the person teaches a reflexive yes.
+    const inUse = apiKey.current();
+    if (inUse !== key) {
+      const replacing = inUse === null ? null : keyEnding(inUse);
+      const answer = await confirmIn(event)({ kind: "key", ending: keyEnding(key), replacing });
+      if (answer !== "yes") {
+        return { ok: false, why: KEY_NOT_KEPT[answer], status: apiKey.status() };
+      }
+    }
+    await keys.set(key);
     return { ok: true, status: apiKey.status() };
   });
 
@@ -732,7 +783,12 @@ function registerIpc(
   // its signer and the viewers' keys stay here (KV-282). Every input is checked
   // in `sharing.ts`, not taken on the screen's word.
   handle("sharing:status", (): Promise<SharingStatus> => sharing.status());
-  handle("sharing:setRelay", (_e, typed: unknown): Promise<SetUpResult> => sharing.setRelay(typed));
+  // KV-296. Keeping a new relay and approving a viewer are confirmed in a dialog this
+  // process draws, over this window (`confirmIn`), before anything is kept.
+  handle(
+    "sharing:setRelay",
+    (event, typed: unknown): Promise<SetUpResult> => sharing.setRelay(typed, confirmIn(event)),
+  );
   handle("sharing:enrol", (_e, token: unknown): Promise<SetUpResult> => sharing.enrol(token));
   handle("sharing:access", (): Promise<AccessNow> => sharing.access());
   handle("sharing:pairing", (): PairingShown => sharing.pairing());
@@ -740,7 +796,7 @@ function registerIpc(
   handle("sharing:pollPairing", (): Promise<PairingResult> => sharing.poll());
   handle(
     "sharing:approve",
-    (_e, asked: unknown): Promise<ApproveResult> => sharing.approve(asked),
+    (event, asked: unknown): Promise<ApproveResult> => sharing.approve(asked, confirmIn(event)),
   );
   handle(
     "sharing:closePairing",
