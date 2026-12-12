@@ -36,6 +36,7 @@ const SETUP_HEADING = /^Before the (first|next) reading$/
 import { failureTag } from '@kinvue/core/capture/failure'
 import type { CameraAccess } from '../shared/camera-access'
 import type { KeyStatus, SetKeyResult } from '../shared/api-key'
+import type { SharingStatus } from '../shared/sharing'
 
 /**
  * A card, or the chart, that can be made to throw while drawing (KV-163).
@@ -177,6 +178,7 @@ let setApiKey: ReturnType<typeof vi.fn<(key: string) => Promise<SetKeyResult>>>
 let openKeyRegistration: ReturnType<typeof vi.fn<() => Promise<void>>>
 let forgetApiKey: ReturnType<typeof vi.fn<() => Promise<KeyStatus>>>
 let listPeople: ReturnType<typeof vi.fn<() => Promise<PeopleNow>>>
+let sharingStatus: ReturnType<typeof vi.fn<() => Promise<SharingStatus>>>
 
 beforeEach(() => {
   listSessions = vi.fn<(personId: string) => Promise<SessionRecord[]>>()
@@ -203,9 +205,14 @@ beforeEach(() => {
   listPeople = vi.fn<() => Promise<PeopleNow>>(() =>
     Promise.resolve({ people: [{ id: DEMO_PERSON_ID, name: DEMO_PERSON_NAME }], demo: false, checkedIn: true }),
   )
+  // Sharing's own screen is tested in sharing-screen.test.tsx; here it only has to be there.
+  sharingStatus = vi.fn<() => Promise<SharingStatus>>(() =>
+    Promise.resolve({ step: 'not-offered', why: 'not-yet', words: 'Sharing is not offered yet.' }),
+  )
   Object.defineProperty(window, 'kinvue', {
     configurable: true,
     value: {
+      sharingStatus,
       listSessions,
       seedDemo,
       reseedDemo,
@@ -3198,5 +3205,26 @@ describe('more than one person: who is taking the reading, and whose check-ins a
     fireEvent.click(screen.getByRole('button', { name: 'The demo' }))
     await screen.findByRole('heading', { level: 1, name: /^The demo:/ })
     expect(screen.queryByRole('button', { name: /^Rename/ })).toBeNull()
+  })
+})
+
+describe('sharing on the dashboard (KV-298)', () => {
+  it('is its own section, after the people it is for and before the key', async () => {
+    const ANN = { id: 'p-ann', name: 'Ann' }
+    listPeople.mockResolvedValue({ people: [ANN], demo: false, checkedIn: true })
+    listSessions.mockImplementation((id: string) =>
+      Promise.resolve(history(3).map((r) => ({ ...r, id: `${id}-${r.id}`, personId: id }))),
+    )
+    render(<App />)
+    await screen.findByRole('heading', { level: 1, name: 'Ann’s check-ins' })
+    const sharing = await screen.findByRole('region', { name: 'Sharing check-ins' })
+    const people = screen.getByRole('region', { name: 'People on this computer' })
+    const key = screen.getByRole('region', { name: 'The SmartSpectra key' })
+    const after = (a: Node, b: Node): boolean =>
+      (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0
+    expect(after(people, sharing)).toBe(true)
+    expect(after(sharing, key)).toBe(true)
+    expect(await screen.findByText('Sharing is not offered yet.')).toBeTruthy()
+    expect(sharingStatus).toHaveBeenCalled()
   })
 })

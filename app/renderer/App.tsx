@@ -26,6 +26,7 @@ import QuestionFlow from './components/QuestionFlow'
 import SectionBoundary from './components/SectionBoundary'
 import SetupScreen, { setupNeeded } from './components/SetupScreen'
 import KeySettings from './components/KeySettings'
+import SharingSettings from './components/SharingSettings'
 import NameField from './components/NameField'
 import WhoIsReading from './components/WhoIsReading'
 import {
@@ -1376,6 +1377,17 @@ function Dashboard(): React.JSX.Element {
               )}
             </div>
           </section>
+        </SectionBoundary>
+      )}
+
+      {/* Sharing check-ins with someone elsewhere (KV-298, #40): the caregiver's, down
+          here with the people it is for. Contained like every other section. */}
+      {people != null && (
+        <SectionBoundary
+          fallback="Sharing could not be shown here. Nothing about it has been changed."
+          className="mt-10"
+        >
+          <SharingSettings people={people.people} />
         </SectionBoundary>
       )}
 

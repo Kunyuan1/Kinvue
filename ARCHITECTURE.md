@@ -2611,10 +2611,33 @@ answer carries a viewer's key.
     approval shows is there to catch (the phone must show the same), and a page that opens
     dialogs the person keeps refusing, a nuisance rather than a share. The per-person lock
     (T2) is still #40's screen's.
-- **Left to #40's screen:** the words and layout, the per-person lock that lifts the
-  more-than-one gate, polling every few seconds while a pairing is open, and showing a
-  closed pairing's words. README's privacy section is rewritten
-  with it, the first time anyone can make the app send (decided 2026-11-05).
+- **The screen (KV-298):** `SharingSettings.tsx`, a section of the dashboard after the
+  people it is for. It asks main for everything and keeps nothing: it says where sharing
+  stands and takes the relay's address and the enrolment token. It opens a pairing and
+  shows what the phone needs, the relay's address and the pairing's id in two groups of
+  five. It asks every `POLL_MS` (3 s) while a phone is awaited, and only then. It shows
+  the code, then the person's decision, and a closed pairing's words. Last comes who has
+  access, or that this computer cannot tell.
+  - **The decision is on one screen, as KV-31 asks:** whose check-ins and who will see
+    them, the readings, your answers and what the app made of them (KV-32's sentence,
+    worded to the person, whose decision it is), the pain note, off unless chosen (T11),
+    and the date the viewer's history would reach back to. That date is `shareSetStart`,
+    named in the zone the check-in was taken in (KV-28), or "from now on" when nothing
+    would be sent. Approving waits until that date is known. A date that cannot be worked
+    out holds the approval back rather than approve without it.
+  - **Each step moves focus to its heading**, but the dashboard's first drawing does not,
+    so a pairing in progress does not pull focus down from the top. A name problem is said
+    under the name field, which is described by it. Anything else is said once, in the
+    step.
+  - **It says what the list is not.** No check-in is sent to anyone yet (#41), and nobody
+    can be taken off it here yet (#45). Both lines go when those land.
+  - **Seen in the built app** against a local relay, with a stand-in phone built from the
+    relay's own test helpers: keeping the relay, enrolling, a pairing reaching its code by
+    polling, approving through main's three-button dialog, and refusing in it, by the
+    codes differing and by a no.
+- **Still #40's:** the per-person lock that lifts the more-than-one gate (T2), and a QR
+  code beside the pairing's id. README's privacy section was rewritten with the screen,
+  the first time anyone can make the app send (decided 2026-11-05).
 
 ### The caregiver's client (KV-34)
 
