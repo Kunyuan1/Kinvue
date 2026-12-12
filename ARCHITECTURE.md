@@ -2577,21 +2577,32 @@ answer carries a viewer's key.
     history, the viewer's name as the list will keep it (normalised, and through
     `checkName`, so it holds no break that could draw a line of its own), whether the pain
     note is shared (T11), and the code from main's own pairing; for a key, its last four
-    characters, since it is typed into a password field.
+    characters, since it is typed into a password field, with where to check them (the
+    SmartSpectra page) and the ending of the key it would replace (review of #297).
   - **Asked last, before anything is kept.** Every other check runs first, so a step refused
     anyway asks nothing; then the dialog; then the keys, the address, the viewer or the key
-    are written. A no keeps nothing and comes back in words. The relay kept, typed again,
-    and an approval asked again for a pairing whose viewer is already kept, keep nothing new
-    and ask nothing.
+    are written. The relay kept, typed again, the key in use, typed again, and an approval
+    asked again for a pairing whose viewer is already kept, change nobody's account or
+    address and ask nothing: a question that only repeats the person teaches a reflexive yes.
+  - **Only a yes keeps.** A no, a question nobody answered in time, and one that could not be
+    shown (no window) all keep nothing, and the page is told which. An approval answered
+    with anything but yes also closes its pairing (review of #297), so the page cannot put
+    the same phone to the person again until a yes comes by reflex. It has a third button,
+    "The codes differ", which closes as KV-283's mismatch does, in its words.
   - **Refusing is the default**, by Enter and by Escape alike: the dialog can open while the
     person is typing on the page, and a stray Enter then refuses.
-  - **Drawn over the window that asked**, and with no window, the answer is no. Sharing's
-    queue waits while it is open, so nothing kept changes between the question and the
-    answer; a poll asked meanwhile waits too.
+  - **Drawn over the window that asked.** Sharing's queue waits while it is open, so nothing
+    kept changes between the question and the answer; a poll asked meanwhile waits too. So
+    the question ends by itself (review of #297): after `CONFIRM_FOR_MS`, three minutes, and
+    for an approval no later than its pairing does, Electron closes the box through an
+    `AbortSignal` as if it were refused, and the answer is `timed-out`.
   - **Held where it is set:** `setRelay` and `approve` take the `confirm` as an argument, so
     no call keeps either without one, and `tests/confirmation.test.ts` holds, from the
     source, that each of the three handlers passes the one `confirmIn` draws, that the key
-    is asked about before it is kept, and that nothing else in main draws such a dialog.
+    is asked about before it is kept, and that no module in `app/main` asks a question in a
+    message box anywhere else, by `showMessageBox` or `showMessageBoxSync`. The viewer list's
+    `add` takes its question as a required argument too. Error boxes, with one button, and
+    the export and import file pickers are not questions, and are not counted.
   - **Seen in the built app** for a relay and a key: the dialog read through UI Automation
     showed main's words with the refusal holding the keyboard focus, an Enter the page sent
     left it unanswered, and each answer did what it said. The approval's dialog is drawn by

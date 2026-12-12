@@ -20,7 +20,7 @@ import type { DeviceSigner } from './envelope-seal'
 import { oneAtATime } from './one-at-a-time'
 import type { RelayAddressStatus, RelayAddressStore } from './relay-address'
 import { addressProblem, enrolledBy, enrolWords, type RelayAnswer, type RelayClient } from './relay-client'
-import { type Confirm, NOT_CONFIRMED } from './confirmation'
+import { type Answer, type Confirm, notConfirmed } from './confirmation'
 
 /**
  * The check-in device's sharing, joined up in the main process (KV-290). Each part was
@@ -50,7 +50,9 @@ import { type Confirm, NOT_CONFIRMED } from './confirmation'
  *   address as parsed; the person's name from the history, the viewer's name as the list
  *   keeps it, the pain note and the code. The caller gives the `confirm` that asks, so a
  *   call cannot keep either without one. The queue waits while it is asked, so nothing
- *   kept changes between the question and the answer.
+ *   kept changes between the question and the answer; the question ends by itself, so the
+ *   queue is not held for ever (review of #297). An approval answered with anything but
+ *   yes closes its pairing.
  *
  * Takes the stores and a way to connect rather than building them, so it is tested in
  * plain node with stand-ins.
@@ -155,7 +157,9 @@ const PAIRING_OPEN =
 
 const NOT_READY = 'Sharing is not set up on this computer yet, so a pairing cannot be opened.'
 
-const PERSON_GONE = "That person is not on this computer's list now, so nobody was added."
+/** For a relay or a key, the codes differing is not an answer the box offers: a no. */
+const refused = (kind: 'relay' | 'viewer', answer: Exclude<Answer, 'yes'>): string =>
+  notConfirmed(kind, answer === 'codes-differ' ? 'no' : answer)
 
 /** A pairing's state as the screen is shown it: never the viewer's keys. */
 /**
@@ -382,9 +386,8 @@ export function createSharing(options: SharingOptions): Sharing {
           if (anyoneKept()) return { ok: false, words: RELAY_HELD }
           // KV-296. Asked last, once nothing else refuses it, of the origin kept: never the
           // text typed, which may carry a path or spaces the dialog would repeat.
-          if (!(await confirm({ kind: 'relay', address: origin }))) {
-            return { ok: false, words: NOT_CONFIRMED.relay }
-          }
+          const answer = await confirm({ kind: 'relay', address: origin })
+          if (answer !== 'yes') return { ok: false, words: refused('relay', answer) }
         }
         try {
           // The keys first, at the start of setting up (KV-280): nothing is kept without them.
@@ -472,18 +475,37 @@ export function createSharing(options: SharingOptions): Sharing {
             // KV-296. Confirmed once every check has passed and before anything is kept, with
             // main's own copy: the person's name from the history, the viewer's as the list
             // will keep it, and the code from this pairing, never the screen's.
+            // Set by the question below, which TypeScript cannot see from here.
+            let answer = 'yes' as Answer
             const added = await viewers.add({ personId, viewer, name, painNote }, async (keeping) => {
               const person = (await people()).find((p) => p.id === keeping.personId)
-              if (person === undefined) throw new Error(PERSON_GONE)
-              return confirm({
+              // An assertion, not a refusal the person meets (review of #297): `add` has just
+              // asked `isPerson` of this same list, and removing a person waits on this
+              // queue (`whileNoViewers`), so nobody can go between the two.
+              if (person === undefined) throw new Error('sharing:approve lost the person it had just checked.')
+              answer = await confirm({
                 kind: 'viewer',
                 person: person.name,
                 viewer: keeping.name,
                 painNote: keeping.painNote,
                 code: state.code,
+                expiresAt: state.expiresAt,
               })
+              return answer === 'yes'
             })
-            if ('declined' in added) return { ok: false, problem: null, words: NOT_CONFIRMED.viewer }
+            if ('declined' in added) {
+              // Anything but yes ends this pairing (review of #297), so the page cannot put the
+              // same phone to the person again until a yes comes by reflex. The codes differing
+              // closes as KV-283 does, in its words; any other answer as a cancel.
+              const ends = answer === 'codes-differ' ? 'codes-differ' : 'cancelled'
+              const closed = await kept(await pairing.close(ends))
+              const said = closed.step === 'closed' ? closed.words : ''
+              const words =
+                answer === 'timed-out' || answer === 'not-shown'
+                  ? `${notConfirmed('viewer', answer)} ${said}`.trim()
+                  : said
+              return { ok: false, problem: null, words }
+            }
             if (!added.ok) {
               return { ok: false, problem: added.problem, words: APPROVAL_PROBLEM[added.problem] }
             }

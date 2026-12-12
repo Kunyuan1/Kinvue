@@ -25,8 +25,8 @@ export const KEPT: Record<KeyStatus, string | null> = {
 
 /**
  * Why a key was not kept, said beside the field. Total over the refusals, so a new one
- * does not compile until it is said here. `declined`: the person said no in the dialog
- * the main process drew to confirm it (KV-296).
+ * does not compile until it is said here. The last three are the dialog the main process
+ * draws to confirm a new key (KV-296).
  */
 export const KEY_REFUSED: Record<Extract<SetKeyResult, { ok: false }>['why'], string> = {
   locked:
@@ -36,6 +36,10 @@ export const KEY_REFUSED: Record<Extract<SetKeyResult, { ok: false }>['why'], st
     'That does not look like a SmartSpectra key. Copy it again from the SmartSpectra page, with ' +
     'nothing before or after it.',
   declined: 'The key was not kept: it was not confirmed. Nothing has changed.',
+  unanswered:
+    'The key was not kept: nobody answered the question in time, which counts as no. Nothing ' +
+    'has changed.',
+  'not-shown': 'The key was not kept: the question confirming it could not be shown. Try again.',
 }
 
 /**

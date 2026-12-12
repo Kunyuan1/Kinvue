@@ -9,7 +9,8 @@ import type { DevicePairing, PairingState } from '../main/device-pairing'
 import { createViewerStore } from '../main/device-viewers'
 import { createRelayAddressStore } from '../main/relay-address'
 import { enrolledBy, type Enrolment, type RelayAnswer, type RelayClient } from '../main/relay-client'
-import { NOT_CONFIRMED, type Confirm, type Confirmation } from '../main/confirmation'
+import { notConfirmed, type Answer, type Confirm, type Confirmation } from '../main/confirmation'
+import { closedWords } from '../main/device-pairing'
 import { createSharing } from '../main/sharing'
 
 /**
@@ -43,6 +44,8 @@ const phone = (n: number): Keys => ({ key: keyOf(2 * n), receiveKey: keyOf(2 * n
 const PERSON = '4f1c2a7e-9b3d-4e5f-8a6b-1c2d3e4f5a6b'
 const SECOND = '9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d'
 const RELAY = 'https://relay.example'
+/** The viewer store's question, answered yes, for a viewer kept directly. */
+const YES = (): Promise<boolean> => Promise.resolve(true)
 
 /** The relay, as each test scripts it. */
 function relay() {
@@ -98,6 +101,8 @@ function pairing() {
     closed: { step: 'closed', reason: 'cancelled', words: 'Closed.' } as PairingState,
     confirms: 0,
     polls: 0,
+    /** Why it was closed, each time. */
+    closedBy: [] as string[],
     /** Held until this settles, as a poll of a slow relay would be; null to answer at once. */
     slow: null as Promise<void> | null,
     /** What `open` throws, as the pairing refuses a second one; null to open. */
@@ -120,7 +125,10 @@ function pairing() {
       p.onConfirm()
       return Promise.resolve((p.state = p.confirmed))
     },
-    close: () => Promise.resolve((p.state = p.closed)),
+    close: (reason) => {
+      p.closedBy.push(reason)
+      return Promise.resolve((p.state = p.closed))
+    },
   }
   return { p, pair }
 }
@@ -172,11 +180,11 @@ async function setUp(
   // KV-296. What the dialog main draws was asked, and how the person answers: yes, unless a
   // test says otherwise. A test can still pass a `confirm` of its own.
   const asked: Confirmation[] = []
-  const answer = { yes: true as boolean, onAsk: (): void => undefined }
+  const answer = { says: 'yes' as Answer, onAsk: (): void => undefined }
   const confirm: Confirm = (c) => {
     asked.push(c)
     answer.onAsk()
-    return Promise.resolve(answer.yes)
+    return Promise.resolve(answer.says)
   }
   const sharing = {
     ...made,
@@ -325,7 +333,7 @@ describe('setting up', () => {
   it('says, once anyone has access, that a refused old address cannot change until it ends (review of #291)', async () => {
     const t = await setUp()
     await t.sharing.setRelay(RELAY)
-    await t.viewers.add({ personId: PERSON, viewer: phone(2), name: 'Ben', painNote: false })
+    await t.viewers.add({ personId: PERSON, viewer: phone(2), name: 'Ben', painNote: false }, YES)
     await writeFile(
       t.paths.relay,
       JSON.stringify({ version: 1, sealed: t.os.seal(JSON.stringify({ address: 'http://relay.example' })) }),
@@ -517,7 +525,7 @@ describe('a pairing, and the viewer it keeps (KV-286’s order)', () => {
 describe('settling viewers left pending', () => {
   /** A viewer kept and never confirmed: what a crash between the two would leave. */
   async function leftPending(t: Awaited<ReturnType<typeof setUp>>, n: number, name: string) {
-    const added = await t.viewers.add({ personId: PERSON, viewer: phone(n), name, painNote: false })
+    const added = await t.viewers.add({ personId: PERSON, viewer: phone(n), name, painNote: false }, YES)
     if (!added.ok) throw new Error('not added')
     return added.viewer
   }
@@ -652,7 +660,7 @@ describe('removing a person only while they have no viewers', () => {
     const t = await enrolled()
     const { ran, act } = removes()
     expect(await t.sharing.whileNoViewers(PERSON, act(PERSON))).toEqual({ done: true, value: 1 })
-    await t.viewers.add({ personId: PERSON, viewer: phone(2), name: 'Ben', painNote: false })
+    await t.viewers.add({ personId: PERSON, viewer: phone(2), name: 'Ben', painNote: false }, YES)
     expect(await t.sharing.whileNoViewers(PERSON, act(PERSON))).toEqual({ done: false, holds: true })
     expect(await t.sharing.whileNoViewers(SECOND, act(SECOND))).toEqual({ done: true, value: 2 })
 
@@ -702,10 +710,14 @@ describe('confirmed where the page cannot answer (KV-296)', () => {
       expect(t.address.address()).toBe(RELAY)
     })
 
-    it('keeps nothing when the answer is no, and says so', async () => {
+    it.each([
+      ['no', notConfirmed('relay', 'no')],
+      ['timed-out', notConfirmed('relay', 'timed-out')],
+      ['not-shown', notConfirmed('relay', 'not-shown')],
+    ] as const)('keeps nothing when the answer is %s, and says which', async (says, words) => {
       const t = await setUp()
-      t.answer.yes = false
-      expect(await t.sharing.setRelay(RELAY)).toEqual({ ok: false, words: NOT_CONFIRMED.relay })
+      t.answer.says = says
+      expect(await t.sharing.setRelay(RELAY)).toEqual({ ok: false, words })
       expect(await exists(t.paths.keys)).toBe(false)
       expect(await exists(t.paths.relay)).toBe(false)
       expect(await t.sharing.status()).toEqual({ step: 'no-relay' })
@@ -738,7 +750,7 @@ describe('confirmed where the page cannot answer (KV-296)', () => {
       }
       expect(await t.sharing.approve({ personId: PERSON, name: '  Ana ', painNote: true })).toMatchObject({ ok: true })
       expect(t.asked.slice(1)).toEqual([
-        { kind: 'viewer', person: 'Pat', viewer: 'Ana', painNote: true, code: '123 456' },
+        { kind: 'viewer', person: 'Pat', viewer: 'Ana', painNote: true, code: '123 456', expiresAt: 1 },
       ])
       // Asked before the viewer is kept or the relay told.
       expect(keptWhenAsked).toEqual({ pending: [], confirms: 0 })
@@ -752,24 +764,40 @@ describe('confirmed where the page cannot answer (KV-296)', () => {
       expect(t.asked.at(-1)).toMatchObject({ kind: 'viewer', person: null })
     })
 
-    it('keeps nobody and confirms nothing when the answer is no, and asks again next time', async () => {
+    // Review of #297: a no that left the pairing at its code let the page ask about the same
+    // phone again, and again, until a yes came by reflex.
+    it.each([
+      ['no', 'cancelled', ''],
+      ['codes-differ', 'codes-differ', ''],
+      ['timed-out', 'cancelled', `${notConfirmed('viewer', 'timed-out')} `],
+      ['not-shown', 'cancelled', `${notConfirmed('viewer', 'not-shown')} `],
+    ] as const)('keeps nobody, confirms nothing and closes the pairing when the answer is %s', async (says, closes, first) => {
       const t = await enrolled()
       await t.sharing.open()
       await t.sharing.poll()
-      t.answer.yes = false
+      t.answer.says = says
+      t.p.closed = { step: 'closed', reason: closes, words: closedWords(closes, RELAY, null) }
       expect(await t.sharing.approve({ personId: PERSON, name: 'Ana', painNote: false })).toEqual({
         ok: false,
         problem: null,
-        words: NOT_CONFIRMED.viewer,
+        words: first + closedWords(closes, RELAY, null),
       })
+      expect(t.p.closedBy).toEqual([closes])
       expect(t.viewers.pending()).toEqual([])
       expect(t.viewers.list()).toEqual([])
       expect(t.p.confirms).toBe(0)
-      // The pairing still shows its code, for the person to close or approve.
-      expect(t.sharing.pairing()).toMatchObject({ step: 'code' })
-      t.answer.yes = true
+      expect(t.sharing.pairing()).toEqual({ step: 'closed', words: closedWords(closes, RELAY, null) })
+      // Nothing left to ask about: approving again finds no code, and asks nothing.
+      expect(await t.sharing.approve({ personId: PERSON, name: 'Ana', painNote: false })).toMatchObject({ ok: false })
+      expect(t.asked.filter((c) => c.kind === 'viewer')).toHaveLength(1)
+    })
+
+    it('closes nothing on a yes', async () => {
+      const t = await enrolled()
+      await t.sharing.open()
+      await t.sharing.poll()
       expect(await t.sharing.approve({ personId: PERSON, name: 'Ana', painNote: false })).toMatchObject({ ok: true })
-      expect(t.asked.filter((c) => c.kind === 'viewer')).toHaveLength(2)
+      expect(t.p.closedBy).toEqual([])
     })
 
     it('asks once for a pairing: a confirmation asked again keeps nothing new and asks nothing', async () => {
@@ -802,9 +830,9 @@ describe('confirmed where the page cannot answer (KV-296)', () => {
       const mine: Confirmation[] = []
       const result = await t.sharing.approve({ personId: PERSON, name: 'Ana', painNote: false }, (c) => {
         mine.push(c)
-        return Promise.resolve(false)
+        return Promise.resolve('no')
       })
-      expect(result).toMatchObject({ ok: false, words: NOT_CONFIRMED.viewer })
+      expect(result).toMatchObject({ ok: false, words: 'Closed.' })
       expect(mine).toHaveLength(1)
       expect(t.asked.filter((c) => c.kind === 'viewer')).toEqual([])
     })

@@ -97,6 +97,8 @@ const AT = new Date('2026-12-08T10:00:00.000Z')
 /** The people on this computer's list, as the history would say. */
 const people = new Set([PERSON, OTHER_PERSON])
 const isPerson = (id: string): Promise<boolean> => Promise.resolve(people.has(id))
+/** `add`'s question, answered yes: `askFirst` is required (review of #297). */
+const YES = (): Promise<boolean> => Promise.resolve(true)
 
 const approval = (changes: Partial<Approval> = {}): Approval => ({
   personId: PERSON,
@@ -123,7 +125,7 @@ const kept = (changes: Partial<ApprovedViewer> = {}): ApprovedViewer => ({
 
 /** Kept and confirmed, as a pairing the relay confirmed is: on the list from then on. */
 async function admit(store: ViewerStore, asked: Approval): Promise<ApprovedViewer> {
-  const added = await store.add(asked)
+  const added = await store.add(asked, YES)
   if (!added.ok) throw new Error(`not added: ${'problem' in added ? added.problem : 'declined'}`)
   return store.confirm(added.viewer.shareId)
 }
@@ -137,7 +139,7 @@ describe('keeping a viewer', () => {
     expect(store.pending()).toEqual([])
     expect(await exists(path)).toBe(false)
 
-    const added = await store.add(approval({ name: '  Ana ', painNote: true }))
+    const added = await store.add(approval({ name: '  Ana ', painNote: true }), YES)
     const waiting = {
       shareId: expect.stringMatching(/^[0-9a-f-]{36}$/) as unknown,
       personId: PERSON,
@@ -188,7 +190,7 @@ describe('keeping a viewer', () => {
     const store = createViewerStore(path, cipher('ours'), { isPerson })
     await admit(store, approval())
     await admit(store, approval({ viewer: phone(2), name: 'Ben' }))
-    await store.add(approval({ viewer: phone(3), name: 'Cal' }))
+    await store.add(approval({ viewer: phone(3), name: 'Cal' }), YES)
     const again = createViewerStore(path, cipher('ours'), { isPerson })
     expect(again.list()).toBeNull()
     expect(again.pending()).toBeNull()
@@ -200,7 +202,7 @@ describe('keeping a viewer', () => {
 
   it('hands out copies: a caller’s changes never reach the list', async () => {
     const store = createViewerStore(await listPath(), cipher('ours'), { isPerson })
-    const added = await store.add(approval())
+    const added = await store.add(approval(), YES)
     if (!added.ok) throw new Error('not added')
     added.viewer.painNote = true
     added.viewer.viewer.key = keyOf(99)
@@ -219,9 +221,9 @@ describe('keeping a viewer', () => {
     const path = await listPath()
     const store = createViewerStore(path, cipher('ours'), { isPerson })
     const [one, two, three] = await Promise.all([
-      store.add(approval()),
-      store.add(approval({ viewer: phone(2), name: 'Ben' })),
-      store.add(approval({ name: 'Ana again' })),
+      store.add(approval(), YES),
+      store.add(approval({ viewer: phone(2), name: 'Ben' }), YES),
+      store.add(approval({ name: 'Ana again' }), YES),
     ])
     expect(one.ok && two.ok).toBe(true)
     expect(three).toEqual({ ok: false, problem: 'keys-held' })
@@ -255,7 +257,7 @@ describe('confirming at the relay, and settling what it did not (review of #287)
     const path = await listPath()
     const store = createViewerStore(path, cipher('ours'), { isPerson })
     await admit(store, approval({ viewer: phone(2), name: 'Ben' }))
-    const added = await store.add(approval())
+    const added = await store.add(approval(), YES)
     if (!added.ok) throw new Error('not added')
     await store.drop(added.viewer.shareId)
     expect(store.pending()).toEqual([])
@@ -263,7 +265,7 @@ describe('confirming at the relay, and settling what it did not (review of #287)
     const again = createViewerStore(path, cipher('ours'), { isPerson })
     await again.load()
     expect(again.pending()).toEqual([])
-    expect((await again.add(approval())).ok).toBe(true)
+    expect((await again.add(approval(), YES)).ok).toBe(true)
   })
 
   it('drops nothing for a share it does not keep, so settling can be asked twice', async () => {
@@ -297,11 +299,11 @@ describe('confirming at the relay, and settling what it did not (review of #287)
   it('confirms one at a time with what is added meanwhile', async () => {
     const path = await listPath()
     const store = createViewerStore(path, cipher('ours'), { isPerson })
-    const added = await store.add(approval())
+    const added = await store.add(approval(), YES)
     if (!added.ok) throw new Error('not added')
     await Promise.all([
       store.confirm(added.viewer.shareId),
-      store.add(approval({ viewer: phone(2), name: 'Ben' })),
+      store.add(approval({ viewer: phone(2), name: 'Ben' }), YES),
     ])
     const again = createViewerStore(path, cipher('ours'), { isPerson })
     await again.load()
@@ -318,15 +320,15 @@ describe('what the person is told to put right', () => {
   ] as const)('refuses the name %j as %s, and writes nothing', async (name, problem) => {
     const path = await listPath()
     const store = createViewerStore(path, cipher('ours'), { isPerson })
-    expect(await store.add(approval({ name }))).toEqual({ ok: false, problem })
+    expect(await store.add(approval({ name }), YES)).toEqual({ ok: false, problem })
     expect(store.list()).toEqual([])
     expect(await exists(path)).toBe(false)
   })
 
   it('refuses a name one of this person’s viewers has, however it is written', async () => {
     const store = createViewerStore(await listPath(), cipher('ours'), { isPerson })
-    await store.add(approval({ name: 'Straße' }))
-    expect(await store.add(approval({ viewer: phone(2), name: ' STRASSE' }))).toEqual({
+    await store.add(approval({ name: 'Straße' }), YES)
+    expect(await store.add(approval({ viewer: phone(2), name: ' STRASSE' }), YES)).toEqual({
       ok: false,
       problem: 'taken',
     })
@@ -334,8 +336,8 @@ describe('what the person is told to put right', () => {
 
   it('takes a name another person’s viewer has', async () => {
     const store = createViewerStore(await listPath(), cipher('ours'), { isPerson })
-    await store.add(approval())
-    const other = await store.add(approval({ personId: OTHER_PERSON, viewer: phone(2) }))
+    await store.add(approval(), YES)
+    const other = await store.add(approval({ personId: OTHER_PERSON, viewer: phone(2) }), YES)
     expect(other.ok).toBe(true)
   })
 
@@ -343,8 +345,8 @@ describe('what the person is told to put right', () => {
     const store = createViewerStore(await listPath(), cipher('ours'), { isPerson })
     await admit(store, approval())
     // A pending share's keys are held as well: the relay may have confirmed it.
-    await store.add(approval({ viewer: phone(4), name: 'Dee' }))
-    expect(await store.add(approval({ personId: OTHER_PERSON, viewer: phone(4), name: 'Cal' }))).toEqual({
+    await store.add(approval({ viewer: phone(4), name: 'Dee' }), YES)
+    expect(await store.add(approval({ personId: OTHER_PERSON, viewer: phone(4), name: 'Cal' }), YES)).toEqual({
       ok: false,
       problem: 'keys-held',
     })
@@ -355,7 +357,7 @@ describe('what the person is told to put right', () => {
       { key: phone(1).receiveKey, receiveKey: keyOf(52) },
       { key: keyOf(53), receiveKey: phone(1).key },
     ]) {
-      expect(await store.add(approval({ personId: OTHER_PERSON, viewer, name: 'Cal' }))).toEqual({
+      expect(await store.add(approval({ personId: OTHER_PERSON, viewer, name: 'Cal' }), YES)).toEqual({
         ok: false,
         problem: 'keys-held',
       })
@@ -386,7 +388,7 @@ describe('an approval that is not one', () => {
   ] as const)('throws for %s, and writes nothing', async (_, changes) => {
     const path = await listPath()
     const store = createViewerStore(path, cipher('ours'), { isPerson })
-    await expect(store.add(approval(changes as Partial<Approval>))).rejects.toThrow(/^That|^Whether/)
+    await expect(store.add(approval(changes as Partial<Approval>), YES)).rejects.toThrow(/^That|^Whether/)
     expect(await exists(path)).toBe(false)
     expect(store.list()).toEqual([])
   })
@@ -397,7 +399,7 @@ describe('a person who is not on the list (review of #287)', () => {
     const path = await listPath()
     const store = createViewerStore(path, cipher('ours'), { isPerson })
     const stranger = '0e9d8c7b-6a5f-4e4d-8c3b-2a1f0e9d8c7b'
-    await expect(store.add(approval({ personId: stranger }))).rejects.toThrow('not on this computer')
+    await expect(store.add(approval({ personId: stranger }), YES)).rejects.toThrow('not on this computer')
     expect(await exists(path)).toBe(false)
   })
 
@@ -406,9 +408,9 @@ describe('a person who is not on the list (review of #287)', () => {
     const store = createViewerStore(await listPath(), cipher('ours'), {
       isPerson: (id) => Promise.resolve(listed.has(id)),
     })
-    expect((await store.add(approval())).ok).toBe(true)
+    expect((await store.add(approval(), YES)).ok).toBe(true)
     listed.delete(PERSON)
-    await expect(store.add(approval({ viewer: phone(2), name: 'Ben' }))).rejects.toThrow('not on this computer')
+    await expect(store.add(approval({ viewer: phone(2), name: 'Ben' }), YES)).rejects.toThrow('not on this computer')
     expect(store.pending()).toHaveLength(1)
   })
 })
@@ -419,7 +421,7 @@ describe('where no list can be kept', () => {
     const store = createViewerStore(path, cipher('ours', { holds: false }), { isPerson })
     expect(await store.load()).toBe('no-key-store')
     expect(store.list()).toEqual([])
-    await expect(store.add(approval())).rejects.toThrow('does not share')
+    await expect(store.add(approval(), YES)).rejects.toThrow('does not share')
     expect(await exists(path)).toBe(false)
   })
 
@@ -428,18 +430,18 @@ describe('where no list can be kept', () => {
     const c = cipher('ours', { landed: false })
     const store = createViewerStore(path, c, { isPerson })
     expect(await store.load()).toBe('not-yet')
-    await expect(store.add(approval())).rejects.toThrow('not saved yet')
+    await expect(store.add(approval(), YES)).rejects.toThrow('not saved yet')
     expect(await exists(path)).toBe(false)
     c.s.landed = true
     expect(store.status()).toBe('ready')
-    expect((await store.add(approval())).ok).toBe(true)
+    expect((await store.add(approval(), YES)).ok).toBe(true)
   })
 
   it('writes nothing it would refuse to read: a seal anyone could make (review of #287)', async () => {
     const path = await listPath()
     const store = createViewerStore(path, cipher('ours', { unkeyed: true }), { isPerson })
     // Said as what happened: the store was reached, and sealed under the wrong key (review of #289).
-    await expect(store.add(approval())).rejects.toThrow("sealed the list under a fixed key, not this computer's own")
+    await expect(store.add(approval(), YES)).rejects.toThrow("sealed the list under a fixed key, not this computer's own")
     expect(await exists(path)).toBe(false)
     expect(store.list()).toEqual([])
   })
@@ -451,7 +453,7 @@ describe('where no list can be kept', () => {
     const store = createViewerStore(path, cipher('ours', { holds: false }), { isPerson })
     expect(await store.load()).toBe('unreadable')
     expect(store.list()).toBeNull()
-    await expect(store.add(approval({ viewer: phone(2), name: 'Ben' }))).rejects.toThrow('kept as it is')
+    await expect(store.add(approval({ viewer: phone(2), name: 'Ben' }), YES)).rejects.toThrow('kept as it is')
     expect(await readFile(path, 'utf8')).toBe(text)
   })
 
@@ -464,7 +466,7 @@ describe('where no list can be kept', () => {
     const store = createViewerStore(path, cipher('ours', { holds: false, reachable: false }), { isPerson })
     expect(await store.load()).toBe('locked')
     expect(store.list()).toBeNull()
-    await expect(store.add(approval({ viewer: phone(2), name: 'Ben' }))).rejects.toThrow('could not be read just now')
+    await expect(store.add(approval({ viewer: phone(2), name: 'Ben' }), YES)).rejects.toThrow('could not be read just now')
     expect(await readFile(path, 'utf8')).toBe(text)
   })
 
@@ -472,10 +474,10 @@ describe('where no list can be kept', () => {
     const path = await listPath()
     const c = cipher('ours', { reachable: false })
     const store = createViewerStore(path, c, { isPerson })
-    await expect(store.add(approval())).rejects.toThrow('could not be reached')
+    await expect(store.add(approval(), YES)).rejects.toThrow('could not be reached')
     c.s.reachable = true
     c.s.sealRefused = true
-    await expect(store.add(approval())).rejects.toThrow('could not be reached')
+    await expect(store.add(approval(), YES)).rejects.toThrow('could not be reached')
     expect(await exists(path)).toBe(false)
     expect(store.list()).toEqual([])
   })
@@ -490,7 +492,7 @@ describe('where no list can be kept', () => {
     const watch = { done: false, seen: [] as (string[] | null)[] }
     // Its failure caught at once, so it is not unhandled while the loop watches.
     const outcome = store
-      .add(approval({ viewer: phone(2), name: 'Ben' }))
+      .add(approval({ viewer: phone(2), name: 'Ben' }), YES)
       .then(
         () => null,
         (err: unknown) => err,
@@ -552,7 +554,7 @@ describe('a file that will not open', () => {
     const store = createViewerStore(path, cipher('ours'), { isPerson })
     expect(await store.load()).toBe('unreadable')
     expect(store.list()).toBeNull()
-    await expect(store.add(approval({ viewer: phone(9) }))).rejects.toThrow('kept as it is')
+    await expect(store.add(approval({ viewer: phone(9) }), YES)).rejects.toThrow('kept as it is')
     expect(await readFile(path, 'utf8')).toBe(text)
   })
 
@@ -596,7 +598,7 @@ describe('a file that will not open', () => {
     const store = createViewerStore(path, c, { isPerson })
     expect(await store.load()).toBe('locked')
     expect(store.list()).toBeNull()
-    await expect(store.add(approval({ viewer: phone(2), name: 'Ben' }))).rejects.toThrow('just now')
+    await expect(store.add(approval({ viewer: phone(2), name: 'Ben' }), YES)).rejects.toThrow('just now')
     expect(await readFile(path, 'utf8')).toBe(text)
     c.s.reachable = true
     expect(await store.load()).toBe('ready')
@@ -634,6 +636,15 @@ describe('what a viewer is sent', () => {
 })
 
 describe('confirmed before it is kept (KV-296)', () => {
+  // Review of #297: the question was optional here, one layer below the `confirm` sharing
+  // requires, so a later caller could have kept a viewer with nobody asked.
+  it('cannot be called without its question', () => {
+    const oneArgument = (store: ViewerStore): unknown =>
+      // @ts-expect-error `askFirst` is required: no caller keeps a viewer unasked.
+      store.add(approval())
+    expect(oneArgument).toBeTypeOf('function')
+  })
+
   it('asks with the viewer as they will be kept, once every check has passed, before anything is written', async () => {
     const path = await listPath()
     const store = createViewerStore(path, cipher('ours'), { isPerson, now: () => AT })

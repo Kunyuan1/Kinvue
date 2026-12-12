@@ -46,7 +46,14 @@ import { createDeviceKeyStore } from "./device-keys";
 import { createViewerStore } from "./device-viewers";
 import { createRelayAddressStore } from "./relay-address";
 import { createRelayClient, createRelayTransport } from "./relay-client";
-import { AGREE, confirmationDialog, keyEnding, type Confirm } from "./confirmation";
+import {
+  answerFor,
+  confirmationDialog,
+  keyEnding,
+  waitFor,
+  type Answer,
+  type Confirm,
+} from "./confirmation";
 import { createSharing, type Sharing } from "./sharing";
 import { settleOnce } from "./seal-loop";
 import type { KeyStatus, SetKeyResult } from "../shared/api-key";
@@ -207,19 +214,35 @@ function handle(
 const storePath = (): string =>
   join(app.getPath("userData"), "sessions", "sessions.json");
 
+/** KV-296. Why a key was not kept, from the answer to the question confirming it. */
+const KEY_NOT_KEPT: Record<Exclude<Answer, "yes">, "declined" | "unanswered" | "not-shown"> = {
+  no: "declined",
+  "codes-differ": "declined",
+  "timed-out": "unanswered",
+  "not-shown": "not-shown",
+};
+
 /**
  * KV-296. Asks the person in a dialog this process draws, over the window whose page asked:
  * the page cannot press its buttons, and what it shows is main's own copy of what will be
- * kept (`confirmation.ts`). Refusing is the default. With no window to draw it over, the
- * answer is no.
+ * kept (`confirmation.ts`). Refusing is the default. With no window to draw it over, nobody
+ * was asked, and it says so (review of #297).
+ *
+ * It closes itself once `waitFor`'s time is up, as a refusal: sharing's calls queue behind
+ * an open question, and one nobody answers (a person who walked away, a box behind another
+ * window) must not hold them for ever (review of #297).
  */
 const confirmIn =
   (event: IpcMainInvokeEvent): Confirm =>
   async (asked) => {
     const window = BrowserWindow.fromWebContents(event.sender);
-    if (window === null) return false;
-    const { response } = await dialog.showMessageBox(window, confirmationDialog(asked));
-    return response === AGREE;
+    if (window === null) return "not-shown";
+    const wait = waitFor(asked, Date.now());
+    if (wait <= 0) return "timed-out";
+    const signal = AbortSignal.timeout(wait);
+    const shown = confirmationDialog(asked);
+    const { response } = await dialog.showMessageBox(window, { ...shown.box, signal });
+    return answerFor(shown, response, signal.aborted);
   };
 
 function createWindow(): BrowserWindow {
@@ -505,10 +528,17 @@ function registerIpc(
     if (key === null) return { ok: false, why: "not-a-key", status: apiKey.status() };
     if (keys.status() === "locked") return { ok: false, why: "locked", status: "locked" };
     // KV-296. The key decides whose vendor account is told when each reading runs (T10),
-    // so it is confirmed where the page cannot answer, by the ending of the key checked
-    // here, not of anything the page shows.
-    if (!(await confirmIn(event)({ kind: "key", ending: keyEnding(key) }))) {
-      return { ok: false, why: "declined", status: apiKey.status() };
+    // so a new one is confirmed where the page cannot answer, by the ending of the key
+    // checked here and of the one it replaces, not of anything the page shows. The key in
+    // use, typed again, changes nobody's account and asks nothing, as the relay kept does
+    // (review of #297): a question that only repeats the person teaches a reflexive yes.
+    const inUse = apiKey.current();
+    if (inUse !== key) {
+      const replacing = inUse === null ? null : keyEnding(inUse);
+      const answer = await confirmIn(event)({ kind: "key", ending: keyEnding(key), replacing });
+      if (answer !== "yes") {
+        return { ok: false, why: KEY_NOT_KEPT[answer], status: apiKey.status() };
+      }
     }
     await keys.set(key);
     return { ok: true, status: apiKey.status() };

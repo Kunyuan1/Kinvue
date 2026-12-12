@@ -147,11 +147,12 @@ export interface ViewerStore {
    * is a problem to show; a list that cannot be kept, an approval that is not one, or a
    * key store that will not seal, throws, and nothing is written.
    *
-   * `askFirst`, when given, is asked once every check has passed and before anything is
-   * written, with the viewer as they will be kept (KV-296): the person confirms what is
-   * kept, not what was asked for. No writes nothing, and comes back `declined`.
+   * `askFirst` is asked once every check has passed and before anything is written, with
+   * the viewer as they will be kept (KV-296): the person confirms what is kept, not what
+   * was asked for. No writes nothing, and comes back `declined`. Required, so no caller
+   * keeps a viewer without asking (review of #297).
    */
-  add(approval: Approval, askFirst?: (keeping: AboutToKeep) => Promise<boolean>): Promise<ApprovalResult>
+  add(approval: Approval, askFirst: (keeping: AboutToKeep) => Promise<boolean>): Promise<ApprovalResult>
   /**
    * Marks a pending viewer confirmed, once the relay has taken the confirmation: from then
    * on it is listed and sent to. Throws, writing nothing, for a share id not pending here.
@@ -427,7 +428,7 @@ export function createViewerStore(
         if (!named.ok) return named
         // Asked last, of what is kept: a name the dialog shows has passed `checkName`, so it
         // holds no break that could draw a line of its own (KV-296).
-        if (askFirst !== undefined && !(await askFirst({ personId, name: named.name, painNote }))) {
+        if (!(await askFirst({ personId, name: named.name, painNote }))) {
           return { ok: false, declined: true }
         }
         const added: ApprovedViewer = {
