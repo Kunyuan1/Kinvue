@@ -120,6 +120,7 @@ const kept = (changes: Partial<ApprovedViewer> = {}): ApprovedViewer => ({
   painNote: false,
   approvedAt: AT.toISOString(),
   confirmed: true,
+  ending: null,
   ...changes,
 })
 
@@ -148,6 +149,7 @@ describe('keeping a viewer', () => {
       painNote: true,
       approvedAt: AT.toISOString(),
       confirmed: false,
+      ending: null,
     }
     expect(added).toEqual({ ok: true, viewer: waiting })
     // Kept before the relay is asked (review of #287): written, and on no list it is sent from.
@@ -181,7 +183,7 @@ describe('keeping a viewer', () => {
     expect(text).not.toContain(PERSON)
     const file = JSON.parse(text) as { version: unknown; sealed: string }
     expect(Object.keys(file).sort()).toEqual(['sealed', 'version'])
-    expect(file.version).toBe(1)
+    expect(file.version).toBe(2)
     expect(JSON.parse(cipher('ours').open(file.sealed))).toEqual({ viewers: store.list() })
   })
 
@@ -309,6 +311,93 @@ describe('confirming at the relay, and settling what it did not (review of #287)
     await again.load()
     expect(again.list()?.map((v) => v.name)).toEqual(['Ana'])
     expect(again.pending()?.map((v) => v.name)).toEqual(['Ben'])
+  })
+})
+
+describe('removing a viewer: kept as being removed until the relay has ended it (KV-300)', () => {
+  const LATER = new Date('2026-12-14T09:00:00.000Z')
+
+  it('marks a confirmed viewer as being removed, still listed, and written before the relay is asked', async () => {
+    const path = await listPath()
+    let at = AT
+    const store = createViewerStore(path, cipher('ours'), { isPerson, now: () => at })
+    const ana = await admit(store, approval())
+    at = LATER
+    const ending = await store.end(ana.shareId)
+    expect(ending).toEqual({ ...ana, ending: LATER.toISOString() })
+    expect(store.list()).toEqual([ending])
+    // Across a restart: the removal is the person's, not to be forgotten by a crash.
+    const again = createViewerStore(path, cipher('ours'), { isPerson })
+    await again.load()
+    expect(again.list()).toEqual([ending])
+  })
+
+  it('sends nothing to a viewer being removed', () => {
+    expect(() => sharingWith(kept({ ending: AT.toISOString() }))).toThrow('being removed')
+  })
+
+  it('gives back a viewer already being removed, writing nothing, so a removal can be asked again', async () => {
+    const path = await listPath()
+    const store = createViewerStore(path, cipher('ours'), { isPerson })
+    const ana = await admit(store, approval())
+    const ending = await store.end(ana.shareId)
+    const text = await readFile(path, 'utf8')
+    expect(await store.end(ana.shareId)).toEqual(ending)
+    expect(await readFile(path, 'utf8')).toBe(text)
+  })
+
+  it('removes nobody who is not confirmed here, and writes nothing', async () => {
+    const path = await listPath()
+    const store = createViewerStore(path, cipher('ours'), { isPerson })
+    const added = await store.add(approval(), YES)
+    if (!added.ok) throw new Error('not added')
+    const text = await readFile(path, 'utf8')
+    await expect(store.end(added.viewer.shareId)).rejects.toThrow('not someone on the list')
+    await expect(store.end('no-such-share')).rejects.toThrow('not someone on the list')
+    expect(await readFile(path, 'utf8')).toBe(text)
+  })
+
+  it('takes a viewer off the list only once they are being removed, and frees their keys and name', async () => {
+    const path = await listPath()
+    const store = createViewerStore(path, cipher('ours'), { isPerson })
+    const ana = await admit(store, approval())
+    await admit(store, approval({ viewer: phone(2), name: 'Ben' }))
+    const text = await readFile(path, 'utf8')
+    // Never without the relay asked first.
+    await expect(store.forget(ana.shareId)).rejects.toThrow('not being removed')
+    expect(await readFile(path, 'utf8')).toBe(text)
+    await store.end(ana.shareId)
+    await store.forget(ana.shareId)
+    expect(store.list()?.map((v) => v.name)).toEqual(['Ben'])
+    // Asked twice, as settling may: nothing more.
+    await store.forget(ana.shareId)
+    const again = createViewerStore(path, cipher('ours'), { isPerson })
+    await again.load()
+    expect(again.list()?.map((v) => v.name)).toEqual(['Ben'])
+    // The same phone can be approved again (KV-31).
+    expect((await again.add(approval(), YES)).ok).toBe(true)
+  })
+
+  it('removes nothing over a list that will not open', async () => {
+    const path = await listPath()
+    await writeFile(path, 'not json')
+    const store = createViewerStore(path, cipher('ours'), { isPerson })
+    await expect(store.end(kept().shareId)).rejects.toThrow('kept as it is')
+    await expect(store.forget(kept().shareId)).rejects.toThrow('kept as it is')
+    expect(await readFile(path, 'utf8')).toBe('not json')
+  })
+
+  it('reads a version 1 list with nobody being removed, and writes it as version 2 at its next change', async () => {
+    const path = await listPath()
+    const old = { ...kept() } as Partial<ApprovedViewer>
+    delete old.ending
+    await writeFile(path, sealedFile({ viewers: [old] }, 1))
+    const store = createViewerStore(path, cipher('ours'), { isPerson })
+    expect(await store.load()).toBe('ready')
+    expect(store.list()).toEqual([kept()])
+    await store.end(kept().shareId)
+    const file = JSON.parse(await readFile(path, 'utf8')) as { version: unknown }
+    expect(file.version).toBe(2)
   })
 })
 
@@ -518,7 +607,16 @@ describe('where no list can be kept', () => {
 describe('a file that will not open', () => {
   it.each([
     ['not JSON', 'not json'],
-    ['another version', sealedFile({ viewers: [] }, 2)],
+    ['another version', sealedFile({ viewers: [] }, 3)],
+    [
+      'a pending viewer being removed (KV-300)',
+      sealedFile({ viewers: [kept({ confirmed: false, ending: AT.toISOString() })] }, 2),
+    ],
+    ['a viewer whose removal has no time (KV-300)', sealedFile({ viewers: [kept({ ending: 'soon' })] }, 2)],
+    [
+      'a version 2 viewer with no word on their removal (KV-300)',
+      sealedFile({ viewers: [{ ...kept(), ending: undefined }] }, 2),
+    ],
     ['nothing sealed', JSON.stringify({ version: 1 })],
     ['sealed by another key', JSON.stringify({ version: 1, sealed: cipher('theirs').seal('{"viewers":[]}') })],
     [

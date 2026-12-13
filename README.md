@@ -192,7 +192,9 @@ app/                     the desktop app (its package is still named `kinvue`, b
                          under what name, with which grants, since when; kept
                          before the relay confirms, shared with only after;
                          sealed under the OS's own key and read only then, never
-                         written over a file that will not open (KV-286, #40)
+                         written over a file that will not open (KV-286, #40); one
+                         being removed is kept, never sealed to, until the relay
+                         has ended their share (KV-300, #45)
     device-keys.ts       the check-in device's own keys: made when asked, sealed under
                          the OS's own key and read only then, written once and never
                          replaced; signs for the relay client without handing them
@@ -776,23 +778,39 @@ them checkable:
     closed or ends;
   - **asking where things stand**: whether the relay knows this computer, and which
     viewers it holds.
+  - **a viewer removed** (KV-300): their public key, so the relay ends their share, and
+    then, if the relay says it holds no such viewer, its list of viewers is asked to be
+    sure.
 
   **No check-in, reading, answer, name or pain note is sent.** The viewer's name and
   whether they get the pain note are kept on this computer, sealed like the history.
   Check-ins leave only once the outbox (#41) exists, sealed so that only each viewer can
   open them, and only to viewers on the list. The relay is the household's own (KV-35).
-  Nobody else's sees any of this. Two steps are confirmed in a window the main process
-  draws, which the page cannot answer (KV-296): keeping a relay, and approving a viewer.
+  Nobody else's sees any of this. Three steps are confirmed in a window the main process
+  draws, which the page cannot answer (KV-296, KV-300): keeping a relay, approving a
+  viewer, and removing one (or taking one off the list without the relay).
   Approving is the cared-for person's decision, made at this computer. One screen shows
   them, before anything is kept, what the viewer will see, whether the pain note is
   shared (off unless chosen), and the date the viewer's history would reach back to.
   Main's window states that date again, from its own reading of the history. Their phone
   cannot add itself.
 
-  Two limits, said on the screen too:
-  - **Nobody can be taken off the list from here yet.** That is #45.
-  - **Sharing is offered only where one person takes readings.** Anyone else who uses the
-    computer can still approve a phone, until there is a lock of each person's own (T2).
+  **Removing someone** (KV-300, #45) is done from the same list, by the cared-for
+  person, and needs nobody else's sign-off. From the moment it is confirmed nothing more
+  is sealed to that viewer, even before the relay has answered; the relay then deletes
+  what is waiting for them and tells their phone only that sharing has ended. What their
+  phone already holds is deleted the next time it connects, and a phone that never
+  connects again keeps it: removal cannot reach into a device that stays away. If the
+  relay has not ended the share, the viewer is listed as *being removed*, never as gone,
+  and the relay is asked again each time sharing is opened. If the relay is gone for good,
+  someone being removed can be taken off the list without it, confirmed in the same kind
+  of window, which says what that leaves. Removing works whatever step sharing is at,
+  including where it is no longer offered.
+
+  One limit, said on the screen too: **sharing is offered only where one person takes
+  readings.** Anyone else who uses the computer can still approve or remove a phone,
+  until there is a lock of each person's own (T2). Removing stays possible where sharing
+  is no longer offered, so a viewer can always be taken away.
 
 These describe the app **as it is today**. Sharing now sets up who would see check-ins,
 but sends none. The change that makes check-ins leave (#41) rewrites this section again,

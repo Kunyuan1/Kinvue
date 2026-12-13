@@ -7,6 +7,7 @@ import {
   ENROL_TOKEN_TTL_MS,
   HEADERS,
   isObject,
+  isKey,
   isPairingId,
   isToken,
   type Keys,
@@ -135,6 +136,11 @@ export interface RelayClient {
   confirmPairing(id: string): Promise<RelayAnswer | null>
   /** DELETE /v1/pairings/:id: closed. */
   closePairing(id: string): Promise<RelayAnswer | null>
+  /**
+   * DELETE /v1/viewers/:key: the viewer's share ended, their mailbox and enrolment going
+   * together (KV-300, #45). 204 ended, or already had; 404 the relay holds no such viewer.
+   */
+  endViewer(key: string): Promise<RelayAnswer | null>
 }
 
 /** Whether `host`, as a URL gives it, is this computer, by number. */
@@ -336,6 +342,12 @@ export function createRelayTransport(options: {
   return { address, keys, request }
 }
 
+/** A viewer's path; throws unless `key` is a public key, so no other route is reached. */
+function viewerPath(key: string): string {
+  if (!isKey(key)) throw new Error(`not a viewer's key: ${key}`)
+  return `${ROUTES.viewers}${key}`
+}
+
 /** A pairing's path, with `rest` after it; throws unless `id` is a pairing's id. */
 function pairingPath(id: string, rest = ''): string {
   if (!isPairingId(id)) throw new Error(`not a pairing's id: ${id}`)
@@ -390,6 +402,10 @@ export function createRelayClient(transport: RelayTransport): RelayClient {
     },
     confirmPairing: (id) => atPairing('POST', id, '/confirm'),
     closePairing: (id) => atPairing('DELETE', id),
+    endViewer: async (key) => {
+      const path = viewerPath(key)
+      return await transport.request('DELETE', path)
+    },
 
     async enrol(typed) {
       const token = typed.trim()

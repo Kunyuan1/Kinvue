@@ -70,6 +70,8 @@ import { namedResult, shown, type NamedResult, type PeopleNow } from "../shared/
 import type {
   AccessNow,
   ApproveResult,
+  RemoveResult,
+  ForgetResult,
   PairingResult,
   PairingShown,
   SetUpResult,
@@ -801,6 +803,18 @@ function registerIpc(
   handle(
     "sharing:closePairing",
     (_e, reason: unknown): Promise<PairingResult> => sharing.close(reason),
+  );
+  // KV-300. Ending a viewer's share is confirmed in the same dialog: a page that could end
+  // one alone could cut off the one viewer who might notice.
+  handle(
+    "sharing:remove",
+    (event, shareId: unknown): Promise<RemoveResult> => sharing.remove(shareId, confirmIn(event)),
+  );
+  // Review of #301: taking someone being removed off the list without the relay, the way
+  // out when it is gone for good, confirmed in the same dialog.
+  handle(
+    "sharing:forget",
+    (event, shareId: unknown): Promise<ForgetResult> => sharing.forget(shareId, confirmIn(event)),
   );
 }
 

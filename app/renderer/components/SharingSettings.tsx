@@ -10,6 +10,8 @@ import {
   type PairingCloses,
   type PairingResult,
   type PairingShown,
+  type ForgetResult,
+  type RemoveResult,
   type SetUpResult,
   type SharingStatus,
 } from '../../shared/sharing'
@@ -100,6 +102,10 @@ export default function SharingSettings({ people }: { people: PersonShown[] }) {
     // its own: sharing was reached, even if one of them was not.
     let nowAccess: AccessNow | null = null
     let held: PairingShown | null = null
+    // Who has access is read whatever the step (KV-300; review of #301): removing needs
+    // only the list, so someone can be removed while the relay cannot be reached, its
+    // address is refused, or sharing is not offered here any more.
+    if (next.step !== 'ready') nowAccess = await readAccess()
     if (next.step === 'ready') {
       ;[nowAccess, held] = await Promise.all([
         readAccess(),
@@ -178,6 +184,7 @@ export default function SharingSettings({ people }: { people: PersonShown[] }) {
               <button type="button" onClick={() => void load()} className={`mt-3 ${BUTTON}`}>
                 Ask the relay again
               </button>
+              <Access access={access} people={people} onChanged={onAdded} />
               <SetUpField
                 label="Or a different relay's address"
                 hint="Only while nobody has access through this one."
@@ -187,6 +194,12 @@ export default function SharingSettings({ people }: { people: PersonShown[] }) {
               />
             </>
           )}
+          {status.step !== 'ready' &&
+            status.step !== 'unreachable' &&
+            access?.known === true &&
+            access.viewers.length > 0 && (
+              <Access access={access} people={people} onChanged={onAdded} />
+            )}
           {status.step === 'not-enrolled' && (
             <SetUpField
               label="Enrolment token"
@@ -198,7 +211,7 @@ export default function SharingSettings({ people }: { people: PersonShown[] }) {
           )}
           {status.step === 'ready' && (
             <>
-              <Access access={access} people={people} />
+              <Access access={access} people={people} onChanged={onAdded} />
               <Pairing
                 pairing={pairing}
                 address={status.address}
@@ -279,41 +292,133 @@ function SetUpField({
   )
 }
 
+/** What a removal came to, said under the list (KV-300). */
+const removedWords = (name: string, result: RemoveResult): string =>
+  !result.ok
+    ? result.words
+    : result.ended
+      ? `${name} no longer has access.`
+      : // "Has not ended", not "has not answered": it may have answered with a refusal
+        // (review of #301).
+        `Nothing more will be sent to ${name}. The relay has not ended their share yet, so ` +
+        `${name} is listed as being removed until it does; this computer asks it again each ` +
+        'time sharing is opened.'
+
+/** What taking someone off without the relay came to (review of #301). */
+const forgottenWords = (name: string, result: ForgetResult): string =>
+  result.ok ? `${name} is off this list. The relay did not confirm that their share ended.` : result.words
+
 /**
  * Who has access, or that this computer cannot tell: never an empty list in its place
- * (KV-286). Nothing is sent to anyone on it yet, and nobody can be taken off it here yet;
- * both are said, so the list is not read as more than it is.
+ * (KV-286). Nothing is sent to anyone on it yet, which is said, so the list is not read as
+ * more than it is.
+ *
+ * Each viewer can be removed (KV-300, #45). Main asks the person first, in a window of its
+ * own, then the relay; one the relay has not ended is listed as being removed, never as
+ * gone, with a way to finish it, which asks the person nothing more, and a way to take them
+ * off without the relay, asked in main's window too, for a relay gone for good (review of
+ * #301).
  */
-function Access({ access, people }: { access: AccessNow | null; people: PersonShown[] }) {
+function Access({
+  access,
+  people,
+  onChanged,
+}: {
+  access: AccessNow | null
+  people: PersonShown[]
+  /** Once a removal has come back: who has access is asked again. */
+  onChanged: () => void
+}) {
+  const [busy, setBusy] = useState(false)
+  const [said, setSaid] = useState<string | null>(null)
+  const heading = useRef<HTMLHeadingElement>(null)
   if (access === null) return null
   if (!access.known) return <p className="mt-3 text-(--color-elevated)">{access.words}</p>
   const named = (personId: string): string => {
     const person = people.find((p) => p.id === personId)
     return person === undefined ? "someone's" : whose(person)
   }
+
+  /** Runs one of the list's steps, says what it came to, and reads the list again. */
+  const run = async (step: () => Promise<string>): Promise<void> => {
+    setBusy(true)
+    setSaid(null)
+    try {
+      setSaid(await step())
+    } catch (e) {
+      console.error('Could not ask to change who has access.', e)
+      setSaid(UNREACHABLE)
+    } finally {
+      setBusy(false)
+      onChanged()
+      // The button pressed may go with its row: the focus is given to the list, not lost.
+      heading.current?.focus()
+    }
+  }
+
   return (
     <div className="mt-4">
-      <h3 className="font-semibold">Who has access</h3>
+      <h3 ref={heading} tabIndex={-1} className="font-semibold">
+        Who has access
+      </h3>
       {access.viewers.length === 0 ? (
         <p className="mt-2 text-(--color-muted)">Nobody yet.</p>
       ) : (
-        <ul className="mt-2 list-disc pl-5">
+        <ul className="mt-2 space-y-2">
           {access.viewers.map((v) => (
-            <li key={v.shareId}>
-              {v.name}: {named(v.personId)} check-ins,{' '}
-              {v.painNote ? 'with the pain note' : 'without the pain note'}, since{' '}
-              {new Date(v.approvedAt).toLocaleDateString(undefined, {
-                day: 'numeric',
-                month: 'long',
-                year: 'numeric',
-              })}
+            <li key={v.shareId} className="flex flex-wrap items-center gap-x-3 gap-y-1">
+              {v.ending ? (
+                <span>
+                  {v.name}: being removed. Nothing is sent to them; the relay has not ended their
+                  share yet.
+                </span>
+              ) : (
+                <span>
+                  {v.name}: {named(v.personId)} check-ins,{' '}
+                  {v.painNote ? 'with the pain note' : 'without the pain note'}, since{' '}
+                  {new Date(v.approvedAt).toLocaleDateString(undefined, {
+                    day: 'numeric',
+                    month: 'long',
+                    year: 'numeric',
+                  })}
+                </span>
+              )}
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() =>
+                  void run(async () => removedWords(v.name, await window.kinvue.removeViewer(v.shareId)))
+                }
+                // Not "Ask the relay again", which the status beside it says while the relay
+                // cannot be reached: two buttons alike would be two things to tell apart (seen
+                // in the built app).
+                aria-label={v.ending ? `Finish removing ${v.name}` : `Remove ${v.name}…`}
+                className={BUTTON}
+              >
+                {v.ending ? 'Finish removing' : 'Remove…'}
+              </button>
+              {v.ending && (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() =>
+                    void run(async () => forgottenWords(v.name, await window.kinvue.forgetViewer(v.shareId)))
+                  }
+                  aria-label={`Take ${v.name} off this list without the relay…`}
+                  className={BUTTON}
+                >
+                  Take off this list…
+                </button>
+              )}
             </li>
           ))}
         </ul>
       )}
+      <p aria-live="polite" className="mt-2 min-h-5">
+        {said}
+      </p>
       <p className="mt-2 text-(--color-muted)">
-        No check-in is sent to anyone yet: this computer does not send them yet. Taking someone off
-        this list cannot be done from here yet.
+        No check-in is sent to anyone yet: this computer does not send them yet.
       </p>
     </div>
   )

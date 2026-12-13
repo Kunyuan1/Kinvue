@@ -10,6 +10,8 @@ import type {
   AccessNow,
   ApprovalAsked,
   ApproveResult,
+  RemoveResult,
+  ForgetResult,
   PairingCloses,
   PairingResult,
   PairingShown,
@@ -172,6 +174,18 @@ const api = {
   /** Closes the pairing as the person says: cancelled, the codes differ, or only the phone has one. */
   closePairing: (reason: PairingCloses): Promise<PairingResult> =>
     ipcRenderer.invoke('sharing:closePairing', reason),
+
+  /**
+   * Ends a viewer's share, by their share id (KV-300): main asks the person first, in a
+   * window of its own, then the relay.
+   */
+  removeViewer: (shareId: string): Promise<RemoveResult> => ipcRenderer.invoke('sharing:remove', shareId),
+
+  /**
+   * Takes someone being removed off the list without the relay (review of #301): main asks
+   * the person first, in a window of its own.
+   */
+  forgetViewer: (shareId: string): Promise<ForgetResult> => ipcRenderer.invoke('sharing:forget', shareId),
 
   /** Returns an unsubscribe function. */
   onCaptureProgress: (fn: (elapsedSec: number) => void): (() => void) => {

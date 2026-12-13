@@ -213,6 +213,8 @@ beforeEach(() => {
     configurable: true,
     value: {
       sharingStatus,
+      // Read whatever the step since KV-300's review: someone can be removed in any.
+      sharingAccess: () => Promise.resolve({ known: true, viewers: [] }),
       listSessions,
       seedDemo,
       reseedDemo,
