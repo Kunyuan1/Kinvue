@@ -930,6 +930,7 @@ app.whenReady().then(async () => {
     viewers,
     relay: relayAddress,
     people: () => store.people(),
+    sessions: (personId) => store.list(personId),
     connect: (address, signer) => createRelayClient(createRelayTransport({ address, signer })),
   });
 

@@ -1,4 +1,5 @@
 import type { NameProblem } from '@kinvue/core/session/people'
+import { knownZone } from '@kinvue/core/session/time'
 
 /**
  * What the sharing screen is told (KV-290): where sharing stands, who has access, and how a
@@ -36,12 +37,27 @@ export interface ViewerShown {
  */
 export type AccessNow = { known: true; viewers: ViewerShown[] } | { known: false; words: string }
 
+/**
+ * The viewer kept for a pairing, as main keeps them: the name once it has passed
+ * `checkName`, and the pain note. Kept once the person says yes, before the relay has
+ * confirmed them, and never changed by a confirmation asked again (review of #299).
+ */
+export interface KeptViewer {
+  name: string
+  painNote: boolean
+}
+
 /** A pairing, as the screen shows it. */
 export type PairingShown =
   | { step: 'none' }
   | { step: 'waiting'; pairing: string; expiresAt: number }
   | { step: 'joined'; pairing: string; expiresAt: number }
-  | { step: 'code'; pairing: string; expiresAt: number; code: string }
+  /**
+   * `kept`: the viewer already kept for this pairing, whose confirmation the relay has not
+   * answered yet; null until the person says yes. Once kept, what is confirmed is them,
+   * whatever the screen sends again, so the screen shows them, not its own fields.
+   */
+  | { step: 'code'; pairing: string; expiresAt: number; code: string; kept: KeptViewer | null }
   /** The relay took the viewer. They are on the list once it has been written. */
   | { step: 'confirmed' }
   | { step: 'closed'; words: string }
@@ -67,10 +83,27 @@ export type ApprovalRefused = NameProblem | 'keys-held'
  */
 export type PairingResult = { ok: true; pairing: PairingShown } | { ok: false; words: string }
 
-/** As a pairing call, and `problem` says when the name or the keys are what to put right. */
+/**
+ * As a pairing call, and `problem` says when the name or the keys are what to put right.
+ * `kept`, once yes: the viewer as main kept them, for the screen to name.
+ */
 export type ApproveResult =
-  | { ok: true; pairing: PairingShown }
+  | { ok: true; pairing: PairingShown; kept: KeptViewer }
   | { ok: false; problem: ApprovalRefused | null; words: string }
+
+/**
+ * A check-in's day, named in the zone it was taken in (KV-28): the day a new viewer's history
+ * would begin. Here, so the page's approval screen and main's dialog name it alike.
+ */
+export function dayOf(at: { capturedAt: string; timeZone?: string }): string {
+  const zone = knownZone(at.timeZone)
+  return new Date(at.capturedAt).toLocaleDateString(undefined, {
+    ...(zone === undefined ? {} : { timeZone: zone }),
+    day: 'numeric',
+    month: 'long',
+    year: 'numeric',
+  })
+}
 
 /** A step of setting up that may be refused in words. */
 export type SetUpResult = { ok: true; status: SharingStatus } | { ok: false; words: string }

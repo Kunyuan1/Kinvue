@@ -1,13 +1,16 @@
+import { shareSetStart } from '@kinvue/core/share'
+import type { SessionRecord } from '@kinvue/core/session/types'
 import { isObject, type Keys } from '@kinvue/core/sync/protocol'
 import type {
   AccessNow,
   ApproveResult,
+  KeptViewer,
   PairingResult,
   PairingShown,
   SetUpResult,
   SharingStatus,
 } from '../shared/sharing'
-import { PAIRING_CLOSES } from '../shared/sharing'
+import { dayOf, PAIRING_CLOSES } from '../shared/sharing'
 import type { DeviceKeyStore, DeviceKeysStatus } from './device-keys'
 import {
   createDevicePairing,
@@ -64,6 +67,11 @@ export interface SharingOptions {
   relay: RelayAddressStore
   /** The people who take readings here, never the demo: the history's `people()`. */
   people(): Promise<ReadonlyArray<{ id: string; name: string | null }>>
+  /**
+   * A person's check-ins: the history's `list`. Read once, at approval, for the day a new
+   * viewer's history would begin, which main's dialog states (review of #299).
+   */
+  sessions(personId: string): Promise<readonly SessionRecord[]>
   /** A client for the relay at `address`, signing with `signer`. */
   connect(address: string, signer: DeviceSigner): RelayClient
   /** A pairing over `client`; `createDevicePairing` unless a test stands one in. */
@@ -145,6 +153,10 @@ const HISTORY_WORDS =
   'The history will not open here, so this computer cannot tell who takes readings on it, ' +
   'and sharing cannot be set up.'
 
+/** An approval whose history could not be read: the day it would begin cannot be stated. */
+const HISTORY_UNREAD_FOR_APPROVAL =
+  'Where their history would begin could not be worked out just now, so nobody was added.'
+
 const RELAY_HELD =
   'The relay cannot be changed while anyone has access from this computer: they are ' +
   'viewers at the relay it has now, and their access has to end first.'
@@ -166,7 +178,7 @@ const refused = (kind: 'relay' | 'viewer', answer: Exclude<Answer, 'yes'>): stri
  * Built field by field (review of #291), so a field added to a pairing's state, such as a
  * key, reaches the page only when it is added here on purpose.
  */
-function shown(state: PairingState): PairingShown {
+function shown(state: PairingState, kept: KeptViewer | null): PairingShown {
   switch (state.step) {
     case 'none':
       return { step: 'none' }
@@ -174,7 +186,7 @@ function shown(state: PairingState): PairingShown {
     case 'joined':
       return { step: state.step, pairing: state.pairing, expiresAt: state.expiresAt }
     case 'code':
-      return { step: 'code', pairing: state.pairing, expiresAt: state.expiresAt, code: state.code }
+      return { step: 'code', pairing: state.pairing, expiresAt: state.expiresAt, code: state.code, kept }
     case 'confirmed':
       return { step: 'confirmed' }
     case 'closed':
@@ -202,7 +214,7 @@ type Local =
   | { ready: true; address: string; signer: DeviceSigner }
 
 export function createSharing(options: SharingOptions): Sharing {
-  const { keys, viewers, relay, people, connect } = options
+  const { keys, viewers, relay, people, sessions, connect } = options
   const pair = options.pair ?? ((client: RelayClient) => createDevicePairing({ client }))
   const queue = oneAtATime()
   /**
@@ -233,6 +245,8 @@ export function createSharing(options: SharingOptions): Sharing {
   let current: { address: string; client: RelayClient; pairing: DevicePairing } | null = null
   /** The viewer kept for the pairing open now, until it is confirmed or dropped. */
   let shareId: string | null = null
+  /** Who that is, as kept: shown on the code step, so the screen cannot show other fields. */
+  let keptAs: KeptViewer | null = null
 
   /** Where sharing stands here, from the stores and the people alone. Never throws. */
   const local = async (): Promise<Local> => {
@@ -294,6 +308,7 @@ export function createSharing(options: SharingOptions): Sharing {
       const client = connect(address, signer)
       current = { address, client, pairing: pair(client) }
       shareId = null
+      keptAs = null
     }
     return current.client
   }
@@ -325,6 +340,7 @@ export function createSharing(options: SharingOptions): Sharing {
     const id = shareId
     if (id !== null && (state.step === 'confirmed' || state.step === 'closed')) {
       shareId = null
+      keptAs = null
       try {
         if (state.step === 'confirmed') await viewers.confirm(id)
         else await viewers.drop(id)
@@ -333,7 +349,7 @@ export function createSharing(options: SharingOptions): Sharing {
         console.error('The viewer kept for this pairing could not be settled yet.', err)
       }
     }
-    return shown(state)
+    return shown(state, keptAs)
   }
 
   /** The pairing, where sharing is set up here; throws, in words `inWords` says, where not. */
@@ -430,7 +446,7 @@ export function createSharing(options: SharingOptions): Sharing {
         }
       })(),
 
-    pairing: () => (current === null ? { step: 'none' } : shown(current.pairing.state())),
+    pairing: () => (current === null ? { step: 'none' } : shown(current.pairing.state(), keptAs)),
 
     open: () =>
       exclusive(() =>
@@ -483,11 +499,23 @@ export function createSharing(options: SharingOptions): Sharing {
               // asked `isPerson` of this same list, and removing a person waits on this
               // queue (`whileNoViewers`), so nobody can go between the two.
               if (person === undefined) throw new Error('sharing:approve lost the person it had just checked.')
+              // The day their history would begin, as main reads it: the most consequential
+              // part of the consent, so stated where the page cannot change it (review of #299).
+              let records: readonly SessionRecord[]
+              try {
+                records = await sessions(keeping.personId)
+              } catch (err) {
+                // Said in words: `inWords` passes on only the message, so the reason is logged.
+                console.error('The history could not be read for an approval.', err)
+                throw new Error(HISTORY_UNREAD_FOR_APPROVAL, { cause: err })
+              }
+              const start = shareSetStart(records, keeping.personId)
               answer = await confirm({
                 kind: 'viewer',
                 person: person.name,
                 viewer: keeping.name,
                 painNote: keeping.painNote,
+                from: start === null ? null : dayOf(start),
                 code: state.code,
                 expiresAt: state.expiresAt,
               })
@@ -510,8 +538,12 @@ export function createSharing(options: SharingOptions): Sharing {
               return { ok: false, problem: added.problem, words: APPROVAL_PROBLEM[added.problem] }
             }
             shareId = added.viewer.shareId
+            keptAs = { name: added.viewer.name, painNote: added.viewer.painNote }
           }
-          return { ok: true, pairing: await kept(await pairing.confirm()) }
+          // Read before confirming, which clears it once the relay has answered.
+          const as = keptAs
+          if (as === null) throw new Error('sharing:approve kept a viewer it cannot name.')
+          return { ok: true, pairing: await kept(await pairing.confirm()), kept: as }
         })
         return 'problem' in done || done.ok ? done : { ...done, problem: null }
       }),

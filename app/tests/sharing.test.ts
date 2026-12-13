@@ -3,6 +3,10 @@ import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { REFUSED, type Keys } from '@kinvue/core/sync/protocol'
+import { shareSetStart } from '@kinvue/core/share'
+import type { SessionRecord } from '@kinvue/core/session/types'
+import { session } from '../../core/tests/helpers'
+import { dayOf } from '../shared/sharing'
 import type { TrustCipher } from '../main/cipher'
 import { createDeviceKeyStore } from '../main/device-keys'
 import type { DevicePairing, PairingState } from '../main/device-pairing'
@@ -140,6 +144,8 @@ async function setUp(
     people?: string[] | (() => Promise<never>)
     /** The people's names, by id; anyone not here is unnamed. */
     names?: Record<string, string>
+    /** A person's check-ins, for the day a viewer's history would begin: none unless given. */
+    sessions?: (personId: string) => Promise<readonly SessionRecord[]>
   } = {},
 ) {
   const dir = await mkdtemp(join(tmpdir(), 'kinvue-sharing-'))
@@ -171,6 +177,7 @@ async function setUp(
     viewers,
     relay: address,
     people: peopleNow,
+    sessions: options.sessions ?? (() => Promise.resolve([])),
     connect: (to) => {
       r.connected.push(to)
       return client(to)
@@ -395,7 +402,7 @@ describe('a pairing, and the viewer it keeps (KV-286’s order)', () => {
     expect(await t.sharing.open()).toEqual({ ok: true, pairing: { step: 'waiting', pairing: 'p-1', expiresAt: 1 } })
     expect(await t.sharing.poll()).toEqual({
       ok: true,
-      pairing: { step: 'code', pairing: 'p-1', expiresAt: 1, code: '123 456' },
+      pairing: { step: 'code', pairing: 'p-1', expiresAt: 1, code: '123 456', kept: null },
     })
     // What is kept at the moment the confirmation goes out: the viewer, pending (KV-286).
     let whenSent: unknown = null
@@ -403,7 +410,7 @@ describe('a pairing, and the viewer it keeps (KV-286’s order)', () => {
       whenSent = { pending: t.viewers.pending(), list: t.viewers.list() }
     }
     const result = await t.sharing.approve({ personId: PERSON, name: 'Ana', painNote: true })
-    expect(result).toEqual({ ok: true, pairing: { step: 'confirmed' } })
+    expect(result).toEqual({ ok: true, pairing: { step: 'confirmed' }, kept: { name: 'Ana', painNote: true } })
     expect(whenSent).toMatchObject({ pending: [{ name: 'Ana', confirmed: false, viewer: phone(1) }], list: [] })
     expect(t.p.confirms).toBe(1)
     expect(t.viewers.pending()).toEqual([])
@@ -418,6 +425,7 @@ describe('a pairing, and the viewer it keeps (KV-286’s order)', () => {
     expect(await t.sharing.approve({ personId: PERSON, name: 'Ana', painNote: false })).toEqual({
       ok: true,
       pairing: { step: 'closed', words: 'The relay refused.' },
+      kept: { name: 'Ana', painNote: false },
     })
     expect(t.viewers.pending()).toEqual([])
     expect(t.viewers.list()).toEqual([])
@@ -487,15 +495,41 @@ describe('a pairing, and the viewer it keeps (KV-286’s order)', () => {
     await expect(t.sharing.close('whatever')).rejects.toThrow(/malformed/)
   })
 
+  it('says on the code step who is kept for it, as kept, so a confirmation asked again cannot be read as another (review of #299)', async () => {
+    const t = await enrolled()
+    await t.sharing.open()
+    await t.sharing.poll()
+    // No answer: the code stays, and the viewer is kept, pending.
+    t.p.confirmed = { step: 'code', pairing: 'p-1', expiresAt: 1, code: '123 456' }
+    const kept = { name: 'Ana', painNote: true }
+    expect(await t.sharing.approve({ personId: PERSON, name: '  Ana ', painNote: true })).toEqual({
+      ok: true,
+      pairing: { step: 'code', pairing: 'p-1', expiresAt: 1, code: '123 456', kept },
+      kept,
+    })
+    expect(t.sharing.pairing()).toMatchObject({ step: 'code', kept })
+    // Asked again with other fields: the answer names who is confirmed, the one kept.
+    expect(await t.sharing.approve({ personId: PERSON, name: 'Bob', painNote: false })).toMatchObject({ ok: true, kept })
+    // A poll at the code says it too.
+    t.p.polled = { step: 'code', pairing: 'p-1', expiresAt: 1, code: '123 456' }
+    expect(await t.sharing.poll()).toMatchObject({ ok: true, pairing: { step: 'code', kept } })
+    // Closed: nobody is kept for the next pairing.
+    await t.sharing.close('cancelled')
+    expect(t.viewers.pending()).toEqual([])
+    await t.sharing.open()
+    t.p.polled = { step: 'code', pairing: 'p-2', expiresAt: 1, code: '654 321' }
+    expect(await t.sharing.poll()).toMatchObject({ ok: true, pairing: { step: 'code', kept: null } })
+  })
+
   it('shows a pairing field by field, so one added to its state does not reach the page (review of #291)', async () => {
     const t = await enrolled()
     await t.sharing.open()
     t.p.polled = { step: 'code', pairing: 'p-1', expiresAt: 1, code: '123 456', viewer: phone(1) } as PairingState
     expect(await t.sharing.poll()).toEqual({
       ok: true,
-      pairing: { step: 'code', pairing: 'p-1', expiresAt: 1, code: '123 456' },
+      pairing: { step: 'code', pairing: 'p-1', expiresAt: 1, code: '123 456', kept: null },
     })
-    expect(t.sharing.pairing()).toEqual({ step: 'code', pairing: 'p-1', expiresAt: 1, code: '123 456' })
+    expect(t.sharing.pairing()).toEqual({ step: 'code', pairing: 'p-1', expiresAt: 1, code: '123 456', kept: null })
   })
 
   it('never shows the screen a viewer’s keys', async () => {
@@ -750,10 +784,49 @@ describe('confirmed where the page cannot answer (KV-296)', () => {
       }
       expect(await t.sharing.approve({ personId: PERSON, name: '  Ana ', painNote: true })).toMatchObject({ ok: true })
       expect(t.asked.slice(1)).toEqual([
-        { kind: 'viewer', person: 'Pat', viewer: 'Ana', painNote: true, code: '123 456', expiresAt: 1 },
+        { kind: 'viewer', person: 'Pat', viewer: 'Ana', painNote: true, from: null, code: '123 456', expiresAt: 1 },
       ])
       // Asked before the viewer is kept or the relay told.
       expect(keptWhenAsked).toEqual({ pending: [], confirms: 0 })
+    })
+
+    it('asks with the day their history would begin, from main’s own reading of the history (review of #299)', async () => {
+      const days = Array.from({ length: 20 }, (_, i) => ({
+        ...session({
+          id: `d-${String(i)}`,
+          capturedAt: new Date(Date.UTC(2026, 7, 1, 23, 30) + i * 86_400_000).toISOString(),
+          timeZone: 'Asia/Tokyo',
+        }),
+        personId: PERSON,
+      }))
+      const read: string[] = []
+      const t = await enrolled({
+        sessions: (id) => {
+          read.push(id)
+          return Promise.resolve(days)
+        },
+      })
+      await t.sharing.open()
+      await t.sharing.poll()
+      await t.sharing.approve({ personId: PERSON, name: 'Ana', painNote: false })
+      const start = shareSetStart(days, PERSON)
+      expect(start).not.toBeNull()
+      expect(t.asked.at(-1)).toMatchObject({ kind: 'viewer', from: dayOf(start!) })
+      expect(read).toEqual([PERSON])
+    })
+
+    it('keeps nobody, and asks nothing, when the history cannot be read for the day it would begin', async () => {
+      const t = await enrolled({ sessions: () => Promise.reject(new Error('locked')) })
+      await t.sharing.open()
+      await t.sharing.poll()
+      expect(await t.sharing.approve({ personId: PERSON, name: 'Ana', painNote: false })).toEqual({
+        ok: false,
+        problem: null,
+        words: 'Where their history would begin could not be worked out just now, so nobody was added.',
+      })
+      expect(t.asked.filter((c) => c.kind === 'viewer')).toEqual([])
+      expect(t.viewers.pending()).toEqual([])
+      expect(t.viewers.list()).toEqual([])
     })
 
     it('asks with no name for someone kept from before names, as “this person”', async () => {

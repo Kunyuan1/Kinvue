@@ -1,16 +1,17 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { MAX_NAME_LENGTH, normalName } from '@kinvue/core/session/people'
 import { shareSetStart } from '@kinvue/core/share'
-import { knownZone } from '@kinvue/core/session/time'
 import type { PersonShown } from '../../shared/people'
-import type {
-  AccessNow,
-  ApproveResult,
-  PairingCloses,
-  PairingResult,
-  PairingShown,
-  SetUpResult,
-  SharingStatus,
+import {
+  type AccessNow,
+  type ApproveResult,
+  dayOf,
+  type KeptViewer,
+  type PairingCloses,
+  type PairingResult,
+  type PairingShown,
+  type SetUpResult,
+  type SharingStatus,
 } from '../../shared/sharing'
 
 const BUTTON =
@@ -18,11 +19,24 @@ const BUTTON =
   ' enabled:hover:bg-(--color-raised) disabled:cursor-not-allowed disabled:opacity-50'
 const FIELD = 'min-w-64 rounded-lg border border-(--color-line) bg-transparent px-2 py-1'
 
-/** How often a pairing that is waiting for a phone is asked about (#40). */
+/** How often a pairing that is open is asked about (#40). */
 export const POLL_MS = 3000
 
 /** What a call to the main process that threw comes to: it never reached a decision. */
 export const UNREACHABLE = 'Sharing could not be reached just now. Nothing has changed.'
+
+/** Who has access, when asking threw: never shown as nobody (KV-286). */
+const ACCESS_UNREAD: AccessNow = {
+  known: false,
+  words: 'Who has access could not be asked just now. Nothing has changed.',
+}
+
+/** Who has access, as main says; that it could not be asked, if the call threw. */
+const readAccess = (): Promise<AccessNow> =>
+  window.kinvue.sharingAccess().catch((e: unknown) => {
+    console.error('Could not ask who has access.', e)
+    return ACCESS_UNREAD
+  })
 
 /** What the dashboard calls someone kept from before names (KV-18). */
 const whose = (person: PersonShown): string =>
@@ -52,17 +66,6 @@ export const grouped = (pairing: string): string => `${pairing.slice(0, 5)} ${pa
 const clock = (at: number): string =>
   new Date(at).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })
 
-/** A check-in's day, named in the zone it was taken in (KV-28). */
-export function dayOf(at: { capturedAt: string; timeZone?: string }): string {
-  const zone = knownZone(at.timeZone)
-  return new Date(at.capturedAt).toLocaleDateString(undefined, {
-    ...(zone === undefined ? {} : { timeZone: zone }),
-    day: 'numeric',
-    month: 'long',
-    year: 'numeric',
-  })
-}
-
 /**
  * Sharing, at the foot of the dashboard (KV-298, #40): where it stands, setting it up,
  * pairing someone's phone, and who has access.
@@ -84,24 +87,54 @@ export default function SharingSettings({ people }: { people: PersonShown[] }) {
   const [failed, setFailed] = useState(false)
 
   const load = useCallback(async (): Promise<void> => {
+    let next: SharingStatus
     try {
-      const next = await window.kinvue.sharingStatus()
-      setStatus(next)
-      setFailed(false)
-      if (next.step === 'ready') {
-        setAccess(await window.kinvue.sharingAccess())
-        // A pairing held in main, from before this screen was drawn, is shown again.
-        setPairing(await window.kinvue.pairing())
-      }
+      next = await window.kinvue.sharingStatus()
     } catch (e) {
       console.error('Could not ask where sharing stands.', e)
       setFailed(true)
+      return
     }
+    // Everything read before anything is drawn, so a pairing held in main is first drawn at
+    // its own step, not at none and then moved on (review of #299). Each read is caught on
+    // its own: sharing was reached, even if one of them was not.
+    let nowAccess: AccessNow | null = null
+    let held: PairingShown | null = null
+    if (next.step === 'ready') {
+      ;[nowAccess, held] = await Promise.all([
+        readAccess(),
+        // A pairing held in main, from before this screen was drawn, is shown again; one
+        // that could not be asked is left as it was, and main refuses to open a second.
+        window.kinvue.pairing().catch((e: unknown) => {
+          console.error('Could not ask about the pairing.', e)
+          return null
+        }),
+      ])
+    }
+    setStatus(next)
+    setFailed(false)
+    setAccess(nowAccess)
+    if (held !== null) setPairing(held)
   }, [])
+
+  // A step of setting up that ends ready is read whole, as the first drawing is: who has
+  // access and any pairing held come with it, whichever field got there (review of #299).
+  const kept = useCallback(
+    (next: SharingStatus): void => {
+      if (next.step === 'ready') void load()
+      else setStatus(next)
+    },
+    [load],
+  )
 
   useEffect(() => {
     void load()
   }, [load])
+
+  // Stable, as `setPairing` is, so the pairing's poll is not set up again on every drawing.
+  const onAdded = useCallback(() => {
+    void readAccess().then(setAccess)
+  }, [])
 
   return (
     <section
@@ -137,7 +170,7 @@ export default function SharingSettings({ people }: { people: PersonShown[] }) {
               hint="It starts with https://."
               button="Keep this relay"
               save={(typed) => window.kinvue.setRelay(typed)}
-              onKept={setStatus}
+              onKept={kept}
             />
           )}
           {status.step === 'unreachable' && (
@@ -150,7 +183,7 @@ export default function SharingSettings({ people }: { people: PersonShown[] }) {
                 hint="Only while nobody has access through this one."
                 button="Keep this relay"
                 save={(typed) => window.kinvue.setRelay(typed)}
-                onKept={setStatus}
+                onKept={kept}
               />
             </>
           )}
@@ -160,10 +193,7 @@ export default function SharingSettings({ people }: { people: PersonShown[] }) {
               hint="It is used once, to introduce this computer to the relay."
               button="Enrol this computer"
               save={(typed) => window.kinvue.enrolDevice(typed)}
-              onKept={(next) => {
-                setStatus(next)
-                if (next.step === 'ready') void load()
-              }}
+              onKept={kept}
             />
           )}
           {status.step === 'ready' && (
@@ -174,11 +204,7 @@ export default function SharingSettings({ people }: { people: PersonShown[] }) {
                 address={status.address}
                 people={people}
                 onPairing={setPairing}
-                onAdded={() => {
-                  void window.kinvue.sharingAccess().then(setAccess, (e: unknown) => {
-                    console.error('Could not ask who has access.', e)
-                  })
-                }}
+                onAdded={onAdded}
               />
             </>
           )}
@@ -304,9 +330,9 @@ const STEP_HEADING: Record<PairingShown['step'], string> = {
 }
 
 /**
- * A pairing, from opening it to the person's decision (#40). Polled while it waits for a
- * phone, and only then; each new step moves the focus to its heading, so a screen reader
- * hears where things stand.
+ * A pairing, from opening it to the person's decision (#40). Polled while it is open; each
+ * new step moves the focus to its heading while the person is working here, and is said
+ * otherwise, so a screen reader hears where things stand either way.
  */
 function Pairing({
   pairing,
@@ -324,9 +350,18 @@ function Pairing({
 }) {
   const [busy, setBusy] = useState(false)
   const [said, setSaid] = useState<string | null>(null)
+  // The poll's own line: what its last answer said, cleared by the next that moves on
+  // fine, so an old refusal does not follow the pairing to its next step (review of #299).
+  const [polled, setPolled] = useState<string | null>(null)
   const [added, setAdded] = useState<string | null>(null)
   const heading = useRef<HTMLHeadingElement>(null)
   const first = useRef(true)
+  // Whether the person is working in this box: the focus was last in it. A step moves the
+  // focus to its heading only then; otherwise the step is said, and the focus left where it
+  // is, so a step a poll brings never takes it from someone typing elsewhere on the
+  // dashboard (review of #299).
+  const inside = useRef(false)
+  const [spoken, setSpoken] = useState<string | null>(null)
 
   // Focus follows the step, not the first drawing of the dashboard, which would pull it
   // down here from the top. Not `useFocusWhenShown`, which focuses on that first drawing
@@ -337,8 +372,25 @@ function Pairing({
       first.current = false
       return
     }
-    heading.current?.focus()
+    if (inside.current) heading.current?.focus()
+    else setSpoken(STEP_HEADING[pairing.step])
   }, [pairing.step])
+
+  // A viewer kept on the code step is remembered as main kept them, however the step came
+  // (a held pairing drawn again included), so the step that confirms them names them as
+  // kept (review of #299). Set while drawing, as React has props-derived state set.
+  const keptName = pairing.step === 'code' && pairing.kept !== null ? pairing.kept.name : null
+  if (keptName !== null && keptName !== added) setAdded(keptName)
+
+  // Every new step a call or a poll brings: who has access is asked again once a viewer is
+  // confirmed, whichever brought it.
+  const moved = useCallback(
+    (next: PairingShown): void => {
+      onPairing(next)
+      if (next.step === 'confirmed') onAdded()
+    },
+    [onPairing, onAdded],
+  )
 
   const call = useCallback(
     async (ask: () => Promise<PairingResult>): Promise<void> => {
@@ -346,7 +398,7 @@ function Pairing({
       setSaid(null)
       try {
         const result = await ask()
-        if (result.ok) onPairing(result.pairing)
+        if (result.ok) moved(result.pairing)
         else setSaid(result.words)
       } catch (e) {
         console.error('Could not ask about the pairing.', e)
@@ -355,24 +407,35 @@ function Pairing({
         setBusy(false)
       }
     },
-    [onPairing],
+    [moved],
   )
 
-  // While a phone is awaited, and only then.
-  const waiting = pairing.step === 'waiting' || pairing.step === 'joined'
+  // While the pairing is open, as main reads it (`pairingOpen`), the code included: there a
+  // poll only ever closes it or finds it confirmed, and either is for the person to see
+  // before they approve, as is a confirmation whose answer was lost (review of #299). The
+  // step stays the code otherwise, so the form being filled in is not drawn again.
+  const open = pairing.step === 'waiting' || pairing.step === 'joined' || pairing.step === 'code'
   useEffect(() => {
-    if (!waiting) return
+    if (!open) return
     const timer = setInterval(() => {
       window.kinvue.pollPairing().then(
         (result) => {
-          if (result.ok) onPairing(result.pairing)
-          else setSaid(result.words)
+          if (result.ok) {
+            setPolled(null)
+            moved(result.pairing)
+          } else setPolled(result.words)
         },
-        (e: unknown) => console.error('Could not ask about the pairing.', e),
+        (e: unknown) => {
+          console.error('Could not ask about the pairing.', e)
+          setPolled(UNREACHABLE)
+        },
       )
     }, POLL_MS)
-    return () => clearInterval(timer)
-  }, [waiting, onPairing])
+    return () => {
+      clearInterval(timer)
+      setPolled(null)
+    }
+  }, [open, moved])
 
   const close = (reason: PairingCloses): void => void call(() => window.kinvue.closePairing(reason))
   const person = people.length === 1 ? people[0] : undefined
@@ -462,6 +525,8 @@ function Pairing({
         ) : (
           <Approval
             code={pairing.code}
+            kept={pairing.kept}
+            expiresAt={pairing.expiresAt}
             person={person}
             busy={busy}
             onClose={close}
@@ -475,18 +540,23 @@ function Pairing({
                   painNote,
                 })
                 if (result.ok) {
-                  setAdded(normalName(name))
-                  onPairing(result.pairing)
-                  if (result.pairing.step === 'confirmed') onAdded()
+                  // Named as main kept them, never from the field (review of #299).
+                  setAdded(result.kept.name)
+                  moved(result.pairing)
                   return null
                 }
-                // A problem with the name is the field's to say; anything else, the
-                // pairing's, which may have closed (KV-296).
+                // A problem with the name is the name field's to say. Keys already held are
+                // not, as no name puts them right: the pairing's, as is anything else, and a
+                // pairing may have closed (KV-296; review of #299).
+                if (result.problem === 'keys-held') {
+                  setSaid(result.words)
+                  return null
+                }
                 if (result.problem !== null) return result.words
                 // Shown as main now holds the pairing: a closed one says its own words
                 // in the step, so they are not said a second time beneath it.
                 const now = await window.kinvue.pairing()
-                onPairing(now)
+                moved(now)
                 if (now.step !== 'closed') setSaid(result.words)
                 return null
               } catch (e) {
@@ -503,13 +573,27 @@ function Pairing({
   })()
 
   return (
-    <div className="mt-6 rounded-lg border border-(--color-line) p-4">
+    <div
+      className="mt-6 rounded-lg border border-(--color-line) p-4"
+      onFocus={() => {
+        inside.current = true
+      }}
+      onBlur={(e) => {
+        // Left for somewhere else on the page. A control that went with its step takes the
+        // focus nowhere (`relatedTarget` null), which is still working here.
+        const to = e.relatedTarget
+        if (to !== null && !e.currentTarget.contains(to)) inside.current = false
+      }}
+    >
+      <p aria-live="polite" className="sr-only">
+        {spoken}
+      </p>
       <h3 ref={heading} tabIndex={-1} className="font-semibold">
         {STEP_HEADING[pairing.step]}
       </h3>
       {body}
       <p aria-live="polite" className="mt-2 min-h-5 text-(--color-muted)">
-        {said}
+        {said ?? polled}
       </p>
     </div>
   )
@@ -523,12 +607,18 @@ function Pairing({
  */
 function Approval({
   code,
+  kept,
+  expiresAt,
   person,
   busy,
   onClose,
   onApprove,
 }: {
   code: string
+  /** The viewer main has kept for this pairing, if yes has been said: shown, not editable. */
+  kept: KeptViewer | null
+  /** When the pairing ends: said here too, where the person spends longest. */
+  expiresAt: number
   person: PersonShown
   busy: boolean
   onClose: (reason: PairingCloses) => void
@@ -568,8 +658,8 @@ function Approval({
       className="mt-2"
       onSubmit={(e) => {
         e.preventDefault()
-        if (busy || blank || from === undefined) return
-        void onApprove(name, painNote).then(setProblem)
+        if (busy || (kept === null && blank) || from === undefined) return
+        void onApprove(kept?.name ?? name, kept?.painNote ?? painNote).then(setProblem)
       }}
     >
       <p>The code on this computer:</p>
@@ -594,7 +684,8 @@ function Approval({
           id={`${id}-name`}
           type="text"
           autoComplete="off"
-          value={name}
+          value={kept?.name ?? name}
+          readOnly={kept !== null}
           onChange={(e) => setName(e.target.value)}
           aria-describedby={`${id}-problem`}
           className={FIELD}
@@ -608,7 +699,8 @@ function Approval({
         <input
           id={`${id}-pain`}
           type="checkbox"
-          checked={painNote}
+          checked={kept?.painNote ?? painNote}
+          disabled={kept !== null}
           onChange={(e) => setPainNote(e.target.checked)}
           aria-describedby={`${id}-pain-said`}
           className="mt-1"
@@ -620,16 +712,28 @@ function Approval({
           </p>
         </div>
       </div>
-      <p className="mt-3 text-(--color-muted)">
-        Kinvue asks once more, in a window of its own, before anything is kept.
+      {kept === null ? (
+        <p className="mt-3 text-(--color-muted)">
+          Kinvue asks once more, in a window of its own, before anything is kept.
+        </p>
+      ) : (
+        // Kept, and the relay has not answered the confirmation: what is sent again is
+        // this, whatever was typed, so the fields show it and cannot change (review of #299).
+        <p className="mt-3">
+          {kept.name} is kept, {kept.painNote ? 'with' : 'without'} the pain note. The relay has
+          not answered yet. Confirm again to finish, or cancel and nobody is added.
+        </p>
+      )}
+      <p className="mt-2 text-(--color-muted)">
+        This pairing ends at {clock(expiresAt)} if it is not finished.
       </p>
       <div className="mt-3 flex flex-wrap gap-2">
         <button
           type="submit"
-          disabled={busy || blank || from === undefined || fromFailed}
+          disabled={busy || (kept === null && blank) || from === undefined || fromFailed}
           className={BUTTON}
         >
-          The codes match: let them see check-ins&hellip;
+          {kept === null ? <>The codes match: let them see check-ins&hellip;</> : 'Confirm again'}
         </button>
         <button
           type="button"

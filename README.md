@@ -768,10 +768,12 @@ them checkable:
   relay, enrol it there with a one-time token from whoever runs it, and pair a phone by a
   code compared on both screens. Until then the app never contacts a relay. Once it is
   set up, what goes to the relay is:
-  - **this computer's public keys**, at enrolment, and every request after it signed with
-    them;
+  - **the one-time enrolment token and this computer's public keys**, at enrolment, and
+    every request after it signed with them;
   - **a pairing opened, settled or closed**: when, and this computer's half of the code.
     Back come the phone's public keys and its half of the code.
+  - **the pairing asked about every 3 seconds** while it is open, until it is confirmed,
+    closed or ends;
   - **asking where things stand**: whether the relay knows this computer, and which
     viewers it holds.
 
@@ -784,7 +786,8 @@ them checkable:
   Approving is the cared-for person's decision, made at this computer. One screen shows
   them, before anything is kept, what the viewer will see, whether the pain note is
   shared (off unless chosen), and the date the viewer's history would reach back to.
-  Their phone cannot add itself.
+  Main's window states that date again, from its own reading of the history. Their phone
+  cannot add itself.
 
   Two limits, said on the screen too:
   - **Nobody can be taken off the list from here yet.** That is #45.

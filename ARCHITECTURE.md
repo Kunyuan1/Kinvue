@@ -2576,7 +2576,9 @@ answer carries a viewer's key.
     repeated: the relay's origin as parsed; for an approval, the person's name from the
     history, the viewer's name as the list will keep it (normalised, and through
     `checkName`, so it holds no break that could draw a line of its own), whether the pain
-    note is shared (T11), and the code from main's own pairing; for a key, its last four
+    note is shared (T11), the day the viewer's history would begin, from main's own reading
+    of the history (`shareSetStart`; review of #299: the page's copy is a preview of it),
+    and the code from main's own pairing; for a key, its last four
     characters, since it is typed into a password field, with where to check them (the
     SmartSpectra page) and the ending of the key it would replace (review of #297).
   - **Asked last, before anything is kept.** Every other check runs first, so a step refused
@@ -2615,20 +2617,33 @@ answer carries a viewer's key.
   people it is for. It asks main for everything and keeps nothing: it says where sharing
   stands and takes the relay's address and the enrolment token. It opens a pairing and
   shows what the phone needs, the relay's address and the pairing's id in two groups of
-  five. It asks every `POLL_MS` (3 s) while a phone is awaited, and only then. It shows
-  the code, then the person's decision, and a closed pairing's words. Last comes who has
-  access, or that this computer cannot tell.
+  five. It asks every `POLL_MS` (3 s) while the pairing is open, the code included, as
+  main's `pairingOpen` reads it (review of #299): at the code a poll only ever closes the
+  pairing or finds it confirmed, both for the person to see before approving, and the form
+  being filled in is not drawn again. It shows the code, then the person's decision, and a
+  closed pairing's words. Last comes who has access, or that this computer cannot tell.
+  Status, access and any pairing held are read before anything is drawn, each read caught
+  on its own, and the same whichever step of setting up ends ready.
   - **The decision is on one screen, as KV-31 asks:** whose check-ins and who will see
     them, the readings, your answers and what the app made of them (KV-32's sentence,
     worded to the person, whose decision it is), the pain note, off unless chosen (T11),
     and the date the viewer's history would reach back to. That date is `shareSetStart`,
     named in the zone the check-in was taken in (KV-28), or "from now on" when nothing
     would be sent. Approving waits until that date is known. A date that cannot be worked
-    out holds the approval back rather than approve without it.
-  - **Each step moves focus to its heading**, but the dashboard's first drawing does not,
-    so a pairing in progress does not pull focus down from the top. A name problem is said
-    under the name field, which is described by it. Anything else is said once, in the
-    step.
+    out holds the approval back rather than approve without it. Main's dialog states the
+    same date from its own reading, so the page's is a preview, not the only place it is
+    said.
+  - **Once yes is said, the screen shows who main kept**, not its own fields (review of
+    #299). If the relay does not answer the confirmation, the viewer stays kept and the
+    code stays; a confirmation asked again sends the viewer kept, whatever is typed. So the
+    code step carries `kept`, the fields become read-only with main's copy in them, the
+    screen says the relay has not answered, and the confirmed step names the viewer as kept.
+  - **Focus moves to a new step's heading only while the person is working in the
+    pairing's box**; otherwise the step is said in a live region and the focus left alone,
+    so a poll never takes it from someone typing elsewhere on the dashboard. The first
+    drawing moves nothing. A name problem is said under the name field, which is described
+    by it; keys already held, which no name puts right, and anything else are said once, in
+    the step.
   - **It says what the list is not.** No check-in is sent to anyone yet (#41), and nobody
     can be taken off it here yet (#45). Both lines go when those land.
   - **Seen in the built app** against a local relay, with a stand-in phone built from the

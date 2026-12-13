@@ -25,6 +25,7 @@ const VIEWER: Confirmation = {
   person: 'Pat',
   viewer: 'Ana',
   painNote: true,
+  from: '7 August 2026',
   code: 'apple river 42',
   expiresAt: NOW + 10 * 60 * 1000,
 }
@@ -60,6 +61,15 @@ describe('the dialog', () => {
     expect(box.detail).toContain('\n\napple river 42\n\n')
     expect(confirmationDialog({ ...VIEWER, painNote: false } as Confirmation).box.detail).toContain(
       'The pain note: not shared with them\n',
+    )
+  })
+
+  it('shows the day their history would begin, as main read it, or that nothing before today is shared (review of #299)', () => {
+    expect(confirmationDialog(VIEWER).box.detail).toContain(
+      'Their history: from 7 August 2026, nothing before it\n',
+    )
+    expect(confirmationDialog({ ...VIEWER, from: null } as Confirmation).box.detail).toContain(
+      'Their history: from now on, nothing from before today\n',
     )
   })
 

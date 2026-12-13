@@ -5,21 +5,22 @@ import type { SessionRecord } from '@kinvue/core/session/types'
 import { shareSetStart } from '@kinvue/core/share'
 import { session } from '../../core/tests/helpers'
 import SharingSettings, {
-  dayOf,
   grouped,
   POLL_MS,
   UNREACHABLE,
 } from '@renderer/components/SharingSettings'
 import type { PersonShown } from '../shared/people'
-import type {
-  AccessNow,
-  ApprovalAsked,
-  ApproveResult,
-  PairingCloses,
-  PairingResult,
-  PairingShown,
-  SetUpResult,
-  SharingStatus,
+import {
+  type AccessNow,
+  type ApprovalAsked,
+  type ApproveResult,
+  dayOf,
+  type KeptViewer,
+  type PairingCloses,
+  type PairingResult,
+  type PairingShown,
+  type SetUpResult,
+  type SharingStatus,
 } from '../shared/sharing'
 
 /**
@@ -38,7 +39,14 @@ const WAITING: PairingShown = {
   expiresAt: Date.UTC(2026, 11, 12, 15, 30),
 }
 const JOINED: PairingShown = { ...WAITING, step: 'joined' } as PairingShown
-const CODE: PairingShown = { ...WAITING, step: 'code', code: 'apple river 42' } as PairingShown
+const CODE: PairingShown = {
+  ...WAITING,
+  step: 'code',
+  code: 'apple river 42',
+  kept: null,
+} as PairingShown
+/** Ana, as main kept her once the person said yes. */
+const ANA: KeptViewer = { name: 'Ana', painNote: true }
 
 let api: ReturnType<typeof stand>
 function stand() {
@@ -57,7 +65,7 @@ function stand() {
       Promise.resolve({ ok: true, pairing: WAITING }),
     ),
     approvePairing: vi.fn<(asked: ApprovalAsked) => Promise<ApproveResult>>(() =>
-      Promise.resolve({ ok: true, pairing: { step: 'confirmed' } }),
+      Promise.resolve({ ok: true, pairing: { step: 'confirmed' }, kept: ANA }),
     ),
     closePairing: vi.fn<(reason: PairingCloses) => Promise<PairingResult>>(() =>
       Promise.resolve({ ok: true, pairing: { step: 'closed', words: 'The pairing was closed.' } }),
@@ -180,6 +188,27 @@ describe('where sharing stands', () => {
     expect(screen.queryByText('Pair a phone…')).toBeNull()
   })
 
+  it('reads who has access and any pairing held when keeping a relay finds it ready (review of #299)', async () => {
+    api.sharingStatus.mockResolvedValueOnce({ step: 'no-relay' })
+    api.setRelay.mockResolvedValue({ ok: true, status: READY })
+    api.pairing.mockResolvedValue(WAITING)
+    shown()
+    await screen.findByLabelText("The relay's address")
+    type("The relay's address", RELAY)
+    fireEvent.click(screen.getByText('Keep this relay'))
+    expect(await screen.findByText('Nobody yet.')).toBeTruthy()
+    expect(await screen.findByRole('heading', { name: 'Waiting for their phone' })).toBeTruthy()
+  })
+
+  it('says who has access could not be asked, and still where sharing stands, when only that read fails (review of #299)', async () => {
+    api.sharingAccess.mockRejectedValue(new Error('no answer'))
+    shown()
+    expect(await screen.findByText(/Who has access could not be asked just now/)).toBeTruthy()
+    expect(screen.getByText(`Sharing goes through your household's relay at ${RELAY}.`)).toBeTruthy()
+    expect(screen.queryByText(UNREACHABLE)).toBeNull()
+    expect(screen.getByText('Pair a phone…')).toBeTruthy()
+  })
+
   it('says a call that never reached main changed nothing, and asks again', async () => {
     api.sharingStatus.mockRejectedValueOnce(new Error('no handler'))
     shown()
@@ -240,8 +269,11 @@ describe('a pairing', () => {
 
   it('shows what the phone needs, and moves the focus to the new step', async () => {
     shown()
-    fireEvent.click(await screen.findByText('Pair a phone…'))
-    const heading = await screen.findByText('Waiting for their phone')
+    const pair = await screen.findByText('Pair a phone…')
+    // Clicking a button focuses it in Chromium, not in jsdom.
+    pair.focus()
+    fireEvent.click(pair)
+    const heading = await screen.findByRole('heading', { name: 'Waiting for their phone' })
     expect(document.activeElement).toBe(heading)
     expect(screen.getByText(RELAY)).toBeTruthy()
     expect(screen.getByText('ABCDE 12345')).toBeTruthy()
@@ -251,17 +283,63 @@ describe('a pairing', () => {
   it('does not take the focus when the dashboard is first drawn', async () => {
     api.pairing.mockResolvedValue(WAITING)
     shown()
-    await screen.findByText('Waiting for their phone')
+    await screen.findByRole('heading', { name: 'Waiting for their phone' })
     expect(document.activeElement).toBe(document.body)
   })
 
-  it('asks while it waits for a phone, every few seconds, and stops once there is a code', async () => {
+  it('draws a held pairing at its own step first, whatever order main answers in, so says nothing (review of #299)', async () => {
+    let access: (a: AccessNow) => void = () => undefined
+    api.sharingAccess.mockReturnValue(new Promise((r) => (access = r)))
+    api.pairing.mockResolvedValue(WAITING)
+    shown()
+    await settle()
+    await act(async () => access({ known: true, viewers: [] }))
+    expect(await screen.findByRole('heading', { name: 'Waiting for their phone' })).toBeTruthy()
+    // Nothing moved: neither focused nor said.
+    expect(document.activeElement).toBe(document.body)
+    expect(screen.queryAllByText('Waiting for their phone')).toHaveLength(1)
+  })
+
+  it('says a step a poll brings, and leaves the focus, while the person is working elsewhere (review of #299)', async () => {
     vi.useFakeTimers()
     api.pairing.mockResolvedValue(WAITING)
     shown()
     await settle()
     await settle()
-    expect(screen.getByText('Waiting for their phone')).toBeTruthy()
+    // Someone renaming a person, up the dashboard.
+    const elsewhere = document.body.appendChild(document.createElement('input'))
+    elsewhere.focus()
+    api.pollPairing.mockResolvedValue({ ok: true, pairing: JOINED })
+    await act(() => vi.advanceTimersByTimeAsync(POLL_MS))
+    await settle()
+    expect(screen.getByRole('heading', { name: 'Their phone has joined' })).toBeTruthy()
+    expect(document.activeElement).toBe(elsewhere)
+    // Said instead, in a live region of its own.
+    const said = screen.getAllByText('Their phone has joined').find((e) => e.tagName === 'P')
+    expect(said?.getAttribute('aria-live')).toBe('polite')
+    elsewhere.remove()
+  })
+
+  it('moves the focus with a step a poll brings while the person is working here', async () => {
+    vi.useFakeTimers()
+    api.pairing.mockResolvedValue(WAITING)
+    shown()
+    await settle()
+    await settle()
+    screen.getByText('Cancel').focus()
+    api.pollPairing.mockResolvedValue({ ok: true, pairing: JOINED })
+    await act(() => vi.advanceTimersByTimeAsync(POLL_MS))
+    await settle()
+    expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Their phone has joined' }))
+  })
+
+  it('asks while the pairing is open, every few seconds, the code included, and stops once it is not (review of #299)', async () => {
+    vi.useFakeTimers()
+    api.pairing.mockResolvedValue(WAITING)
+    shown()
+    await settle()
+    await settle()
+    expect(screen.getByRole('heading', { name: 'Waiting for their phone' })).toBeTruthy()
     await act(() => vi.advanceTimersByTimeAsync(POLL_MS - 1))
     expect(api.pollPairing).not.toHaveBeenCalled()
     await act(() => vi.advanceTimersByTimeAsync(1))
@@ -269,10 +347,46 @@ describe('a pairing', () => {
     api.pollPairing.mockResolvedValue({ ok: true, pairing: CODE })
     await act(() => vi.advanceTimersByTimeAsync(POLL_MS))
     await settle()
-    expect(screen.getByText('Compare the codes')).toBeTruthy()
+    expect(screen.getByRole('heading', { name: 'Compare the codes' })).toBeTruthy()
+    // Still asked at the code, and the name being typed is not drawn again.
+    type('Their name', 'An')
+    const atCode = api.pollPairing.mock.calls.length
+    await act(() => vi.advanceTimersByTimeAsync(POLL_MS * 2))
+    await settle()
+    expect(api.pollPairing).toHaveBeenCalledTimes(atCode + 2)
+    expect((screen.getByLabelText('Their name') as HTMLInputElement).value).toBe('An')
+    // Closed by the relay, at the code: seen before anyone approves.
+    api.pollPairing.mockResolvedValue({ ok: true, pairing: { step: 'closed', words: 'The pairing ended.' } })
+    await act(() => vi.advanceTimersByTimeAsync(POLL_MS))
+    await settle()
+    expect(screen.getByText('The pairing ended.')).toBeTruthy()
     const asked = api.pollPairing.mock.calls.length
     await act(() => vi.advanceTimersByTimeAsync(POLL_MS * 5))
     expect(api.pollPairing).toHaveBeenCalledTimes(asked)
+  })
+
+  it('clears what a poll said once the next moves on, and says when one could not ask at all (review of #299)', async () => {
+    vi.useFakeTimers()
+    api.pairing.mockResolvedValue(WAITING)
+    shown()
+    await settle()
+    await settle()
+    api.pollPairing.mockResolvedValueOnce({ ok: false, words: 'The relay said no.' })
+    await act(() => vi.advanceTimersByTimeAsync(POLL_MS))
+    await settle()
+    expect(screen.getByText('The relay said no.')).toBeTruthy()
+    api.pollPairing.mockResolvedValueOnce({ ok: true, pairing: JOINED })
+    await act(() => vi.advanceTimersByTimeAsync(POLL_MS))
+    await settle()
+    expect(screen.queryByText('The relay said no.')).toBeNull()
+    api.pollPairing.mockRejectedValueOnce(new Error('no handler'))
+    await act(() => vi.advanceTimersByTimeAsync(POLL_MS))
+    await settle()
+    expect(screen.getByText(UNREACHABLE)).toBeTruthy()
+    api.pollPairing.mockResolvedValueOnce({ ok: true, pairing: JOINED })
+    await act(() => vi.advanceTimersByTimeAsync(POLL_MS))
+    await settle()
+    expect(screen.queryByText(UNREACHABLE)).toBeNull()
   })
 
   it('stops asking when the screen goes', async () => {
@@ -322,7 +436,7 @@ describe('the person’s decision', () => {
   const atCode = async (): Promise<void> => {
     api.pairing.mockResolvedValue(CODE)
     shown()
-    await screen.findByText('Compare the codes')
+    await screen.findByRole('heading', { name: 'Compare the codes' })
   }
 
   it('shows on one screen the code, what they will see, the pain note off, and the date it reaches back to', async () => {
@@ -380,19 +494,26 @@ describe('the person’s decision', () => {
   })
 
   it('asks main to approve with the person, the name and the pain note, and says who was added', async () => {
+    // Named from main's answer, as kept, never from the field (review of #299): told apart
+    // here by a name the field never held.
+    api.approvePairing.mockResolvedValue({
+      ok: true,
+      pairing: { step: 'confirmed' },
+      kept: { name: 'Ana as kept', painNote: true },
+    })
     await atCode()
     await screen.findByText(/Nothing from before today/)
     type('Their name', '  Ana ')
     fireEvent.click(screen.getByLabelText('Share the pain note with them'))
     fireEvent.click(screen.getByText(/The codes match/))
-    expect(await screen.findByText('Added')).toBeTruthy()
+    expect(await screen.findByRole('heading', { name: 'Added' })).toBeTruthy()
     expect(api.approvePairing).toHaveBeenCalledWith({
       personId: PAT.id,
       name: '  Ana ',
       painNote: true,
     })
     expect(
-      screen.getByText(/Ana can now see Pat's check-ins, once this computer sends them/),
+      screen.getByText(/Ana as kept can now see Pat's check-ins, once this computer sends them/),
     ).toBeTruthy()
     expect(api.sharingAccess).toHaveBeenCalledTimes(2)
   })
@@ -411,8 +532,82 @@ describe('the person’s decision', () => {
     // Under the name, which the field is described by, so a screen reader hears it there.
     const described = screen.getByLabelText('Their name').getAttribute('aria-describedby')
     expect(document.getElementById(described ?? '')?.textContent).toBe('That name is taken.')
-    expect(screen.getByText('Compare the codes')).toBeTruthy()
+    expect(screen.getByRole('heading', { name: 'Compare the codes' })).toBeTruthy()
     expect(api.pairing).toHaveBeenCalledTimes(1)
+  })
+
+  it('shows the viewer main kept, not the fields, once yes is said and the relay has not answered (review of #299)', async () => {
+    // Kept, and the confirmation unanswered: the code stays, and says who is kept.
+    api.approvePairing.mockResolvedValue({
+      ok: true,
+      pairing: { ...CODE, kept: ANA } as PairingShown,
+      kept: ANA,
+    })
+    await atCode()
+    await screen.findByText(/Nothing from before today/)
+    type('Their name', 'Ana')
+    fireEvent.click(screen.getByLabelText('Share the pain note with them'))
+    fireEvent.click(screen.getByText(/The codes match/))
+    expect(await screen.findByText(/Ana is kept, with the pain note. The relay has not answered yet/)).toBeTruthy()
+    const name = screen.getByLabelText('Their name') as HTMLInputElement
+    const pain = screen.getByLabelText('Share the pain note with them') as HTMLInputElement
+    expect(name.readOnly).toBe(true)
+    expect(pain.disabled).toBe(true)
+    // Whatever is typed now, what is sent again, and shown, is who was kept.
+    type('Their name', 'Bob')
+    expect(name.value).toBe('Ana')
+    expect(pain.checked).toBe(true)
+    // This time the relay answers: who was added is named as kept, never as typed since.
+    api.approvePairing.mockResolvedValue({ ok: true, pairing: { step: 'confirmed' }, kept: ANA })
+    fireEvent.click(screen.getByText('Confirm again'))
+    await settle()
+    expect(api.approvePairing).toHaveBeenLastCalledWith({ personId: PAT.id, name: 'Ana', painNote: true })
+    expect(await screen.findByText(/Ana can now see Pat's check-ins/)).toBeTruthy()
+  })
+
+  it('names who was added as main kept them when a poll finds the relay took them (review of #299)', async () => {
+    vi.useFakeTimers()
+    api.pairing.mockResolvedValue({ ...CODE, kept: ANA } as PairingShown)
+    shown()
+    await settle()
+    await settle()
+    api.pollPairing.mockResolvedValue({ ok: true, pairing: { step: 'confirmed' } })
+    await act(() => vi.advanceTimersByTimeAsync(POLL_MS))
+    await settle()
+    expect(screen.getByText(/Ana can now see Pat's check-ins/)).toBeTruthy()
+    expect(api.sharingAccess).toHaveBeenCalledTimes(2)
+    expect(api.approvePairing).not.toHaveBeenCalled()
+  })
+
+  it('says when the pairing ends while the codes are compared', async () => {
+    await atCode()
+    expect(screen.getByText(/This pairing ends at/).textContent).toContain(
+      new Date(WAITING.step === 'waiting' ? WAITING.expiresAt : 0).toLocaleTimeString(undefined, {
+        hour: 'numeric',
+        minute: '2-digit',
+      }),
+    )
+  })
+
+  it('shows who is kept for a pairing held in main when the screen is drawn again', async () => {
+    api.pairing.mockResolvedValue({ ...CODE, kept: { name: 'Ana', painNote: false } } as PairingShown)
+    shown()
+    expect(await screen.findByText(/Ana is kept, without the pain note/)).toBeTruthy()
+    expect((screen.getByLabelText('Their name') as HTMLInputElement).value).toBe('Ana')
+    expect(screen.getByText('Confirm again')).toBeTruthy()
+  })
+
+  it('says keys already held as the pairing’s, not as a problem with the name (review of #299)', async () => {
+    const words = 'That pairing is already on this computer’s list, so it was not added again.'
+    api.approvePairing.mockResolvedValue({ ok: false, problem: 'keys-held', words })
+    await atCode()
+    await screen.findByText(/Nothing from before today/)
+    type('Their name', 'Ana')
+    fireEvent.click(screen.getByText(/The codes match/))
+    await screen.findByText(words)
+    const described = screen.getByLabelText('Their name').getAttribute('aria-describedby')
+    expect(document.getElementById(described ?? '')?.textContent).not.toBe(words)
+    expect(screen.getByRole('heading', { name: 'Compare the codes' })).toBeTruthy()
   })
 
   it('says why nobody was added otherwise, and shows the pairing as main now holds it', async () => {
@@ -429,7 +624,7 @@ describe('the person’s decision', () => {
     })
     type('Their name', 'Ana')
     fireEvent.click(screen.getByText(/The codes match/))
-    expect(await screen.findByText('The pairing was closed')).toBeTruthy()
+    expect(await screen.findByRole('heading', { name: 'The pairing was closed' })).toBeTruthy()
     // Said in the step, once: not again beneath it (seen in the built app).
     expect(screen.getAllByText('The pairing was closed, and nobody was added.')).toHaveLength(1)
     expect(api.sharingAccess).toHaveBeenCalledTimes(1)
@@ -446,7 +641,7 @@ describe('the person’s decision', () => {
     type('Their name', 'Ana')
     fireEvent.click(screen.getByText(/The codes match/))
     expect(await screen.findByText('The relay did not answer.')).toBeTruthy()
-    expect(screen.getByText('Compare the codes')).toBeTruthy()
+    expect(screen.getByRole('heading', { name: 'Compare the codes' })).toBeTruthy()
   })
 
   it('closes as the codes differing', async () => {

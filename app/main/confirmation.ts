@@ -8,8 +8,9 @@
  * relay, approving a viewer, keeping a SmartSpectra key. The page cannot press its
  * buttons. What it shows is main's own copy of what will be kept, never the page's request
  * repeated: the relay's address as parsed, the person's name from the history, the viewer's
- * name once it has passed `checkName`, the code from main's own pairing, the key's ending
- * from what main checked, and the ending of the key it would replace.
+ * name once it has passed `checkName`, the day their history would begin from main's own
+ * reading of it, the code from main's own pairing, the key's ending from what main checked,
+ * and the ending of the key it would replace.
  *
  * **Refusing is the default.** The dialog can open while the person is typing on the page;
  * an Enter meant for the page then refuses rather than agrees, and the same for Escape.
@@ -30,10 +31,20 @@ export type Confirmation =
   /**
    * A viewer, before they are kept: whose check-ins, who, the pain note, the code. `person`
    * is null for someone kept from before names (KV-18), called "this person" as the
-   * dashboard does. `expiresAt`, the pairing's end on the relay's clock: no answer after it
-   * could land, so the question is not left open past it.
+   * dashboard does. `from`, the day their history would begin, from main's own reading of
+   * the history (`shareSetStart`), already named; null when nothing from before today would
+   * be sent (review of #299). `expiresAt`, the pairing's end on the relay's clock: no answer
+   * after it could land, so the question is not left open past it.
    */
-  | { kind: 'viewer'; person: string | null; viewer: string; painNote: boolean; code: string; expiresAt: number }
+  | {
+      kind: 'viewer'
+      person: string | null
+      viewer: string
+      painNote: boolean
+      from: string | null
+      code: string
+      expiresAt: number
+    }
   /**
    * A SmartSpectra key, by its last four characters: the field it is typed in hides it.
    * `replacing`, the ending of the key in use now, if there is one (review of #297).
@@ -135,7 +146,12 @@ export function confirmationDialog(asked: Confirmation): ConfirmationDialog {
         `Let ${asked.viewer} see ${whose} check-ins?`,
         `Whose check-ins: ${asked.person ?? 'this person, not named on this computer yet'}\n` +
           `Who will see them: ${asked.viewer}\n` +
-          `The pain note: ${asked.painNote ? 'shared with them' : 'not shared with them'}\n\n` +
+          `The pain note: ${asked.painNote ? 'shared with them' : 'not shared with them'}\n` +
+          `Their history: ${
+            asked.from === null
+              ? 'from now on, nothing from before today'
+              : `from ${asked.from}, nothing before it`
+          }\n\n` +
           `The code on their phone should read:\n\n${asked.code}\n\n` +
           'Say yes only if the code on their phone is exactly this. If it is different, ' +
           'say the codes differ: someone else may be in the way. Anything but yes closes ' +
