@@ -12,6 +12,10 @@
  * reading of it, the code from main's own pairing, the key's ending from what main checked,
  * and the ending of the key it would replace.
  *
+ * **Ending a share is asked too** (KV-300), though it sends nowhere new: a page that could
+ * end one on its own could cut off the one viewer who might notice, #36's T2 harm done from
+ * the page rather than at the device. Keeping sharing is its default, as refusing is.
+ *
  * **Refusing is the default.** The dialog can open while the person is typing on the page;
  * an Enter meant for the page then refuses rather than agrees, and the same for Escape.
  *
@@ -24,7 +28,7 @@
  * `index.ts` shows them with Electron's `dialog`, over the window that asked.
  */
 
-/** What is about to be kept, as main holds it. */
+/** What is about to be kept, or ended, as main holds it. */
 export type Confirmation =
   /** The relay's address, as it will be kept: the origin main parsed. */
   | { kind: 'relay'; address: string }
@@ -45,6 +49,11 @@ export type Confirmation =
       code: string
       expiresAt: number
     }
+  /**
+   * A viewer whose share is about to end (KV-300): whose check-ins and who, from main's own
+   * list. `person` is null for someone kept from before names, as for an approval.
+   */
+  | { kind: 'removal'; person: string | null; viewer: string }
   /**
    * A SmartSpectra key, by its last four characters: the field it is typed in hides it.
    * `replacing`, the ending of the key in use now, if there is one (review of #297).
@@ -163,6 +172,21 @@ export function confirmationDialog(asked: Confirmation): ConfirmationDialog {
         ],
       )
     }
+    case 'removal': {
+      const whose = asked.person === null ? "this person's" : `${asked.person}'s`
+      return dialog(
+        `Stop sharing ${whose} check-ins with ${asked.viewer}?`,
+        `${asked.viewer} will get nothing new from now on, and the relay deletes what is ` +
+          `waiting for them. What ${asked.viewer}'s phone already holds is deleted the next ` +
+          'time it connects; a phone that never connects again keeps it.\n\n' +
+          `${asked.viewer} is told only that sharing has ended. To share with them again, ` +
+          'pair their phone again.',
+        [
+          ['No, keep sharing', 'no'],
+          ['Stop sharing', 'yes'],
+        ],
+      )
+    }
     case 'key':
       return dialog(
         'Keep this SmartSpectra key?',
@@ -189,6 +213,7 @@ const WHY: Record<Exclude<Answer, 'yes' | 'codes-differ'>, string> = {
 const WHAT: Record<Confirmation['kind'], string> = {
   relay: 'The relay was not kept',
   viewer: 'Nobody was given access',
+  removal: 'Nobody was removed',
   key: 'The key was not kept',
 }
 

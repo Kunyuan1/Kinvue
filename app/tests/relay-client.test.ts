@@ -331,6 +331,7 @@ describe('the client', () => {
       'closePairing',
       'confirmPairing',
       'deliveries',
+      'endViewer',
       'enrol',
       'enrolled',
       'keys',
@@ -379,6 +380,27 @@ describe('the pairing calls (KV-283)', () => {
       await expect(client.addPairingValue(id, VALUE)).rejects.toThrow('not a pairing')
       await expect(client.confirmPairing(id)).rejects.toThrow('not a pairing')
       await expect(client.closePairing(id)).rejects.toThrow('not a pairing')
+      expect(sent).toHaveLength(0)
+    },
+  )
+})
+
+describe('ending a viewer’s share (KV-300)', () => {
+  const KEY = Buffer.alloc(32, 7).toString('base64url')
+
+  it('asks the viewer’s route, and gives the answer as it came', async () => {
+    const { fetch, sent } = standIn(empty(204))
+    expect(await clientOf(fetch).endViewer(KEY)).toEqual({ status: 204, body: null })
+    expect(sent[0]?.url).toBe(`${ADDRESS}${ROUTES.viewers}${KEY}`)
+    expect(sent[0]?.init.method).toBe('DELETE')
+    expect(sent[0]?.init.body).toBeUndefined()
+  })
+
+  it.each(['../deliveries', '', 'not a key', `${KEY}/x`, Buffer.alloc(31, 7).toString('base64url')])(
+    'refuses %j as a viewer’s key, and sends nothing',
+    async (key) => {
+      const { fetch, sent } = standIn()
+      await expect(clientOf(fetch).endViewer(key)).rejects.toThrow('not a viewer')
       expect(sent).toHaveLength(0)
     },
   )

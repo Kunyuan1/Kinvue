@@ -67,6 +67,7 @@ function standIn(scripts: Partial<Record<keyof RelayClient, Script>> = {}) {
     addPairingValue: (id, value) => answer('addPairingValue', `${id} ${value}`),
     confirmPairing: (id) => answer('confirmPairing', id),
     closePairing: (id) => answer('closePairing', id),
+    endViewer: () => Promise.reject(new Error('not asked here')),
   }
   return { client, asked }
 }

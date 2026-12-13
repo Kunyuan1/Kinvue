@@ -29,6 +29,11 @@ export interface ViewerShown {
   name: string
   painNote: boolean
   approvedAt: string
+  /**
+   * Being removed (KV-300): the person removed them, nothing is sent to them any more, and
+   * the relay has not yet answered that their share ended. Listed until it has.
+   */
+  ending: boolean
 }
 
 /**
@@ -104,6 +109,12 @@ export function dayOf(at: { capturedAt: string; timeZone?: string }): string {
     year: 'numeric',
   })
 }
+
+/**
+ * A removal's answer (KV-300): the share ended at the relay (`ended`), or kept as being
+ * removed until the relay answers (`ended: false`); or why nobody was removed, in words.
+ */
+export type RemoveResult = { ok: true; ended: boolean } | { ok: false; words: string }
 
 /** A step of setting up that may be refused in words. */
 export type SetUpResult = { ok: true; status: SharingStatus } | { ok: false; words: string }

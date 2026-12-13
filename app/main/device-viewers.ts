@@ -41,6 +41,12 @@ import { oneAtATime } from './one-at-a-time'
  *   neither a refused confirmation nor a write that fails after one leaves the device and
  *   the relay disagreeing: a pending viewer left by a crash is settled against the relay's
  *   viewers when the screen opens (#40).
+ * - **Kept as being removed until the relay has ended the share** (KV-300, #45). A viewer
+ *   the person removes is marked `ending` before the relay is asked, and from then on is
+ *   never sealed to (`sharingWith`); they go from the list only once the relay has ended
+ *   their share, or does not hold them. So a relay that does not answer never leaves a
+ *   viewer shown as gone while it may still deliver to them, and the screen settles them
+ *   against the relay's viewers as it does pending ones.
  * - **Read whole or not at all**, as the history is (KV-181): one entry that is not a
  *   viewer, or two with the same keys or share id, and the file is not one this app wrote.
  *
@@ -70,6 +76,12 @@ export interface ApprovedViewer {
    * sent, and never listed or sent anything until it is.
    */
   confirmed: boolean
+  /**
+   * When the person removed them, while the relay has not yet ended their share (KV-300);
+   * null otherwise. Only ever set on a confirmed viewer. Listed, as being removed, and
+   * never sent anything.
+   */
+  ending: string | null
 }
 
 /** What the person decided on the approval screen, for a viewer whose pairing confirmed. */
@@ -164,12 +176,33 @@ export interface ViewerStore {
   /**
    * Removes a pending viewer the relay did not confirm, and does nothing for a share id not
    * kept, so settling against the relay can be asked twice. Throws, writing nothing, for a
-   * confirmed one: ending a share is #45's, at the relay as well as here.
+   * confirmed one: ending a share is `end`, then `forget`, at the relay as well as here.
    */
   drop(shareId: string): Promise<void>
+  /**
+   * Marks a confirmed viewer as being removed, written before the relay is asked to end
+   * their share (KV-300): from then on nothing is sealed to them. One already being removed
+   * is given back as it is, nothing written, so a removal can be asked again. Throws,
+   * writing nothing, for a share id that is not a confirmed viewer here.
+   */
+  end(shareId: string): Promise<ApprovedViewer>
+  /**
+   * Takes a viewer being removed off the list, once the relay has ended their share or does
+   * not hold them, and does nothing for a share id not kept, so it can be asked twice.
+   * Throws, writing nothing, for a viewer not being removed: nobody leaves the list
+   * without the relay having been asked first.
+   */
+  forget(shareId: string): Promise<void>
 }
 
-const FILE_VERSION = 1
+/**
+ * The list file's version. 2 (KV-300) adds `ending` to each viewer; a version 1 file reads
+ * with nobody being removed, and is written as version 2 at its next change. A build from
+ * before reads a version 2 file as not its own, and keeps it, rather than send to a viewer
+ * being removed.
+ */
+const FILE_VERSION = 2
+const FILE_VERSIONS_READ: readonly unknown[] = [1, 2]
 
 /**
  * What `toShared` and `shareSet` take for `approved`: grants read from one place. A
@@ -179,6 +212,8 @@ const FILE_VERSION = 1
 export function sharingWith(approved: ApprovedViewer): Viewer {
   // Thrown, not skipped: a caller sealing to a pending viewer has the list wrong (review of #287).
   if (!approved.confirmed) throw new Error('That viewer is not confirmed, so nothing is sent to them.')
+  // Likewise one being removed (KV-300): nothing new from the moment the person said so.
+  if (approved.ending !== null) throw new Error('That viewer is being removed, so nothing is sent to them.')
   return { shareId: approved.shareId, painNote: approved.painNote }
 }
 
@@ -199,7 +234,7 @@ const isTime = (value: unknown): value is string =>
  * rule that moved between builds is no reason to lose who has access (review of #200, and
  * of #287 for the person).
  */
-function viewerIn(value: unknown): ApprovedViewer | null {
+function viewerIn(value: unknown, version: unknown): ApprovedViewer | null {
   if (!isObject(value)) return null
   const { shareId, personId, viewer, name, painNote, approvedAt, confirmed } = value
   if (typeof shareId !== 'string' || shareId === '' || shareId.trim() !== shareId) return null
@@ -208,6 +243,10 @@ function viewerIn(value: unknown): ApprovedViewer | null {
     return null
   }
   if (typeof confirmed !== 'boolean') return null
+  // Version 1 kept nobody being removed; from version 2 it is always written, and only a
+  // confirmed viewer is ever being removed.
+  const ending = version === 1 ? null : value.ending
+  if (ending !== null && !(confirmed && isTime(ending))) return null
   return {
     shareId,
     personId,
@@ -216,6 +255,7 @@ function viewerIn(value: unknown): ApprovedViewer | null {
     painNote,
     approvedAt,
     confirmed,
+    ending,
   }
 }
 
@@ -227,7 +267,7 @@ function overlaps(viewers: readonly ApprovedViewer[]): boolean {
 }
 
 /** The viewers in what a list file's seal opened to, or null when it is not a list. */
-function viewersIn(opened: string): ApprovedViewer[] | null {
+function viewersIn(opened: string, version: unknown): ApprovedViewer[] | null {
   let parsed: unknown
   try {
     parsed = JSON.parse(opened)
@@ -237,7 +277,7 @@ function viewersIn(opened: string): ApprovedViewer[] | null {
   if (!isObject(parsed) || !Array.isArray(parsed.viewers)) return null
   const viewers: ApprovedViewer[] = []
   for (const item of parsed.viewers) {
-    const viewer = viewerIn(item)
+    const viewer = viewerIn(item, version)
     if (viewer === null) return null
     viewers.push(viewer)
   }
@@ -325,7 +365,7 @@ export function createViewerStore(
     } catch {
       return 'unreadable'
     }
-    if (!isObject(file) || file.version !== FILE_VERSION || typeof file.sealed !== 'string') {
+    if (!isObject(file) || !FILE_VERSIONS_READ.includes(file.version) || typeof file.sealed !== 'string') {
       return 'unreadable'
     }
     // Opened only under a key anyone could not seal with (review of #287): with none held
@@ -343,7 +383,7 @@ export function createViewerStore(
       // locked there, and asked again, since nothing here replaces it.
       return cipher.lockedLooksLikeForeign ? 'locked' : 'unreadable'
     }
-    return viewersIn(opened) ?? 'unreadable'
+    return viewersIn(opened, file.version) ?? 'unreadable'
   }
 
   const load = (): Promise<ViewersStatus> => {
@@ -442,6 +482,7 @@ export function createViewerStore(
           painNote,
           approvedAt: now().toISOString(),
           confirmed: false,
+          ending: null,
         }
         await write([...before, added])
         return { ok: true, viewer: copyOf(added) }
@@ -465,6 +506,27 @@ export function createViewerStore(
         if (was === undefined) return
         // Ending a confirmed share is revocation: at the relay as well as here (#45).
         if (was.confirmed) throw new Error('That viewer is confirmed: ending their access is not done here.')
+        await write(before.filter((v) => v !== was))
+      }),
+
+    end: (shareId) =>
+      exclusive(async () => {
+        const before = await changeable()
+        const at = before.findIndex((v) => v.shareId === shareId && v.confirmed)
+        const was = before[at]
+        if (was === undefined) throw new Error('That is not someone on the list of who has access.')
+        if (was.ending !== null) return copyOf(was)
+        const made: ApprovedViewer = { ...was, ending: now().toISOString() }
+        await write(before.map((v, i) => (i === at ? made : v)))
+        return copyOf(made)
+      }),
+
+    forget: (shareId) =>
+      exclusive(async () => {
+        const before = await changeable()
+        const was = before.find((v) => v.shareId === shareId)
+        if (was === undefined) return
+        if (was.ending === null) throw new Error('That viewer is not being removed: the relay is asked first.')
         await write(before.filter((v) => v !== was))
       }),
   }

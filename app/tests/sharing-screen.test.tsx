@@ -19,6 +19,7 @@ import {
   type PairingCloses,
   type PairingResult,
   type PairingShown,
+  type RemoveResult,
   type SetUpResult,
   type SharingStatus,
 } from '../shared/sharing'
@@ -71,6 +72,9 @@ function stand() {
       Promise.resolve({ ok: true, pairing: { step: 'closed', words: 'The pairing was closed.' } }),
     ),
     listSessions: vi.fn<(personId: string) => Promise<SessionRecord[]>>(() => Promise.resolve([])),
+    removeViewer: vi.fn<(shareId: string) => Promise<RemoveResult>>(() =>
+      Promise.resolve({ ok: true, ended: true }),
+    ),
   }
 }
 
@@ -219,6 +223,15 @@ describe('where sharing stands', () => {
 })
 
 describe('who has access', () => {
+  const viewer = (shareId: string, name: string) => ({
+    shareId,
+    personId: PAT.id,
+    name,
+    painNote: false,
+    approvedAt: '2026-12-01T10:00:00.000Z',
+    ending: false,
+  })
+
   it('lists each viewer, whose check-ins, the pain note and since when, and says what it is not', async () => {
     api.sharingAccess.mockResolvedValue({
       known: true,
@@ -229,6 +242,7 @@ describe('who has access', () => {
           name: 'Ana',
           painNote: true,
           approvedAt: '2026-12-01T10:00:00.000Z',
+          ending: false,
         },
         {
           shareId: 's2',
@@ -236,6 +250,7 @@ describe('who has access', () => {
           name: 'Ben',
           painNote: false,
           approvedAt: '2026-12-02T10:00:00.000Z',
+          ending: false,
         },
       ],
     })
@@ -243,10 +258,59 @@ describe('who has access', () => {
     const ana = await screen.findByText(/^Ana:/)
     expect(ana.textContent).toContain("Pat's check-ins, with the pain note, since")
     expect(screen.getByText(/^Ben:/).textContent).toContain('without the pain note')
-    // Until the outbox (#41) and taking access back (#45), the list is no more than a list.
-    expect(screen.getByText(/No check-in is sent to anyone yet/).textContent).toContain(
-      'Taking someone off this list cannot be done from here yet.',
-    )
+    // Until the outbox (#41), the list is no more than a list.
+    expect(screen.getByText(/No check-in is sent to anyone yet/)).toBeTruthy()
+    expect(screen.queryByText(/cannot be done from here yet/)).toBeNull()
+  })
+
+  it('removes a viewer through main, says so, asks again who has access, and keeps the focus on the list (KV-300)', async () => {
+    api.sharingAccess
+      .mockResolvedValueOnce({ known: true, viewers: [viewer('s1', 'Ana')] })
+      .mockResolvedValue({ known: true, viewers: [] })
+    shown()
+    const remove = await screen.findByRole('button', { name: 'Remove Ana…' })
+    remove.focus()
+    fireEvent.click(remove)
+    expect(await screen.findByText('Ana no longer has access.')).toBeTruthy()
+    expect(api.removeViewer).toHaveBeenCalledWith('s1')
+    expect(await screen.findByText('Nobody yet.')).toBeTruthy()
+    expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Who has access' }))
+  })
+
+  it('lists one the relay has not answered for as being removed, never as gone, and asks it again (KV-300)', async () => {
+    api.removeViewer.mockResolvedValueOnce({ ok: true, ended: false })
+    api.sharingAccess
+      .mockResolvedValueOnce({ known: true, viewers: [viewer('s1', 'Ana')] })
+      .mockResolvedValue({ known: true, viewers: [{ ...viewer('s1', 'Ana'), ending: true }] })
+    shown()
+    fireEvent.click(await screen.findByRole('button', { name: 'Remove Ana…' }))
+    expect(await screen.findByText(/Nothing more will be sent to Ana. The relay has not answered yet/)).toBeTruthy()
+    expect(await screen.findByText(/^Ana: being removed/)).toBeTruthy()
+    const again = screen.getByRole('button', { name: 'Finish removing Ana' })
+    expect(again.textContent).toBe('Finish removing')
+    fireEvent.click(again)
+    expect(await screen.findByText('Ana no longer has access.')).toBeTruthy()
+    expect(api.removeViewer).toHaveBeenLastCalledWith('s1')
+  })
+
+  it('says main’s words when nobody was removed, and that it could not ask when the call threw', async () => {
+    api.sharingAccess.mockResolvedValue({ known: true, viewers: [viewer('s1', 'Ana')] })
+    api.removeViewer.mockResolvedValueOnce({ ok: false, words: 'Nobody was removed: it was not confirmed.' })
+    shown()
+    fireEvent.click(await screen.findByRole('button', { name: 'Remove Ana…' }))
+    expect(await screen.findByText('Nobody was removed: it was not confirmed.')).toBeTruthy()
+    api.removeViewer.mockRejectedValueOnce(new Error('no handler'))
+    fireEvent.click(screen.getByRole('button', { name: 'Remove Ana…' }))
+    expect(await screen.findByText(UNREACHABLE)).toBeTruthy()
+  })
+
+  it('lists who has access, and lets a removal start, while the relay cannot be reached (KV-300)', async () => {
+    api.sharingStatus.mockResolvedValue({ step: 'unreachable', address: RELAY, words: 'The relay did not answer.' })
+    api.sharingAccess.mockResolvedValue({ known: true, viewers: [viewer('s1', 'Ana')] })
+    shown()
+    expect(await screen.findByRole('button', { name: 'Remove Ana…' })).toBeTruthy()
+    // No pairing without the relay.
+    expect(screen.queryByText('Pair a phone…')).toBeNull()
   })
 
   it('says nobody when nobody, and says it cannot tell when it cannot, never an empty list', async () => {

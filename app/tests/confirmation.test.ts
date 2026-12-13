@@ -30,9 +30,10 @@ const VIEWER: Confirmation = {
   expiresAt: NOW + 10 * 60 * 1000,
 }
 const KEY: Confirmation = { kind: 'key', ending: 'WXYZ', replacing: null }
+const REMOVAL: Confirmation = { kind: 'removal', person: 'Pat', viewer: 'Ana' }
 
 describe('the dialog', () => {
-  it.each([RELAY, VIEWER, KEY])('refuses by default, by Enter and by Escape alike: %o', (asked) => {
+  it.each([RELAY, VIEWER, KEY, REMOVAL])('refuses by default, by Enter and by Escape alike: %o', (asked) => {
     const { box, answers } = confirmationDialog(asked)
     expect(box.defaultId).toBe(0)
     expect(box.cancelId).toBe(0)
@@ -50,6 +51,20 @@ describe('the dialog', () => {
     const { box } = confirmationDialog(RELAY)
     expect(box.message).toBe('Keep this relay for sharing?')
     expect(box.detail).toContain('\n\nhttps://relay.example\n\n')
+  })
+
+  it('asks before a share ends, keeping sharing by default, and says what removing does and does not do (KV-300)', () => {
+    const { box, answers } = confirmationDialog({ kind: 'removal', person: 'Pat', viewer: 'Ana' })
+    expect(box.message).toBe("Stop sharing Pat's check-ins with Ana?")
+    expect(box.buttons).toEqual(['No, keep sharing', 'Stop sharing'])
+    expect(answers).toEqual(['no', 'yes'])
+    expect(box.detail).toContain('Ana will get nothing new from now on')
+    expect(box.detail).toContain('a phone that never connects again keeps it')
+    expect(box.detail).toContain('Ana is told only that sharing has ended.')
+    expect(confirmationDialog({ kind: 'removal', person: null, viewer: 'Ana' }).box.message).toBe(
+      "Stop sharing this person's check-ins with Ana?",
+    )
+    expect(notConfirmed('removal', 'no')).toBe('Nobody was removed: it was not confirmed.')
   })
 
   it('shows whose check-ins, who, the pain note and the code for an approval', () => {
@@ -184,6 +199,7 @@ describe('each handler asks before it keeps', () => {
   it.each([
     ['sharing:setRelay', 'sharing.setRelay'],
     ['sharing:approve', 'sharing.approve'],
+    ['sharing:remove', 'sharing.remove'],
   ])('%s hands sharing a confirm drawn over the window that asked', (channel, callee) => {
     const { fn, event } = listener(channel)
     const calls = callsIn(fn, callee)
