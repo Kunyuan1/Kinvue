@@ -8,8 +8,10 @@ import {
   RECORD_POLICY,
   UNCOMPARED_POLICY,
   VITALS_POLICY,
+  shareBegan,
   shareSet,
   shareSetStart,
+  shareSince,
   toShared,
   type Policy,
   type Viewer,
@@ -636,6 +638,83 @@ describe('shareSet: what a new viewer is sent (KV-32)', () => {
     expect(shareSetStart([refused(1)], 'test-person')).toBeNull()
     expect(shareSet([refused(1)], 'test-person', VIEWER)).toEqual([])
     expect(shareSet(history(0), 'test-person', VIEWER)).toEqual([])
+  })
+})
+
+describe('shareBegan and shareSince: what a viewer\u2019s stream holds (KV-302)', () => {
+  const on = (day: number, over: Parameters<typeof session>[0] = {}): SessionRecord =>
+    session({
+      id: `d-${day}`,
+      capturedAt: new Date(Date.UTC(2026, 7, 1, 9) + day * 86_400_000).toISOString(),
+      ...over,
+    })
+  const at = (day: number): string => new Date(Date.UTC(2026, 7, 1, 9) + day * 86_400_000).toISOString()
+
+  it('begins where the approval screen said, however many check-ins came after it', () => {
+    // Approved on day 19.5, after twenty usable days: the share began at day 5, as
+    // `shareSetStart` said then. Ten more days later the latest usual begins at day 15,
+    // and the stream still reaches back to day 5.
+    const days = Array.from({ length: 20 }, (_, i) => on(i))
+    const approvedAt = at(19.5)
+    expect(shareBegan(days, 'test-person', approvedAt)).toBe(days[5]!.capturedAt)
+    const later = [...days, ...Array.from({ length: 10 }, (_, i) => on(20 + i))]
+    expect(shareSetStart(later, 'test-person')?.capturedAt).toBe(later[15]!.capturedAt)
+    expect(shareBegan(later, 'test-person', approvedAt)).toBe(days[5]!.capturedAt)
+  })
+
+  it('begins at the approval itself when nothing would have been sent by then', () => {
+    const approvedAt = at(3)
+    expect(shareBegan([], 'test-person', approvedAt)).toBe(approvedAt)
+    expect(shareBegan([on(4), on(5)], 'test-person', approvedAt)).toBe(approvedAt)
+    const seeded = Array.from({ length: 6 }, (_, i) => on(i, { seeded: true, id: `seed-${i}` }))
+    expect(shareBegan(seeded, 'test-person', approvedAt)).toBe(approvedAt)
+  })
+
+  it('reads nothing of a record before it is checked', () => {
+    const broken = { ...on(1, { id: 'broken' }), vitals: null } as unknown as SessionRecord
+    const records = [on(0), broken, null as unknown as SessionRecord, on(2)]
+    expect(shareBegan(records, 'test-person', at(2.5))).toBe(on(0).capturedAt)
+    expect(shareSince(records, 'test-person', VIEWER, at(0)).map((r) => r.id)).toEqual(['d-0', 'd-2'])
+  })
+
+  it('sends this person\u2019s check-ins from then on, oldest first, each as it leaves for the viewer', () => {
+    const records = [
+      on(6, { answers: { painReported: true, painNote: 'knee' } }),
+      on(2),
+      on(4, { vitals: { confidence: 0.2 } }),
+      on(5, { id: 'someone-else' }),
+      on(7, { seeded: true, id: 'seed-7' }),
+    ]
+    records[3]!.personId = 'another-person'
+    const sent = shareSince(records, 'test-person', VIEWER, at(3))
+    // The refused capture is sent, as the history is (KV-100); nobody else\u2019s, and no demo day.
+    expect(sent.map((r) => r.id)).toEqual(['d-4', 'd-6'])
+    expect(sent[1]).toEqual(toShared(records[0]!, VIEWER))
+    expect(sent[1]!.answers.painNote).toBeUndefined()
+    expect(shareSince(records, 'test-person', WITH_NOTE, at(3))[1]!.answers.painNote).toBe('knee')
+    expect(sent.every((r) => r.personId === 'share-7f3a')).toBe(true)
+  })
+
+  it('includes a check-in taken at the very moment it began, and none before', () => {
+    const records = [on(1), on(2), on(3)]
+    expect(shareSince(records, 'test-person', VIEWER, on(2).capturedAt).map((r) => r.id)).toEqual([
+      'd-2',
+      'd-3',
+    ])
+  })
+
+  it('sends the demo nothing, and refuses a viewer with no share id', () => {
+    expect(shareSince([on(1)], DEMO_PERSON_ID, VIEWER, at(0))).toEqual([])
+    expect(() => shareSince([on(1)], 'test-person', { ...VIEWER, shareId: '' }, at(0))).toThrow()
+  })
+
+  it('gives a new viewer\u2019s stream exactly the history the approval chose', () => {
+    // Filled the moment after approval, the stream holds `shareSet`: the two are one choice.
+    const days = Array.from({ length: 20 }, (_, i) => on(i))
+    const approvedAt = at(19.5)
+    expect(shareSince(days, 'test-person', VIEWER, shareBegan(days, 'test-person', approvedAt))).toEqual(
+      shareSet(days, 'test-person', VIEWER),
+    )
   })
 })
 

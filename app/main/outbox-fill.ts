@@ -1,0 +1,116 @@
+import type { SessionRecord } from '@kinvue/core/session/types'
+import { shareBegan, shareSince } from '@kinvue/core/share'
+import { checkInMessage } from '@kinvue/core/sync/message'
+import { sharingWith, type ViewerStore } from './device-viewers'
+import type { OutboxStatus, OutboxStore } from './outbox'
+
+/**
+ * Filling the outbox (KV-302): each viewer still sent to is given, in their stream, every
+ * check-in they are missing. Its own module, free of Electron, so who is given what is
+ * tested in plain node.
+ *
+ * - **Who is sent to: `confirmed && ending === null`**, read off the list, never by catching
+ *   `sharingWith`'s refusal (KV-300). Anyone else's stream is dropped: a viewer being
+ *   removed is never sent what waits in it, so it is not kept either.
+ * - **What: `shareSince`, from when their share began.** A viewer approved a moment ago and
+ *   one whose stream has run for months are filled by one rule, and `toShared` decides
+ *   every record of it (#37).
+ * - **Never waited on, and safe to run twice.** It runs after a check-in is saved, after a
+ *   restore, after the list of who has access changes and when the app starts. The stream
+ *   keeps which check-ins it was given, so a pass that finds nothing new writes nothing; a
+ *   pass that fails leaves the outbox as it was, and the next one gives what this did not.
+ *   A check-in's own reply never waits for it: the person in front of the camera is not
+ *   kept waiting for a caregiver (#41).
+ */
+
+export interface FillSteps {
+  viewers: Pick<ViewerStore, 'load' | 'list'>
+  outbox: OutboxStore
+  /** One person's check-ins, as the history hands them over. */
+  sessions(personId: string): Promise<SessionRecord[]>
+  /** A viewer's stream that could not be filled, or a pass that could not run: said, not thrown. */
+  failed(err: unknown): void
+}
+
+/** What one pass did: how many check-ins it gave, or why it gave none. */
+export type Filled = { given: number } | { skipped: 'list' | Exclude<OutboxStatus, 'ready'> }
+
+/**
+ * One pass. Throws only when the streams of viewers no longer sent to could not be
+ * dropped; a viewer whose stream could not be filled is told to `failed`, and the rest are
+ * still filled.
+ */
+export async function fillOnce(steps: FillSteps): Promise<Filled> {
+  await steps.viewers.load()
+  // Not told who has access: nothing is given, and nothing dropped.
+  const list = steps.viewers.list()
+  if (list === null) return { skipped: 'list' }
+  const standing = await steps.outbox.load()
+  if (standing !== 'ready') return { skipped: standing }
+  const sentTo = list.filter((v) => v.confirmed && v.ending === null)
+  await steps.outbox.keepOnly(sentTo.map((v) => v.shareId))
+  const streams = steps.outbox.streams() ?? []
+  let given = 0
+  for (const v of sentTo) {
+    try {
+      const records = await steps.sessions(v.personId)
+      // A stream keeps the day it began; only a new one works it out.
+      const from =
+        streams.find((s) => s.shareId === v.shareId)?.from ??
+        shareBegan(records, v.personId, v.approvedAt)
+      const items = shareSince(records, v.personId, sharingWith(v), from).map((r) => ({
+        id: r.id,
+        message: checkInMessage(r),
+      }))
+      given += await steps.outbox.give({ shareId: v.shareId, key: v.viewer.key }, from, items)
+    } catch (err) {
+      steps.failed(err)
+    }
+  }
+  return { given }
+}
+
+/**
+ * Passes one at a time, and never one too few: a fill asked for while a pass runs gets a
+ * pass that starts after it — the running one may have read the history before the
+ * check-in that asked was saved — and every fill asked for meanwhile shares that one. The
+ * promise is of that pass, and never rejects.
+ */
+export function createOutboxFiller(steps: FillSteps): { fill(): Promise<void> } {
+  let tail: Promise<void> = Promise.resolve()
+  let waiting: Promise<void> | null = null
+  const pass = async (): Promise<void> => {
+    waiting = null
+    try {
+      await fillOnce(steps)
+    } catch (err) {
+      steps.failed(err)
+    }
+  }
+  return {
+    fill() {
+      if (waiting !== null) return waiting
+      const next = tail.then(pass)
+      waiting = next
+      tail = next
+      return next
+    },
+  }
+}
+
+/**
+ * `store`, telling `changed` after each change that decides who is sent to: a viewer
+ * confirmed, being removed, or taken off the list. Sharing (`sharing.ts`) makes those
+ * changes on the screen's calls and while settling against the relay, so the outbox hears
+ * of each wherever it was made, not only from the handlers that happen to make it.
+ */
+export function tellingOnChange(store: ViewerStore, changed: () => void): ViewerStore {
+  const then =
+    <A extends unknown[], R>(change: (...args: A) => Promise<R>) =>
+    async (...args: A): Promise<R> => {
+      const made = await change(...args)
+      changed()
+      return made
+    }
+  return { ...store, confirm: then(store.confirm), end: then(store.end), forget: then(store.forget) }
+}
