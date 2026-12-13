@@ -778,7 +778,9 @@ them checkable:
     closed or ends;
   - **asking where things stand**: whether the relay knows this computer, and which
     viewers it holds.
-  - **a viewer removed** (KV-300): their public key, so the relay ends their share.
+  - **a viewer removed** (KV-300): their public key, so the relay ends their share, and
+    then, if the relay says it holds no such viewer, its list of viewers is asked to be
+    sure.
 
   **No check-in, reading, answer, name or pain note is sent.** The viewer's name and
   whether they get the pain note are kept on this computer, sealed like the history.
@@ -786,7 +788,7 @@ them checkable:
   open them, and only to viewers on the list. The relay is the household's own (KV-35).
   Nobody else's sees any of this. Three steps are confirmed in a window the main process
   draws, which the page cannot answer (KV-296, KV-300): keeping a relay, approving a
-  viewer, and removing one.
+  viewer, and removing one (or taking one off the list without the relay).
   Approving is the cared-for person's decision, made at this computer. One screen shows
   them, before anything is kept, what the viewer will see, whether the pain note is
   shared (off unless chosen), and the date the viewer's history would reach back to.
@@ -799,12 +801,16 @@ them checkable:
   what is waiting for them and tells their phone only that sharing has ended. What their
   phone already holds is deleted the next time it connects, and a phone that never
   connects again keeps it: removal cannot reach into a device that stays away. If the
-  relay cannot be reached, the viewer is listed as *being removed*, never as gone, and
-  the relay is asked again each time sharing is opened.
+  relay has not ended the share, the viewer is listed as *being removed*, never as gone,
+  and the relay is asked again each time sharing is opened. If the relay is gone for good,
+  someone being removed can be taken off the list without it, confirmed in the same kind
+  of window, which says what that leaves. Removing works whatever step sharing is at,
+  including where it is no longer offered.
 
   One limit, said on the screen too: **sharing is offered only where one person takes
   readings.** Anyone else who uses the computer can still approve or remove a phone,
-  until there is a lock of each person's own (T2).
+  until there is a lock of each person's own (T2). Removing stays possible where sharing
+  is no longer offered, so a viewer can always be taken away.
 
 These describe the app **as it is today**. Sharing now sets up who would see check-ins,
 but sends none. The change that makes check-ins leave (#41) rewrites this section again,

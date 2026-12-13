@@ -2574,7 +2574,8 @@ answer carries a viewer's key.
     which decides whose vendor account is told when each reading runs (T10). Not enrolling,
     opening or closing a pairing, or forgetting the key: none of them sends anywhere new.
     Since KV-300 also removing a viewer, which sends nowhere new but is T2's harm if the
-    page can do it alone.
+    page can do it alone, and taking someone being removed off the list without the relay
+    (review of #301).
   - **What it shows is main's own copy of what will be kept**, never the page's request
     repeated: the relay's origin as parsed; for an approval, the person's name from the
     history, the viewer's name as the list will keep it (normalised, and through
@@ -2672,24 +2673,47 @@ asked it to.
 - **Marked before the relay is asked.** Once confirmed, the viewer is kept as *being
   removed* (`ending`, the time it was confirmed; the list's file is version 2, and
   version 1 is read as nobody being removed), and `sharingWith` refuses them, so nothing
-  more is sealed to them even if the relay never answers. Then the relay is asked; a 204,
-  or a 404 because it no longer holds them, takes them off the list. Anything else leaves
-  them being removed.
+  more is sealed to them even if the relay never answers. Then the relay is asked; a 204
+  takes them off the list. **A 404 alone does not** (review of #301): the relay sends one
+  for a route it does not have too, and so can a proxy in front of it, so it is checked
+  against the relay's own list of viewers (`GET /v1/deliveries`, read whole or not at all),
+  and only a list without them takes them off. Anything else leaves them being removed,
+  and so does anything that fails once they are marked: it is said as being removed, never
+  as nobody removed.
 - **Never shown as gone before it is.** One being removed is listed as such, with a way to
   finish it, and settled each time sharing is asked where it stands, with the pending
   ones (KV-290): still listed at the relay is asked to end again, no longer listed is
-  taken off. Who has access is read, and removal offered, while the relay cannot be
-  reached too, since marking needs no relay.
+  taken off. Who has access is read, and removal offered, whatever step sharing is at.
+- **Gated on what removing needs, not on everything setting up does** (review of #301;
+  decided 2026-12-13). Marking needs only the list; asking the relay, the keys and an
+  address this build accepts. A history that will not open, a second person added since
+  sharing was set up, or an address kept by another build stops setting up, and does not
+  stop removing. Revoking is the direction that fails safe, and #31 makes it immediate with
+  nobody's sign-off: a viewer who is the danger (T1) must not stay because of a gate
+  removing does not need. The strict gate would not have answered T2 either, since
+  presence is enough wherever sharing is offered; the dialog is what stops the page doing
+  it alone.
+- **A way out when the relay is gone for good** (review of #301). Someone being removed
+  can be taken off the list without the relay, in a dialog main draws that names the relay
+  and the day they were removed, says that a relay still running leaves their phone able
+  to collect what waited there and untold that sharing ended, and defaults to keeping on
+  asking. Without it, a relay that never answers again would hold the device to it: the
+  address cannot change while anyone is listed. Nothing is decided by time on its own.
 - **What it cannot do, said in the dialog and the README:** a phone that never connects
   again keeps what it holds (#31's limit), and the removed viewer is told only that
   sharing ended (`410`, the relay's). Deleting the copy on the phone at its next contact
-  is the caregiver's client's (#42).
+  is the caregiver's client's: #42's scope carries it as a box of its own, so the client
+  cannot ship without keeping the promise the dialog makes.
+- **For #41:** `sharingWith` refuses one being removed, so the outbox's loop must choose
+  its viewers by `confirmed && ending === null`, never by catching that refusal.
 - **Seen in the built app** against a local relay, with stand-in phones: a refusal kept
   the viewer; a removal with the relay stopped listed them as being removed and said so;
   opening sharing once the relay was back finished it, and the phone was then answered
-  `410`; and a removal with the relay up took the viewer off at once.
+  `410`; and a removal with the relay up took the viewer off at once. The review's changes
+  were checked in tests, not in the built app.
 - **Not here:** a removed viewer the relay lists again after it is restored from an older
   backup (T21's reconciliation): once taken off the list, the device no longer knows them.
+  The same holds for someone taken off without the relay, which the dialog says.
 
 ### The caregiver's client (KV-34)
 
@@ -3652,7 +3676,7 @@ to check a card against. Integrity is protected as deliberately as confidentiali
 | # | Threat | From whom | Mitigation | Owner | Status |
 |---|---|---|---|---|---|
 | T1 | A viewer uses legitimate access to watch or control the person | **A remote viewer who is the danger** | What #31 keeps as defence: the person sees who looks and how often, from a record the viewer cannot alter (what the relay delivered, not the viewer's own report); removal is immediate and silent; viewers cannot see each other. Coerced consent cannot be detected — a limit. Presence at the device is **not** a defence here: see T2. **Two limits on that record, from the relay as built:** a fetch captured in the five minutes before the relay restarts can be replayed once after it (`relay/server.ts`: nonces are held in memory). What was already handed over is kept in the file (KV-224), so the replay records nothing unless envelopes arrived in between; when they did, it records a fetch at a time the viewer did not fetch, and the viewer's own fetch of those envelopes later may go unrecorded, so one look in the history can be at the wrong time and #40 shows the history as close, not exact; and a relay run by a viewer lets that viewer alter what it records about them (KV-35's scope, above), so where one does, the person is told at the device that the history is no defence against that viewer. | #31, #40, #45 | Decided, until T2 is closed; the record's two limits for #40 to word |
-| T2 | Someone at the check-in device acts with its authority: approves their own phone, revokes the viewer who might notice, and — removal being silent — leaves that viewer told only that sharing ended | **A household member who is the danger**, at a shared computer | Approval and revocation need only presence at the device, so until there is a lock on the sharing screen, separate from the check-in itself, the model assumes the device is the person's (#31's first limit). The recovery card's mass revocation needs no presence at all, which is why its use is delayed and announced (T14). **Built so far (KV-290):** sharing is not offered on a computer more than one person takes readings on — the shared computer this row is about — so where it is offered, one person takes readings there, and anyone else who uses it still has its authority. A person cannot be removed while anyone can see their check-ins, so removing them cannot leave shares nobody's screen can end. **Since KV-300**, removing a viewer is confirmed in a dialog main draws, so code in the page cannot end a share on its own; anyone at the computer still can. | #40, #290, #300 | **Gap → #40**; withheld where more than one person takes readings (KV-290) |
+| T2 | Someone at the check-in device acts with its authority: approves their own phone, revokes the viewer who might notice, and — removal being silent — leaves that viewer told only that sharing ended | **A household member who is the danger**, at a shared computer | Approval and revocation need only presence at the device, so until there is a lock on the sharing screen, separate from the check-in itself, the model assumes the device is the person's (#31's first limit). The recovery card's mass revocation needs no presence at all, which is why its use is delayed and announced (T14). **Built so far (KV-290):** sharing is not offered on a computer more than one person takes readings on — the shared computer this row is about — so where it is offered, one person takes readings there, and anyone else who uses it still has its authority. A person cannot be removed while anyone can see their check-ins, so removing them cannot leave shares nobody's screen can end. **Since KV-300**, removing a viewer is confirmed in a dialog main draws, so code in the page cannot end a share on its own; anyone at the computer still can, and removing is not withheld where more than one person takes readings, because the viewer who is the danger (T1) must be removable (review of #301). | #40, #290, #300 | **Gap → #40**; withheld where more than one person takes readings (KV-290) |
 | T3 | The relay's contents read in a breach, or by its operator | Outside attacker; the operator | End-to-end encryption: each envelope sealed per viewer, so the relay holds nothing it can read; the pairing code derived from all four public keys, so a key substituted at pairing is caught — without it the seal protects nothing (KV-33) — and from two random values committed before they are revealed, so a relay in the middle gets one guess in a million at it per pairing the household opens (KV-276). A miss need not show: the relay learns it from the viewer's reveal first and can stall the pairing instead, so the device's pairing closes a stall, or a reveal that does not match its commitment, by itself (KV-283); codes that differ it closes when the person says so, and #40's screen says each (review of #279). The same comparison catches a stranger who joined the pairing first, and only if it is made against the screen of the viewer who was meant to join (T18). Retention limits and operator access are policy, not controls, against this actor. No forward secrecy: envelopes archived now are readable by whoever later takes a viewer's key (T5). Encrypted, restore-tested backups; logs with no health data. | #33, #39, #40, #46, #283 | Decided; the relay built (#39), and the device's pairing (KV-283); #40 to show it, #46 to operate |
 | T4 | The relay infers behaviour from metadata it must hold even under end-to-end encryption: when check-ins arrive, who shares with whom, and **when each viewer fetched** — the access history #31 takes from it | The operator; whoever breaches it | Ciphertext kept until fetched, at most 14 days; delivery records for #31's 30-day access window only, then deleted; no analytics (KV-33). **These limits are enforced by the relay, which is this row's adversary**: an operator who kept more is undetectable from either device. Arrival timing and the pairing graph remain visible — a limit; sending on a schedule rather than at capture time is noted, not required. | #33, #39 | Decided as policy, enforced by the relay (#39); a limit against the operator |
 | T5 | A caregiver's phone is lost or stolen with shared check-ins on it | Whoever finds it | The client opens only after the phone's own authentication — an app lock, its own plugin — and its keys are held in the phone's Keychain or Keystore (KV-34); the person can revoke that viewer from the check-in device (#45; the device's half built in KV-300). A device offline after revocation keeps its copy until it connects — a limit. With no forward secrecy (KV-33), the phone's key also opens any envelopes an attacker archived from the relay. | #34, #42, #45, #179 | Decided; #42 to build; two limits stand |

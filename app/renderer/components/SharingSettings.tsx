@@ -10,6 +10,7 @@ import {
   type PairingCloses,
   type PairingResult,
   type PairingShown,
+  type ForgetResult,
   type RemoveResult,
   type SetUpResult,
   type SharingStatus,
@@ -101,9 +102,10 @@ export default function SharingSettings({ people }: { people: PersonShown[] }) {
     // its own: sharing was reached, even if one of them was not.
     let nowAccess: AccessNow | null = null
     let held: PairingShown | null = null
-    // Who has access is read while the relay cannot be reached too, so a removal can be
-    // started then (KV-300): it is kept as being removed until the relay answers.
-    if (next.step === 'unreachable') nowAccess = await readAccess()
+    // Who has access is read whatever the step (KV-300; review of #301): removing needs
+    // only the list, so someone can be removed while the relay cannot be reached, its
+    // address is refused, or sharing is not offered here any more.
+    if (next.step !== 'ready') nowAccess = await readAccess()
     if (next.step === 'ready') {
       ;[nowAccess, held] = await Promise.all([
         readAccess(),
@@ -192,6 +194,12 @@ export default function SharingSettings({ people }: { people: PersonShown[] }) {
               />
             </>
           )}
+          {status.step !== 'ready' &&
+            status.step !== 'unreachable' &&
+            access?.known === true &&
+            access.viewers.length > 0 && (
+              <Access access={access} people={people} onChanged={onAdded} />
+            )}
           {status.step === 'not-enrolled' && (
             <SetUpField
               label="Enrolment token"
@@ -290,9 +298,15 @@ const removedWords = (name: string, result: RemoveResult): string =>
     ? result.words
     : result.ended
       ? `${name} no longer has access.`
-      : `Nothing more will be sent to ${name}. The relay has not answered yet, so ${name} is ` +
-        'listed as being removed until it does; this computer asks it again each time sharing ' +
-        'is opened.'
+      : // "Has not ended", not "has not answered": it may have answered with a refusal
+        // (review of #301).
+        `Nothing more will be sent to ${name}. The relay has not ended their share yet, so ` +
+        `${name} is listed as being removed until it does; this computer asks it again each ` +
+        'time sharing is opened.'
+
+/** What taking someone off without the relay came to (review of #301). */
+const forgottenWords = (name: string, result: ForgetResult): string =>
+  result.ok ? `${name} is off this list. The relay did not confirm that their share ended.` : result.words
 
 /**
  * Who has access, or that this computer cannot tell: never an empty list in its place
@@ -300,8 +314,10 @@ const removedWords = (name: string, result: RemoveResult): string =>
  * more than it is.
  *
  * Each viewer can be removed (KV-300, #45). Main asks the person first, in a window of its
- * own, then the relay; one the relay has not answered is listed as being removed, never as
- * gone, with a way to finish it, which asks the person nothing more.
+ * own, then the relay; one the relay has not ended is listed as being removed, never as
+ * gone, with a way to finish it, which asks the person nothing more, and a way to take them
+ * off without the relay, asked in main's window too, for a relay gone for good (review of
+ * #301).
  */
 function Access({
   access,
@@ -323,13 +339,14 @@ function Access({
     return person === undefined ? "someone's" : whose(person)
   }
 
-  const remove = async (shareId: string, name: string): Promise<void> => {
+  /** Runs one of the list's steps, says what it came to, and reads the list again. */
+  const run = async (step: () => Promise<string>): Promise<void> => {
     setBusy(true)
     setSaid(null)
     try {
-      setSaid(removedWords(name, await window.kinvue.removeViewer(shareId)))
+      setSaid(await step())
     } catch (e) {
-      console.error('Could not ask to remove a viewer.', e)
+      console.error('Could not ask to change who has access.', e)
       setSaid(UNREACHABLE)
     } finally {
       setBusy(false)
@@ -352,7 +369,8 @@ function Access({
             <li key={v.shareId} className="flex flex-wrap items-center gap-x-3 gap-y-1">
               {v.ending ? (
                 <span>
-                  {v.name}: being removed. Nothing is sent to them; the relay has not answered yet.
+                  {v.name}: being removed. Nothing is sent to them; the relay has not ended their
+                  share yet.
                 </span>
               ) : (
                 <span>
@@ -368,7 +386,9 @@ function Access({
               <button
                 type="button"
                 disabled={busy}
-                onClick={() => void remove(v.shareId, v.name)}
+                onClick={() =>
+                  void run(async () => removedWords(v.name, await window.kinvue.removeViewer(v.shareId)))
+                }
                 // Not "Ask the relay again", which the status beside it says while the relay
                 // cannot be reached: two buttons alike would be two things to tell apart (seen
                 // in the built app).
@@ -377,6 +397,19 @@ function Access({
               >
                 {v.ending ? 'Finish removing' : 'Remove…'}
               </button>
+              {v.ending && (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() =>
+                    void run(async () => forgottenWords(v.name, await window.kinvue.forgetViewer(v.shareId)))
+                  }
+                  aria-label={`Take ${v.name} off this list without the relay…`}
+                  className={BUTTON}
+                >
+                  Take off this list…
+                </button>
+              )}
             </li>
           ))}
         </ul>

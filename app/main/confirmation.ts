@@ -55,6 +55,12 @@ export type Confirmation =
    */
   | { kind: 'removal'; person: string | null; viewer: string }
   /**
+   * Someone being removed, taken off the list without the relay having ended their share
+   * (review of #301): the way out when it is gone for good. `relay`, its address as kept,
+   * if it opens; `since`, the day the removal was confirmed, already named.
+   */
+  | { kind: 'forget'; viewer: string; relay: string | null; since: string }
+  /**
    * A SmartSpectra key, by its last four characters: the field it is typed in hides it.
    * `replacing`, the ending of the key in use now, if there is one (review of #297).
    */
@@ -187,6 +193,22 @@ export function confirmationDialog(asked: Confirmation): ConfirmationDialog {
         ],
       )
     }
+    case 'forget': {
+      const at = asked.relay === null ? '' : ` at ${asked.relay}`
+      return dialog(
+        `Take ${asked.viewer} off this list without the relay?`,
+        `The relay${at} has not ended ${asked.viewer}'s share since you removed them on ` +
+          `${asked.since}. Nothing is sent to ${asked.viewer} either way.\n\n` +
+          `If that relay still runs, ${asked.viewer}'s phone can still collect what was ` +
+          'waiting for them there, and is not told that sharing has ended. Once they are off ' +
+          'this list, this computer cannot ask that relay to end it again.\n\n' +
+          'Do this only if the relay is gone for good, or to move to a new one.',
+        [
+          ['No, keep asking the relay', 'no'],
+          ['Take them off', 'yes'],
+        ],
+      )
+    }
     case 'key':
       return dialog(
         'Keep this SmartSpectra key?',
@@ -214,6 +236,7 @@ const WHAT: Record<Confirmation['kind'], string> = {
   relay: 'The relay was not kept',
   viewer: 'Nobody was given access',
   removal: 'Nobody was removed',
+  forget: 'Nobody was taken off the list',
   key: 'The key was not kept',
 }
 

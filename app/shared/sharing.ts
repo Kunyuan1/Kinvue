@@ -116,5 +116,11 @@ export function dayOf(at: { capturedAt: string; timeZone?: string }): string {
  */
 export type RemoveResult = { ok: true; ended: boolean } | { ok: false; words: string }
 
+/**
+ * Taking someone being removed off the list without the relay (review of #301): done, or
+ * why not, in words.
+ */
+export type ForgetResult = { ok: true } | { ok: false; words: string }
+
 /** A step of setting up that may be refused in words. */
 export type SetUpResult = { ok: true; status: SharingStatus } | { ok: false; words: string }

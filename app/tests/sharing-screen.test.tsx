@@ -19,6 +19,7 @@ import {
   type PairingCloses,
   type PairingResult,
   type PairingShown,
+  type ForgetResult,
   type RemoveResult,
   type SetUpResult,
   type SharingStatus,
@@ -75,6 +76,7 @@ function stand() {
     removeViewer: vi.fn<(shareId: string) => Promise<RemoveResult>>(() =>
       Promise.resolve({ ok: true, ended: true }),
     ),
+    forgetViewer: vi.fn<(shareId: string) => Promise<ForgetResult>>(() => Promise.resolve({ ok: true })),
   }
 }
 
@@ -284,13 +286,38 @@ describe('who has access', () => {
       .mockResolvedValue({ known: true, viewers: [{ ...viewer('s1', 'Ana'), ending: true }] })
     shown()
     fireEvent.click(await screen.findByRole('button', { name: 'Remove Ana…' }))
-    expect(await screen.findByText(/Nothing more will be sent to Ana. The relay has not answered yet/)).toBeTruthy()
+    expect(await screen.findByText(/Nothing more will be sent to Ana. The relay has not ended their share yet/)).toBeTruthy()
     expect(await screen.findByText(/^Ana: being removed/)).toBeTruthy()
     const again = screen.getByRole('button', { name: 'Finish removing Ana' })
     expect(again.textContent).toBe('Finish removing')
     fireEvent.click(again)
     expect(await screen.findByText('Ana no longer has access.')).toBeTruthy()
     expect(api.removeViewer).toHaveBeenLastCalledWith('s1')
+  })
+
+  it('offers taking one being removed off without the relay, through main, and says what it left (review of #301)', async () => {
+    api.sharingAccess
+      .mockResolvedValueOnce({ known: true, viewers: [{ ...viewer('s1', 'Ana'), ending: true }] })
+      .mockResolvedValue({ known: true, viewers: [] })
+    shown()
+    fireEvent.click(await screen.findByRole('button', { name: 'Take Ana off this list without the relay…' }))
+    expect(await screen.findByText('Ana is off this list. The relay did not confirm that their share ended.')).toBeTruthy()
+    expect(api.forgetViewer).toHaveBeenCalledWith('s1')
+    expect(api.removeViewer).not.toHaveBeenCalled()
+    expect(await screen.findByText('Nobody yet.')).toBeTruthy()
+  })
+
+  it('offers taking off without the relay only for one being removed, and says a refusal in main’s words', async () => {
+    api.sharingAccess.mockResolvedValue({
+      known: true,
+      viewers: [viewer('s1', 'Ana'), { ...viewer('s2', 'Ben'), ending: true }],
+    })
+    api.forgetViewer.mockResolvedValueOnce({ ok: false, words: 'Nobody was taken off the list: it was not confirmed.' })
+    shown()
+    expect(await screen.findByRole('button', { name: 'Take Ben off this list without the relay…' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: /Take Ana off/ })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Take Ben off this list without the relay…' }))
+    expect(await screen.findByText('Nobody was taken off the list: it was not confirmed.')).toBeTruthy()
   })
 
   it('says main’s words when nobody was removed, and that it could not ask when the call threw', async () => {
@@ -311,6 +338,25 @@ describe('who has access', () => {
     expect(await screen.findByRole('button', { name: 'Remove Ana…' })).toBeTruthy()
     // No pairing without the relay.
     expect(screen.queryByText('Pair a phone…')).toBeNull()
+  })
+
+  it.each([
+    { step: 'not-offered', why: 'more-than-one', words: 'More than one person takes readings here.' },
+    { step: 'will-not-open', words: 'The relay address was kept by another build.' },
+  ] as const)('lists who has access, with Remove, where sharing is $step (review of #301)', async (status) => {
+    api.sharingStatus.mockResolvedValue(status)
+    api.sharingAccess.mockResolvedValue({ known: true, viewers: [viewer('s1', 'Ana')] })
+    shown()
+    fireEvent.click(await screen.findByRole('button', { name: 'Remove Ana…' }))
+    expect(await screen.findByText('Ana no longer has access.')).toBeTruthy()
+    expect(api.removeViewer).toHaveBeenCalledWith('s1')
+  })
+
+  it('draws no list where sharing is not set up and nobody is on it', async () => {
+    api.sharingStatus.mockResolvedValue({ step: 'no-relay' })
+    shown()
+    expect(await screen.findByText("The relay's address")).toBeTruthy()
+    expect(screen.queryByRole('heading', { name: 'Who has access' })).toBeNull()
   })
 
   it('says nobody when nobody, and says it cannot tell when it cannot, never an empty list', async () => {

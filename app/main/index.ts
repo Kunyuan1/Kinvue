@@ -71,6 +71,7 @@ import type {
   AccessNow,
   ApproveResult,
   RemoveResult,
+  ForgetResult,
   PairingResult,
   PairingShown,
   SetUpResult,
@@ -808,6 +809,12 @@ function registerIpc(
   handle(
     "sharing:remove",
     (event, shareId: unknown): Promise<RemoveResult> => sharing.remove(shareId, confirmIn(event)),
+  );
+  // Review of #301: taking someone being removed off the list without the relay, the way
+  // out when it is gone for good, confirmed in the same dialog.
+  handle(
+    "sharing:forget",
+    (event, shareId: unknown): Promise<ForgetResult> => sharing.forget(shareId, confirmIn(event)),
   );
 }
 

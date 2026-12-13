@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -216,6 +216,7 @@ async function setUp(
     setRelay: (typed: unknown, c: Confirm = confirm) => made.setRelay(typed, c),
     approve: (approval: unknown, c: Confirm = confirm) => made.approve(approval, c),
     remove: (asked: unknown, c: Confirm = confirm) => made.remove(asked, c),
+    forget: (asked: unknown, c: Confirm = confirm) => made.forget(asked, c),
   }
   return { sharing, keys, viewers, address, r, p, paths, os, counted, asked, answer }
 }
@@ -369,7 +370,7 @@ describe('setting up', () => {
       await writeFile(u.paths[file], await readFile(t.paths[file], 'utf8'))
     }
     const status = await u.sharing.status()
-    expect(status).toMatchObject({ step: 'will-not-open', words: expect.stringMatching(/access has to end first/) })
+    expect(status).toMatchObject({ step: 'will-not-open', words: expect.stringMatching(/Remove them first/) })
     expect(status).not.toMatchObject({ words: expect.stringMatching(/Set the relay's address again/) })
     expect(await u.sharing.setRelay(RELAY)).toMatchObject({ ok: false })
   })
@@ -817,6 +818,39 @@ describe('removing a viewer (KV-300, #45)', () => {
     expect(t.viewers.list()).toEqual([])
   })
 
+  it('keeps them being removed on a 404 the relay’s own list does not bear out (review of #301)', async () => {
+    // A route it does not have, or a proxy in front of it: not the relay saying it holds nobody.
+    const t = await withAna()
+    t.r.ends = 404
+    const asked = t.r.deliveriesAsked
+    expect(await t.sharing.remove(t.ana.shareId)).toEqual({ ok: true, ended: false })
+    expect(t.r.deliveriesAsked).toBe(asked + 1)
+    expect(t.viewers.list()).toMatchObject([{ name: 'Ana', ending: expect.any(String) }])
+    // Nor when that list cannot be read.
+    t.r.holds = null
+    expect(await t.sharing.remove(t.ana.shareId)).toEqual({ ok: true, ended: false })
+    expect(t.viewers.list()).toMatchObject([{ name: 'Ana' }])
+  })
+
+  it('says a failure after the mark as being removed, never as nobody removed (review of #301)', async () => {
+    // The signer failing, as a locked key would make it.
+    const t = await withAna()
+    t.r.onEnd = () => {
+      throw new Error('The key is locked.')
+    }
+    expect(await t.sharing.remove(t.ana.shareId)).toEqual({ ok: true, ended: false })
+    expect(t.viewers.list()).toMatchObject([{ name: 'Ana', ending: expect.any(String) }])
+    // The list not written after the relay ended the share: still being removed, and the
+    // next status finds the relay no longer holds them.
+    t.r.onEnd = () => undefined
+    const forget = vi.spyOn(t.viewers, 'forget').mockRejectedValueOnce(new Error('The disk is full.'))
+    expect(await t.sharing.remove(t.ana.shareId)).toEqual({ ok: true, ended: false })
+    expect(t.r.holds).toEqual([])
+    forget.mockRestore()
+    await t.sharing.status()
+    expect(t.viewers.list()).toEqual([])
+  })
+
   it('removes nobody, and asks the relay nothing, on anything but yes', async () => {
     for (const says of ['no', 'timed-out', 'not-shown'] as const) {
       const t = await withAna()
@@ -860,6 +894,97 @@ describe('removing a viewer (KV-300, #45)', () => {
     const u = await setUp()
     expect(await u.sharing.remove(t.ana.shareId)).toMatchObject({ ok: false })
     expect(t.r.ended).toEqual([])
+  })
+
+  describe('gated on what removing needs, not on everything setting up does (review of #301)', () => {
+    it('removes with a second person added since sharing was set up', async () => {
+      const people = [PERSON]
+      const t = await withAna({ people })
+      people.push(SECOND)
+      expect(await t.sharing.status()).toMatchObject({ step: 'not-offered', why: 'more-than-one' })
+      expect(await t.sharing.remove(t.ana.shareId)).toEqual({ ok: true, ended: true })
+      expect(t.asked.at(-1)).toEqual({ kind: 'removal', person: 'Pat', viewer: 'Ana' })
+      expect(t.viewers.list()).toEqual([])
+    })
+
+    it('removes when the history will not open, naming nobody in the dialog', async () => {
+      let opens = true
+      const people = (() =>
+        opens
+          ? Promise.resolve([{ id: PERSON, name: 'Pat' }])
+          : Promise.reject(new Error('not this key'))) as unknown as () => Promise<never>
+      const t = await withAna({ people })
+      opens = false
+      expect(await t.sharing.remove(t.ana.shareId)).toEqual({ ok: true, ended: true })
+      expect(t.asked.at(-1)).toEqual({ kind: 'removal', person: null, viewer: 'Ana' })
+    })
+
+    it('marks one at a relay whose address this build refuses, asking it nothing', async () => {
+      const t = await withAna()
+      await writeFile(
+        t.paths.relay,
+        JSON.stringify({ version: 1, sealed: t.os.seal(JSON.stringify({ address: 'http://relay.example' })) }),
+      )
+      const u = await setUp({ os: t.os })
+      for (const file of ['keys', 'viewers', 'relay'] as const) {
+        await writeFile(u.paths[file], await readFile(t.paths[file], 'utf8'))
+      }
+      expect(await u.sharing.status()).toMatchObject({ step: 'will-not-open' })
+      expect(await u.sharing.remove(t.ana.shareId)).toEqual({ ok: true, ended: false })
+      expect(u.r.ended).toEqual([])
+      await u.viewers.load()
+      expect(u.viewers.list()).toMatchObject([{ name: 'Ana', ending: expect.any(String) }])
+    })
+
+    it('says why, and removes nobody, when the list will not open', async () => {
+      const t = await withAna()
+      await writeFile(t.paths.viewers, 'not a list')
+      const u = await setUp({ os: t.os })
+      for (const file of ['keys', 'relay'] as const) {
+        await writeFile(u.paths[file], await readFile(t.paths[file], 'utf8'))
+      }
+      await writeFile(u.paths.viewers, 'not a list')
+      expect(await u.sharing.remove(t.ana.shareId)).toMatchObject({ ok: false })
+      expect(u.asked).toEqual([])
+    })
+  })
+
+  describe('taken off without the relay, when it is gone for good (review of #301)', () => {
+    it('asks, naming the relay and the day, then takes them off, so a new relay can be kept', async () => {
+      const t = await withAna()
+      t.r.ends = null
+      await t.sharing.remove(t.ana.shareId)
+      expect(await t.sharing.setRelay('https://other.example')).toMatchObject({ ok: false })
+      const asked = t.asked.length
+      expect(await t.sharing.forget(t.ana.shareId)).toEqual({ ok: true })
+      expect(t.asked.slice(asked)).toEqual([
+        { kind: 'forget', viewer: 'Ana', relay: RELAY, since: expect.stringMatching(/\d{4}/) },
+      ])
+      // The relay is asked nothing more of them.
+      expect(t.r.ended).toEqual([phone(1).key])
+      expect(t.viewers.list()).toEqual([])
+      expect(await t.sharing.setRelay('https://other.example')).toMatchObject({ ok: true })
+    })
+
+    it('takes nobody off on anything but yes', async () => {
+      for (const says of ['no', 'timed-out', 'not-shown'] as const) {
+        const t = await withAna()
+        t.r.ends = null
+        await t.sharing.remove(t.ana.shareId)
+        t.answer.says = says
+        expect(await t.sharing.forget(t.ana.shareId)).toEqual({ ok: false, words: notConfirmed('forget', says) })
+        expect(t.viewers.list()).toMatchObject([{ name: 'Ana', ending: expect.any(String) }])
+      }
+    })
+
+    it('is only for someone being removed, and asks nothing otherwise', async () => {
+      const t = await withAna()
+      expect(await t.sharing.forget(t.ana.shareId)).toEqual({ ok: false, words: expect.stringMatching(/Remove them first/) })
+      expect(await t.sharing.forget('no-such-share')).toMatchObject({ ok: false })
+      expect(t.asked.filter((c) => c.kind === 'forget')).toEqual([])
+      await expect(t.sharing.forget(7)).rejects.toThrow('share id')
+      expect(t.viewers.list()).toMatchObject([{ name: 'Ana', ending: null }])
+    })
   })
 
   it('still holds the person while one of their viewers is being removed', async () => {

@@ -8,6 +8,7 @@ import type {
   PairingResult,
   PairingShown,
   RemoveResult,
+  ForgetResult,
   SetUpResult,
   SharingStatus,
 } from '../shared/sharing'
@@ -38,14 +39,20 @@ import { type Answer, type Confirm, notConfirmed } from './confirmation'
  *   step asks again, so a second person added mid-setup stops it.
  * - **The keys are made at the start of setting up** (KV-280): when the relay's address is
  *   first kept, not in the moment before the relay hears of them.
- * - **The relay's address changes only while nobody has access.** A viewer kept here is a
- *   viewer at one relay; moving relays is starting again, which is #45's.
+ * - **The relay's address changes only while nobody has access**, nor anyone is being
+ *   removed. A viewer kept here is a viewer at one relay; moving relays is starting again.
+ *   Someone being removed at a relay gone for good can be taken off without it, once the
+ *   person confirms (`forget`; review of #301), so the device is not held to that relay.
  * - **A viewer is kept before the confirmation is sent** (KV-286): kept pending, then the
  *   pairing confirmed, then marked confirmed once the relay took it, or dropped once it is
  *   known it did not. Whatever a pairing call comes to is settled on the list straight away.
- * - **Pending viewers are settled whenever the relay is asked where sharing stands**,
- *   against its viewers (KV-286): listed is confirmed, not listed is dropped, no answer is
- *   asked again. The pairing still open is left alone: its confirmation may yet land.
+ * - **Viewers pending or being removed are settled whenever the relay is asked where
+ *   sharing stands**, against its viewers (KV-286, KV-300). Pending: listed is confirmed,
+ *   not listed is dropped. Being removed: listed is asked to end again, so a status can send
+ *   the relay a DELETE, and not listed is taken off. No answer leaves both to be asked
+ *   again. The pairing still open is left alone: its confirmation may yet land.
+ * - **Removing someone needs only the list** (KV-300; review of #301), not everything
+ *   setting up does: see `relayToAsk`.
  * - **Whoever signs stays here.** The client and its signer are made in this module and
  *   never returned; what leaves is `shared/sharing.ts`'s, words and states only.
  * - **One call at a time**, so settling the list never runs beside a confirmation.
@@ -114,6 +121,12 @@ export interface Sharing {
    */
   remove(asked: unknown, confirm: Confirm): Promise<RemoveResult>
   /**
+   * Takes someone being removed off the list without the relay having ended their share
+   * (review of #301), by their share id, once `confirm` says yes: the way out when the
+   * relay is gone for good, so the device is not held to it. Only for someone being removed.
+   */
+  forget(asked: unknown, confirm: Confirm): Promise<ForgetResult>
+  /**
    * Runs `act` only while `personId` has no viewer kept here, confirmed or pending, and in
    * the same turn as asking (review of #291), so no approval for them lands between the
    * two. A person who has one is not removed until each share is ended (`remove`), being
@@ -168,10 +181,13 @@ const HISTORY_UNREAD_FOR_APPROVAL =
   'Where their history would begin could not be worked out just now, so nobody was added.'
 
 const RELAY_HELD =
-  'The relay cannot be changed while anyone has access from this computer: they are ' +
-  'viewers at the relay it has now, and their access has to end first.'
+  'The relay cannot be changed while anyone has access from this computer, or is being ' +
+  'removed: they are viewers at the relay it has now. Remove them first, under Who has access.'
 
 const NO_CODE = 'There is no code to compare yet. Wait for the phone to show one.'
+
+const NOT_ENDING =
+  'Only someone being removed can be taken off this list without the relay. Remove them first.'
 
 const PAIRING_OPEN =
   'A pairing is open. Close it before changing the relay, so the phone is not left waiting ' +
@@ -183,7 +199,7 @@ const NOT_READY = 'Sharing is not set up on this computer yet, so a pairing cann
 const NOT_LISTED = 'That is not someone on the list of who has access now, so nobody was removed.'
 
 /** For a relay or a key, the codes differing is not an answer the box offers: a no. */
-const refused = (kind: 'relay' | 'viewer' | 'removal', answer: Exclude<Answer, 'yes'>): string =>
+const refused = (kind: 'relay' | 'viewer' | 'removal' | 'forget', answer: Exclude<Answer, 'yes'>): string =>
   notConfirmed(kind, answer === 'codes-differ' ? 'no' : answer)
 
 /** A pairing's state as the screen is shown it: never the viewer's keys. */
@@ -327,9 +343,11 @@ export function createSharing(options: SharingOptions): Sharing {
   }
 
   /**
-   * Pending viewers settled against the relay's (KV-286): listed is confirmed, not listed
-   * is dropped, no answer leaves them to be asked again. The share of a pairing still open
-   * is left to that pairing.
+   * Viewers being removed, then pending ones, settled against the relay's list (KV-286,
+   * KV-300). Being removed: still listed is asked to end again, which sends the relay a
+   * DELETE from a status; not listed is taken off. Pending: listed is confirmed, not listed
+   * is dropped. A list that cannot be read leaves both to be asked again. The share of a
+   * pairing still open is left to that pairing.
    */
   const settle = async (answer: RelayAnswer | null, client: RelayClient): Promise<void> => {
     const listed = viewersAtRelay(answer)
@@ -359,15 +377,67 @@ export function createSharing(options: SharingOptions): Sharing {
   }
 
   /**
-   * Asks the relay to end `v`'s share, and takes them off the list once it has, or once it
-   * says it holds no such viewer. Whether that is done: with no answer, or another, they
-   * stay being removed.
+   * Asks the relay to end `v`'s share, and takes them off the list once it has, or once its
+   * own list of viewers shows it holds no such viewer. Whether that is done: with no
+   * answer, or another, they stay being removed.
+   *
+   * **A 404 alone is not the relay saying it holds nobody** (review of #301). The relay
+   * sends one for a route it does not have too, and so can a proxy in front of it; read as
+   * not held, it would take off a viewer the relay still delivers to, and nothing here would
+   * ask again. So it is checked against the relay's viewers, read whole or not at all
+   * (`viewersAtRelay`), as a pending viewer is settled.
    */
   const endAtRelay = async (client: RelayClient, v: ApprovedViewer): Promise<boolean> => {
     const answer = await client.endViewer(v.viewer.key)
-    if (answer === null || (answer.status !== 204 && answer.status !== 404)) return false
+    if (answer === null) return false
+    if (answer.status === 404) {
+      const listed = viewersAtRelay(await client.deliveries())
+      if (listed === null || listed.includes(v.viewer.key)) return false
+    } else if (answer.status !== 204) {
+      return false
+    }
     await viewers.forget(v.shareId)
     return true
+  }
+
+  /** The confirmed viewer `asked` names, or why there is none to take off. */
+  const listedAs = async (asked: string): Promise<ApprovedViewer> => {
+    const state = await viewers.load()
+    const list = viewers.list()
+    if (list === null) throw new Error(viewersWords(state))
+    const v = list.find((x) => x.shareId === asked)
+    if (v === undefined) throw new Error(NOT_LISTED)
+    return v
+  }
+
+  /** A person's name for a dialog, or null when the history cannot say: never a refusal. */
+  const nameOf = async (personId: string): Promise<string | null> => {
+    try {
+      return (await people()).find((p) => p.id === personId)?.name ?? null
+    } catch {
+      return null
+    }
+  }
+
+  /**
+   * The relay to ask to end a share, or null when there is none it can be asked of now.
+   *
+   * **Removing is gated on what it needs, not on everything setting up does** (review of
+   * #301). Marking someone as being removed needs only the list, and asking the relay only
+   * the keys and a usable address: not a history that opens, nor one person here. Revoking
+   * is the direction that fails safe, and #31 makes it immediate with nobody's sign-off:
+   * a viewer who is the danger (T1) must not stay because a second person was added here,
+   * or the history will not open. What T2 fears, someone at this computer cutting off the
+   * viewer who might notice, the strict gate would not stop either, since presence is
+   * enough wherever sharing is offered; KV-296's dialog stops the page doing it alone.
+   */
+  const relayToAsk = async (): Promise<RelayClient | null> => {
+    await keys.load()
+    if ((await relay.load()) !== 'ready') return null
+    const address = relay.address()
+    const signer = keys.signer()
+    if (address === null || signer === null || addressProblem(address) !== null) return null
+    return clientFor(address, signer)
   }
 
   /** A pairing's state, with the viewer kept for it confirmed or dropped to match. */
@@ -601,24 +671,42 @@ export function createSharing(options: SharingOptions): Sharing {
       exclusive(async (): Promise<RemoveResult> => {
         if (typeof asked !== 'string') throw new Error('sharing:remove needs a share id.')
         return await inWords(async (): Promise<RemoveResult> => {
-          // Needs the keys and the address kept, not the relay's answer: a removal started
-          // while it cannot be reached is kept as being removed, and finished when it can.
-          const here = await local()
-          if (!here.ready) throw new Error('words' in here.status ? here.status.words : NOT_READY)
-          await viewers.load()
-          const v = viewers.list()?.find((x) => x.shareId === asked)
-          if (v === undefined) throw new Error(NOT_LISTED)
+          // Gated on the list alone, not on everything setting up needs (review of #301):
+          // see `relayToAsk`.
+          const v = await listedAs(asked)
           // Asked once (KV-296's dialog): one already being removed was confirmed then, so a
           // removal the relay did not answer is asked of it again without a second question.
           if (v.ending === null) {
-            const person = (await people()).find((p) => p.id === v.personId)
-            const answer = await confirm({ kind: 'removal', person: person?.name ?? null, viewer: v.name })
+            const answer = await confirm({ kind: 'removal', person: await nameOf(v.personId), viewer: v.name })
             if (answer !== 'yes') return { ok: false, words: refused('removal', answer) }
             // Kept as being removed before the relay is asked: from here, nothing is sent to
             // them, whatever the relay answers.
             await viewers.end(v.shareId)
           }
-          return { ok: true, ended: await endAtRelay(clientFor(here.address, here.signer), v) }
+          // Marked from here on: whatever goes wrong next, they are being removed, and it is
+          // said as that, never as nobody removed (review of #301).
+          try {
+            const client = await relayToAsk()
+            return { ok: true, ended: client !== null && (await endAtRelay(client, v)) }
+          } catch (err) {
+            console.error('The relay could not be asked to end a share yet.', err)
+            return { ok: true, ended: false }
+          }
+        })
+      }),
+
+    forget: (asked, confirm) =>
+      exclusive(async (): Promise<ForgetResult> => {
+        if (typeof asked !== 'string') throw new Error('sharing:forget needs a share id.')
+        return await inWords(async (): Promise<ForgetResult> => {
+          const v = await listedAs(asked)
+          if (v.ending === null) throw new Error(NOT_ENDING)
+          await relay.load()
+          const since = dayOf({ capturedAt: v.ending })
+          const answer = await confirm({ kind: 'forget', viewer: v.name, relay: relay.address(), since })
+          if (answer !== 'yes') return { ok: false, words: refused('forget', answer) }
+          await viewers.forget(v.shareId)
+          return { ok: true }
         })
       }),
 
