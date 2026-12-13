@@ -255,6 +255,10 @@ app/                     the desktop app (its package is still named `kinvue`, b
       SetupScreen.tsx    before the first reading: a camera Windows keeps Kinvue from,
                          where to turn it on, and the household's key (KV-19)
       KeyField.tsx       the key, typed in; KeySettings.tsx replaces it from the dashboard
+      SharingSettings.tsx
+                         sharing, from the dashboard: where it stands, the relay and
+                         enrolment, a pairing from its code to the person's decision,
+                         and who has access (KV-298, #40)
       ForgetKey.tsx      the saved key deleted, for a key store that stays locked (KV-19)
       NameField.tsx      a person's name, typed in: on the setup screen, and to add or
                          rename someone from the dashboard (KV-18)
@@ -655,8 +659,10 @@ them checkable:
   are reduced to a handful of numbers. Nothing writes footage to disk. While a capture is
   running they also cross the preload bridge as small JPEGs so the person can see their
   own framing — held only long enough to draw, never saved, and never sent anywhere else.
-- **No backend of ours, and no check-in leaves this machine.** Sessions are written and
-  read locally; nothing here uploads them. The renderer's CSP is `default-src 'self'`, so
+- **No backend of ours, and no check-in leaves this machine yet.** Sessions are written and
+  read locally; nothing here uploads them. The one place the app speaks to besides
+  Presage is the household's own relay, and only once someone sets sharing up (below).
+  The renderer's CSP is `default-src 'self'`, so
   the UI cannot load or call out to a remote origin even by accident. The routes past a
   CSP that were measured to reach the network from the page, WebRTC and DNS prefetch, are
   closed in the main process, and measured closed (KV-294). That is every route tried, not
@@ -757,12 +763,41 @@ them checkable:
   them, without a sign on any card that it had (ARCHITECTURE.md).
 - **Opt-in by design.** Capture runs only when someone presses the button. There is no
   background monitoring and no always-on camera.
+- **Sharing can be set up, and shares nothing yet** (KV-298, #40). Under *Sharing
+  check-ins* on the dashboard, someone can point this computer at the household's own
+  relay, enrol it there with a one-time token from whoever runs it, and pair a phone by a
+  code compared on both screens. Until then the app never contacts a relay. Once it is
+  set up, what goes to the relay is:
+  - **the one-time enrolment token and this computer's public keys**, at enrolment, and
+    every request after it signed with them;
+  - **a pairing opened, settled or closed**: when, and this computer's half of the code.
+    Back come the phone's public keys and its half of the code.
+  - **the pairing asked about every 3 seconds** while it is open, until it is confirmed,
+    closed or ends;
+  - **asking where things stand**: whether the relay knows this computer, and which
+    viewers it holds.
 
-These describe the app **as it is today**. Remote access — a caregiver seeing check-ins
-from their own device — is planned, and it will change some of them. When it does, it will
-be through documented decisions (see *Planning for remote access* in `ARCHITECTURE.md`),
-consent will be required before anything leaves the device, and this section will be
-rewritten in the same change that makes it untrue — not after.
+  **No check-in, reading, answer, name or pain note is sent.** The viewer's name and
+  whether they get the pain note are kept on this computer, sealed like the history.
+  Check-ins leave only once the outbox (#41) exists, sealed so that only each viewer can
+  open them, and only to viewers on the list. The relay is the household's own (KV-35).
+  Nobody else's sees any of this. Two steps are confirmed in a window the main process
+  draws, which the page cannot answer (KV-296): keeping a relay, and approving a viewer.
+  Approving is the cared-for person's decision, made at this computer. One screen shows
+  them, before anything is kept, what the viewer will see, whether the pain note is
+  shared (off unless chosen), and the date the viewer's history would reach back to.
+  Main's window states that date again, from its own reading of the history. Their phone
+  cannot add itself.
+
+  Two limits, said on the screen too:
+  - **Nobody can be taken off the list from here yet.** That is #45.
+  - **Sharing is offered only where one person takes readings.** Anyone else who uses the
+    computer can still approve a phone, until there is a lock of each person's own (T2).
+
+These describe the app **as it is today**. Sharing now sets up who would see check-ins,
+but sends none. The change that makes check-ins leave (#41) rewrites this section again,
+in the same change, not after it, under the decisions in *Planning for remote access* in
+`ARCHITECTURE.md`.
 
 ---
 

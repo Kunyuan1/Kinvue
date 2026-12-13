@@ -110,7 +110,10 @@ export interface AboutToKeep {
   painNote: boolean
 }
 
-/** What each problem says, beside the name field on the approval screen. */
+/**
+ * What each problem says on the approval screen: a name's beside the name field; keys
+ * already held, which no name puts right, as the pairing's (review of #299).
+ */
 export const APPROVAL_PROBLEM: Record<ApprovalProblem, string> = {
   empty: 'A name is needed, so the list says who this is.',
   'too-long': `A name can be up to ${String(MAX_NAME_LENGTH)} characters.`,
