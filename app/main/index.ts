@@ -44,6 +44,9 @@ import { openLink } from "./links";
 import { checkKey, createApiKeyStore, keySource, type ApiKeyStore } from "./api-key";
 import { createDeviceKeyStore } from "./device-keys";
 import { createViewerStore } from "./device-viewers";
+import { createOutboxStore } from "./outbox";
+import { createOutboxFiller, tellingOnChange } from "./outbox-fill";
+import { createOutboxSender, deliveryOf } from "./outbox-send";
 import { createRelayAddressStore } from "./relay-address";
 import { createRelayClient, createRelayTransport } from "./relay-client";
 import {
@@ -70,6 +73,7 @@ import { namedResult, shown, type NamedResult, type PeopleNow } from "../shared/
 import type {
   AccessNow,
   ApproveResult,
+  CheckInDelivery,
   RemoveResult,
   ForgetResult,
   PairingResult,
@@ -302,6 +306,12 @@ function registerIpc(
   protection: () => Promise<Protection>,
   keys: ApiKeyStore,
   sharing: Sharing,
+  // KV-304: the outbox. `changed` fills each viewer's stream and then sends it, started and
+  // never waited on, so nothing the person is doing waits for a caregiver's phone.
+  outbox: {
+    changed: () => void;
+    delivery: (personId: string, checkInId: string) => Promise<CheckInDelivery>;
+  },
 ): void {
   // Which key a capture uses: the stored key in a packaged build, `.env`'s in
   // development when it is a key at all (KV-19). See `keySource`.
@@ -475,7 +485,9 @@ function registerIpc(
       const parsed = parseCheckInAnswers(answers);
       if (parsed === null)
         throw new Error("checkin:submit received malformed answers.");
-      return await checkIn.submit(id, captureId, parsed);
+      const saved = await checkIn.submit(id, captureId, parsed);
+      outbox.changed();
+      return saved;
     },
   );
 
@@ -483,7 +495,12 @@ function registerIpc(
   // anything: a history it can read is left where it is and null comes back.
   handle(
     "sessions:startNewHistory",
-    async (): Promise<string | null> => await store.startNewHistory(),
+    async (): Promise<string | null> => {
+      const moved = await store.startNewHistory();
+      // The check-ins set aside are not here to send: withdrawn from what waits (KV-304).
+      outbox.changed();
+      return moved;
+    },
   );
 
   // KV-21. What a person may do with their own history at their own device:
@@ -637,6 +654,8 @@ function registerIpc(
     async (contents: unknown): Promise<RestoreResult> => {
       const result = await store.restore(contents);
       if (!result.ok && result.refusal.kind === "before-keys") unconfirmed.hold(page, contents);
+      // A restore can bring check-ins a viewer's share reaches (KV-302, KV-304).
+      outbox.changed();
       return result;
     };
 
@@ -690,7 +709,11 @@ function registerIpc(
   handle(
     "history:restoreConfirmed",
     (event): Promise<RestoreResult> =>
-      unconfirmed.confirm(event.sender, (contents) => store.restore(contents, { confirmed: true })),
+      unconfirmed.confirm(event.sender, async (contents) => {
+        const result = await store.restore(contents, { confirmed: true });
+        outbox.changed();
+        return result;
+      }),
   );
 
   handle("history:cancelRestore", (): void => {
@@ -704,7 +727,11 @@ function registerIpc(
       const id = personFor("history:remove", personId);
       const removal = parseRemoval(which);
       if (removal === null) throw new Error("history:remove received a malformed request.");
-      return await store.remove(id, removal, new Date());
+      const removed = await store.remove(id, removal, new Date());
+      // KV-304. A check-in deleted before its viewer had it is withdrawn from what waits
+      // to be sent; one their phone collected already stays there until #45.
+      outbox.changed();
+      return removed;
     },
   );
 
@@ -815,6 +842,19 @@ function registerIpc(
   handle(
     "sharing:forget",
     (event, shareId: unknown): Promise<ForgetResult> => sharing.forget(shareId, confirmIn(event)),
+  );
+
+  // KV-304. Whether a check-in reached each viewer it is sent to, for the line under it on
+  // the dashboard: names and states, from the list and the outbox, asking the relay nothing.
+  handle(
+    "sharing:delivery",
+    (_e, personId: unknown, checkInId: unknown): Promise<CheckInDelivery> => {
+      const id = parsePersonId(personId);
+      if (id === null || typeof checkInId !== "string") {
+        throw new Error("sharing:delivery needs a person id and a check-in id.");
+      }
+      return outbox.delivery(id, checkInId);
+    },
   );
 }
 
@@ -933,9 +973,40 @@ app.whenReady().then(async () => {
   // sharing is first set up, and a household that never shares has none.
   const userData = app.getPath("userData");
   const deviceKeys = createDeviceKeyStore(join(userData, "device-keys.json"), cipher);
-  const viewers = createViewerStore(join(userData, "viewers.json"), cipher, {
+  const listed = createViewerStore(join(userData, "viewers.json"), cipher, {
     isPerson: async (id) => (await store.people()).some((p) => p.id === id),
   });
+  // KV-302, KV-304. Each viewer's stream, beside the list and sealed the same way; filled
+  // from the history and sent whenever who is sent to, or what, may have changed. The list
+  // tells it of each confirmation and removal, wherever sharing makes one. Sending posts
+  // through sharing's relay client and seals through the key store, so neither the signer
+  // nor the secrets are held anywhere else.
+  const outbox = createOutboxStore(join(userData, "outbox.json"), cipher);
+  const filler = createOutboxFiller({
+    viewers: listed,
+    outbox,
+    sessions: (personId) => store.list(personId),
+    failed: (err) => console.error("The outbox could not be filled.", err),
+  });
+  const sender = createOutboxSender({
+    viewers: listed,
+    outbox,
+    relay: () => sharing.relayToSend(),
+    sealer: () => deviceKeys.sealer(),
+    now: () => Date.now(),
+    failed: (err) => console.error("The outbox could not be sent.", err),
+  });
+  const changed = (): void => {
+    void filler.fill().then(() => sender.send());
+  };
+  const viewers = tellingOnChange(listed, changed);
+  const delivery = async (personId: string, checkInId: string): Promise<CheckInDelivery> => {
+    const record = (await store.list(personId)).find((r) => r.id === checkInId);
+    await listed.load();
+    await outbox.load();
+    if (record === undefined) return { viewers: [], unreachableSince: null };
+    return deliveryOf(record, listed.list(), outbox.streams(), sender.now());
+  };
   const relayAddress = createRelayAddressStore(join(userData, "relay.json"), cipher);
   // Not read here (review of #291): each sharing call reads what it needs, so nothing
   // waits on a store, or on the operating system's key, before the window opens.
@@ -948,9 +1019,12 @@ app.whenReady().then(async () => {
     connect: (address, signer) => createRelayClient(createRelayTransport({ address, signer })),
   });
 
-  registerIpc(store, protection, keys, sharing);
+  registerIpc(store, protection, keys, sharing, { changed, delivery });
   createWindow();
   started = true;
+  // What a check-in saved before a crash, the outbox's key landing since, or the relay
+  // unanswered when the app last closed, left unfilled or unsent.
+  changed();
 
   app.on("activate", () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();

@@ -39,6 +39,7 @@ import type { CameraAccess } from '../shared/camera-access'
 import type { KeyStatus } from '../shared/api-key'
 import type { PeopleNow, PersonShown } from '../shared/people'
 import SessionCard from './components/SessionCard'
+import DeliveryLine from './components/DeliveryLine'
 import TrendChart from './components/TrendChart'
 import { dashboardErrorText, staleText } from './dashboardError'
 import { describeDeleted } from '@kinvue/core/session/lifecycle'
@@ -1170,6 +1171,11 @@ function Dashboard(): React.JSX.Element {
             alreadyFailed={unshown.has(session.id)}
           >
             <SessionCard session={session} presentation={shown.get(session.id) ?? null} />
+            {/* KV-304. Whether the latest reached each viewer it is sent to: this
+                device's to say, so outside the card the caregiver's client draws too. */}
+            {session.id === newest[0]?.id && viewedId !== DEMO_PERSON_ID && session.seeded !== true && (
+              <DeliveryLine personId={viewedId} checkInId={session.id} />
+            )}
             {/* Outside the card, which the caregiver's client draws too (KV-34):
                 deleting is the person's, at their own device (KV-21). */}
             {deleting !== null &&

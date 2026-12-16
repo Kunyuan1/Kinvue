@@ -171,3 +171,12 @@ export interface DeviceSigner {
   keys(): Promise<Keys>
   sign(request: SignedRequest): Promise<string>
 }
+
+/**
+ * What seals the outbox's entries to their viewers (KV-304): `sealEnvelope` over the
+ * secrets the key store holds, handed out by it (`DeviceKeyStore.sealer`) as the signer is,
+ * so the outbox seals without holding a secret of its own.
+ */
+export interface DeviceSealer {
+  seal(viewer: Keys, entry: Entry): Promise<Sealed>
+}

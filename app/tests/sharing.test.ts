@@ -97,6 +97,7 @@ function relay() {
     addPairingValue: () => Promise.reject(new Error('the stand-in pairing does this')),
     confirmPairing: () => Promise.reject(new Error('the stand-in pairing does this')),
     closePairing: () => Promise.reject(new Error('the stand-in pairing does this')),
+    postEnvelopes: () => Promise.reject(new Error('sharing does not post')),
     endViewer: (key) => {
       r.ended.push(key)
       r.onEnd()
@@ -240,6 +241,38 @@ async function enrolled(options: Parameters<typeof setUp>[0] = {}) {
   })
   return t
 }
+
+describe('the relay the outbox posts to (KV-304)', () => {
+  it('is the client for the address kept, once there are keys and an address', async () => {
+    const t = await enrolled()
+    const client = await t.sharing.relayToSend()
+    expect(client?.address).toBe(RELAY)
+  })
+
+  it('is none before a relay is kept, or with no keys', async () => {
+    const t = await setUp()
+    expect(await t.sharing.relayToSend()).toBeNull()
+  })
+
+  it('goes on for viewers already approved when a second person is added', async () => {
+    const people = [PERSON]
+    const t = await enrolled({ people })
+    people.push(SECOND)
+    expect(await t.sharing.status()).toMatchObject({ step: 'not-offered', why: 'more-than-one' })
+    expect((await t.sharing.relayToSend())?.address).toBe(RELAY)
+  })
+
+  it('goes on when the history will not open', async () => {
+    let opens = true
+    const people = (() =>
+      opens
+        ? Promise.resolve([{ id: PERSON, name: 'Pat' }])
+        : Promise.reject(new Error('not this key'))) as unknown as () => Promise<never>
+    const t = await enrolled({ people })
+    opens = false
+    expect((await t.sharing.relayToSend())?.address).toBe(RELAY)
+  })
+})
 
 describe('where sharing stands', () => {
   it('is not offered where the operating system holds no key, and makes nothing', async () => {

@@ -4,6 +4,7 @@ import {
   ANSWER_WAIT_MS,
   type DeviceValue,
   type Enrol,
+  type Envelope,
   ENROL_TOKEN_TTL_MS,
   HEADERS,
   isObject,
@@ -12,6 +13,7 @@ import {
   isToken,
   type Keys,
   MINUTE_MS,
+  type PostEnvelopes,
   REFUSED,
   REQUEST_WINDOW_MS,
   ROUTES,
@@ -141,6 +143,11 @@ export interface RelayClient {
    * together (KV-300, #45). 204 ended, or already had; 404 the relay holds no such viewer.
    */
   endViewer(key: string): Promise<RelayAnswer | null>
+  /**
+   * POST /v1/envelopes: envelopes into viewers' mailboxes (KV-304), all taken or none. 200
+   * with what was done (`Posted`); 422 a viewer the relay does not hold; 507 a mailbox full.
+   */
+  postEnvelopes(envelopes: readonly Envelope[]): Promise<RelayAnswer | null>
 }
 
 /** Whether `host`, as a URL gives it, is this computer, by number. */
@@ -405,6 +412,10 @@ export function createRelayClient(transport: RelayTransport): RelayClient {
     endViewer: async (key) => {
       const path = viewerPath(key)
       return await transport.request('DELETE', path)
+    },
+    postEnvelopes: (envelopes) => {
+      const body: PostEnvelopes = { envelopes: [...envelopes] }
+      return transport.request('POST', ROUTES.envelopes, body)
     },
 
     async enrol(typed) {

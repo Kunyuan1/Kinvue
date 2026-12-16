@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { envelopeBytes, FIRST_LINK, fitsSealed } from '@kinvue/core/sync/envelope'
-import { CHECK_IN, checkInMessage, readMessage } from '@kinvue/core/sync/message'
+import { CHECK_IN, checkInMessage, readMessage, WITHDRAWN, withdrawnMessage } from '@kinvue/core/sync/message'
 import { VIEWER as VIEWER_KEYS } from '@kinvue/core/sync/vectors'
 import { toShared, type Viewer } from '@kinvue/core/share'
 import { MAX_PAIN_NOTE_LENGTH } from '@kinvue/core/session/validate'
@@ -78,5 +78,19 @@ describe('readMessage: what the caregiver client makes of one (KV-302)', () => {
     expect(readMessage(JSON.stringify({ kind: CHECK_IN }))).toMatchObject({
       heldAside: expect.stringMatching(/^its check-in was not readable: /) as unknown,
     })
+  })
+})
+
+describe('a withdrawn check-in (KV-304)', () => {
+  it('says only that something was withdrawn, the same for every one', () => {
+    expect(withdrawnMessage()).toBe('{"kind":"withdrawn"}')
+    expect(readMessage(withdrawnMessage())).toEqual({ kind: WITHDRAWN })
+  })
+
+  it('holds aside one that carries anything besides its kind', () => {
+    expect(readMessage('{"kind":"withdrawn","record":{}}')).toEqual({
+      heldAside: 'it is a withdrawn check-in that says more than that',
+    })
+    expect(readMessage('{"kind":"withdrawn","id":"s-1"}')).toHaveProperty('heldAside')
   })
 })

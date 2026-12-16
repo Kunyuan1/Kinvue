@@ -9,7 +9,8 @@ import {
   fitsSealed,
   isLink,
 } from '@kinvue/core/sync/envelope'
-import { isKey, isObject, isStream } from '@kinvue/core/sync/protocol'
+import { withdrawnMessage } from '@kinvue/core/sync/message'
+import { isKey, isObject, isSealed, isStream, MAX_SEALED_CHARS } from '@kinvue/core/sync/protocol'
 import type { TrustCipher } from './cipher'
 import { type Entry, linkOf } from './envelope-seal'
 import { oneAtATime } from './one-at-a-time'
@@ -22,8 +23,17 @@ import { oneAtATime } from './one-at-a-time'
  *
  * - **Each entry is the message text**, as `core/sync/message.ts` writes it from what
  *   `toShared` returned for that viewer, not the check-in itself: the stream's links are
- *   over the signed text, so it is kept exactly as it was linked. Sealed to the viewer only
- *   when it is posted (#41's second half), so a repost is a fresh seal of the same text.
+ *   over the signed text, so it is kept exactly as it was linked.
+ * - **Sealed once, and the seal kept** (KV-304). Sealing gives different bytes every time,
+ *   and the relay counts different bytes at a waiting stream as a new envelope, a new
+ *   delivery in the viewer's access history (KV-224). So an entry is sealed before its first
+ *   post and those bytes posted every time after, which the relay holds once (#30); only a
+ *   withdrawal, which changes what is signed, seals again. When it was last posted is kept
+ *   too, so one that may have expired at the relay is posted again.
+ * - **A check-in deleted here before its viewer had it is withdrawn** (KV-304): its entry
+ *   holds `withdrawnMessage` instead, and every entry after it is linked again, and sealed
+ *   again, over the new link, so the viewer's chain holds and nothing of the check-in is
+ *   left to post. One already acknowledged is not here to withdraw: that is #45's.
  * - **Kept until acknowledged, not forever** (ARCHITECTURE.md, KV-302). A copy of every
  *   check-in a viewer was ever sent, kept for as long as the share lasts, would be a second
  *   history nobody sees or deletes. The relay is the authority on what a viewer has
@@ -62,7 +72,26 @@ export interface Stream {
    */
   skipped: string[]
   /** The entries not yet acknowledged, in stream order: `acknowledged + 1` to `next - 1`. */
-  entries: Entry[]
+  entries: Kept[]
+}
+
+/** An entry as the outbox keeps it: with its seal once made, and when it was last posted. */
+export interface Kept extends Entry {
+  /** The sealed box the relay is sent for it, base64url; null until it is first sealed. */
+  sealed: string | null
+  /** When the relay last took it, in ms; null until then. Never set without `sealed`. */
+  postedAt: number | null
+}
+
+/** One entry's seal, as `keepSealed` takes it. */
+export interface MadeSeal {
+  stream: number
+  sealed: string
+  /**
+   * In place of the seal kept, and its post time with it: for an entry about to expire at
+   * the relay, whose wait only new bytes start again (KV-304).
+   */
+  renewed?: true
 }
 
 /** One check-in to give a stream: its id, and its message text as it leaves for that viewer. */
@@ -102,6 +131,21 @@ export interface OutboxStore {
   acknowledged(shareId: string, through: number): Promise<void>
   /** Drops every stream but those of `shareIds`: the viewers still sent to. */
   keepOnly(shareIds: readonly string[]): Promise<void>
+  /**
+   * Keeps each entry's seal (KV-304), before it is posted, so every post after is the same
+   * bytes. Does nothing for an entry acknowledged or withdrawn since it was sealed, nor one
+   * sealed already unless the seal is `renewed`. Throws, writing nothing, for a seal that is
+   * not one.
+   */
+  keepSealed(shareId: string, made: readonly MadeSeal[]): Promise<void>
+  /** Notes that the relay took `shareId`'s entries `streams` at `at`. Only those sealed. */
+  posted(shareId: string, streams: readonly number[], at: number): Promise<void>
+  /**
+   * Withdraws `shareId`'s entries for the check-ins `ids` (KV-304): each not yet
+   * acknowledged holds `withdrawnMessage`, and from the first, every entry is linked and
+   * sealed again. How many were withdrawn comes back; nothing is written for 0.
+   */
+  withdraw(shareId: string, ids: readonly string[]): Promise<number>
 }
 
 /** The file's version. */
@@ -111,6 +155,9 @@ const isIds = (value: unknown): value is string[] =>
   Array.isArray(value) &&
   value.every((id) => typeof id === 'string' && id !== '') &&
   new Set(value).size === value.length
+
+const isTime = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
 
 const contentsOf = (viewer: string, entry: Entry): EnvelopeContents => ({
   viewer,
@@ -137,17 +184,20 @@ function streamIn(value: unknown): Stream | null {
   // Every number given is acknowledged or kept, and each was one check-in given: an id
   // more, and that check-in would never be given (review of #303).
   if (entries.length !== next - 1 - acknowledged || given.length !== next - 1) return null
-  const kept: Entry[] = []
+  const kept: Kept[] = []
   let before: string | null = null
   for (const [i, item] of entries.entries()) {
     if (!isObject(item)) return null
+    const { sealed, postedAt } = item
+    if (sealed !== null && !(isSealed(sealed) && sealed.length <= MAX_SEALED_CHARS)) return null
+    if (postedAt !== null && !(sealed !== null && isTime(postedAt))) return null
     const entry = { stream: item.stream, previous: item.previous, record: item.record }
     if (entry.stream !== acknowledged + 1 + i) return null
     const contents = contentsOf(viewer, entry as Entry)
     if (envelopeProblem(contents) !== null) return null
     if (before !== null && entry.previous !== before) return null
     before = linkOf(contents)
-    kept.push(entry as Entry)
+    kept.push({ ...(entry as Entry), sealed, postedAt })
   }
   if (before !== null && before !== link) return null
   return { shareId, viewer, next, link, acknowledged, given: [...given], skipped: [...skipped], entries: kept }
@@ -334,7 +384,13 @@ export function createOutboxStore(path: string, cipher: TrustCipher): OutboxStor
           }
           if (seen.has(id)) continue
           seen.add(id)
-          const entry: Entry = { stream: stream.next, previous: stream.link, record: message }
+          const entry: Kept = {
+            stream: stream.next,
+            previous: stream.link,
+            record: message,
+            sealed: null,
+            postedAt: null,
+          }
           const contents = contentsOf(stream.viewer, entry)
           // Checked before it is numbered, not when it is sealed: an entry that could never
           // be sent would hold back every one after it in the stream. So it is left out, and
@@ -379,6 +435,82 @@ export function createOutboxStore(path: string, cipher: TrustCipher): OutboxStor
         const after = before.filter((s) => keep.has(s.shareId))
         if (after.length === before.length) return
         await write(after)
+      }),
+
+    keepSealed: (shareId, made) =>
+      exclusive(async () => {
+        const before = await changeable()
+        const at = before.findIndex((s) => s.shareId === shareId)
+        const was = before[at]
+        if (was === undefined) return
+        for (const m of made) {
+          if (!isStream(m.stream) || !isSealed(m.sealed) || m.sealed.length > MAX_SEALED_CHARS) {
+            throw new Error('That is not a sealed entry.')
+          }
+        }
+        const stream = copyOf(was)
+        let changed = false
+        for (const m of made) {
+          const entry = stream.entries.find((e) => e.stream === m.stream)
+          if (entry === undefined) continue
+          if (entry.sealed !== null && m.renewed !== true) continue
+          entry.sealed = m.sealed
+          entry.postedAt = null
+          changed = true
+        }
+        if (changed) await write(before.map((s, i) => (i === at ? stream : s)))
+      }),
+
+    posted: (shareId, streams, when) =>
+      exclusive(async () => {
+        const before = await changeable()
+        const at = before.findIndex((s) => s.shareId === shareId)
+        const was = before[at]
+        if (was === undefined) return
+        if (!isTime(when)) throw new Error('That is not a time.')
+        const took = new Set(streams)
+        const stream = copyOf(was)
+        let changed = false
+        for (const entry of stream.entries) {
+          if (!took.has(entry.stream) || entry.sealed === null) continue
+          entry.postedAt = when
+          changed = true
+        }
+        if (changed) await write(before.map((s, i) => (i === at ? stream : s)))
+      }),
+
+    withdraw: (shareId, ids) =>
+      exclusive(async () => {
+        const before = await changeable()
+        const at = before.findIndex((s) => s.shareId === shareId)
+        const was = before[at]
+        if (was === undefined) return 0
+        const gone = new Set(ids)
+        const stream = copyOf(was)
+        const message = withdrawnMessage()
+        let count = 0
+        let first: number | null = null
+        for (const [i, entry] of stream.entries.entries()) {
+          // An entry's check-in is the one given at its number.
+          const id = stream.given[entry.stream - 1]
+          if (id === undefined || !gone.has(id) || entry.record === message) continue
+          entry.record = message
+          count += 1
+          first ??= i
+        }
+        if (first === null) return 0
+        // From the first withdrawn on, each entry names the link of the one before it as it
+        // is now, and is sealed again; those before it are as they were.
+        let link = first === 0 ? stream.entries[0]!.previous : linkOf(contentsOf(stream.viewer, stream.entries[first - 1]!))
+        for (const entry of stream.entries.slice(first)) {
+          entry.previous = link
+          entry.sealed = null
+          entry.postedAt = null
+          link = linkOf(contentsOf(stream.viewer, entry))
+        }
+        stream.link = link
+        await write(before.map((s, i) => (i === at ? stream : s)))
+        return count
       }),
   }
 }

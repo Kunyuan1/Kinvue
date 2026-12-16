@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { FIRST_LINK, MAX_SIGNED_BYTES } from '@kinvue/core/sync/envelope'
 import type { TrustCipher } from '../main/cipher'
 import { linkOf } from '../main/envelope-seal'
+import { withdrawnMessage } from '@kinvue/core/sync/message'
 import { createOutboxStore, type Stream } from '../main/outbox'
 
 /**
@@ -309,6 +310,12 @@ describe('reading a stream whole or not at all', () => {
 
   it('reads a stream as kept', async () => {
     expect(await readsAs([await good()])).toBe('ready')
+    const s = await good()
+    const [second, third] = s.entries
+    const sealedOnly = { ...s, entries: [{ ...second, sealed: 'AAAA' }, third] }
+    expect(await readsAs([sealedOnly])).toBe('ready')
+    const posted = { ...s, entries: [{ ...second, sealed: 'AAAA', postedAt: 5 }, third] }
+    expect(await readsAs([posted])).toBe('ready')
   })
 
   it('refuses a chain that does not hold', async () => {
@@ -335,6 +342,13 @@ describe('reading a stream whole or not at all', () => {
       { ...s, acknowledged: 1.5 },
       { ...s, shareId: '' },
       { ...s, next: 1, acknowledged: 0, entries: [], given: [] },
+      // A seal that is not one, or a post time without a seal or out of shape (KV-304).
+      { ...s, entries: [{ ...second, sealed: 'not base64url!' }, third] },
+      { ...s, entries: [{ ...second, sealed: 'A'.repeat(64 * 1024 + 1) }, third] },
+      { ...s, entries: [{ ...second, sealed: undefined }, third] },
+      { ...s, entries: [{ ...second, postedAt: 5 }, third] },
+      { ...s, entries: [{ ...second, sealed: 'AAAA', postedAt: -1 }, third] },
+      { ...s, entries: [{ ...second, sealed: 'AAAA', postedAt: 1.5 }, third] },
     ]
     for (const stream of broken) expect(await readsAs([stream])).toBe('unreadable')
   })
@@ -343,5 +357,108 @@ describe('reading a stream whole or not at all', () => {
     const s = await good()
     expect(await readsAs([s, { ...s, viewer: BEN.key }])).toBe('unreadable')
     expect(await readsAs([s, { ...s, shareId: BEN.shareId }])).toBe('unreadable')
+  })
+})
+
+describe('keeping each entry\u2019s seal, and when it was posted (KV-304)', () => {
+  it('opens each entry with neither, keeps a seal once, and a post time only for one sealed', async () => {
+    const path = await outboxPath()
+    const store = createOutboxStore(path, cipher('ours'))
+    await store.give(ANA, items('a', 'b'))
+    expect(store.streams()![0]!.entries.map((e) => [e.sealed, e.postedAt])).toEqual([
+      [null, null],
+      [null, null],
+    ])
+    await store.keepSealed(ANA.shareId, [{ stream: 1, sealed: 'AAAA' }])
+    // A second seal for the same entry is not kept: every post is the bytes first made.
+    await store.keepSealed(ANA.shareId, [{ stream: 1, sealed: 'BBBB' }])
+    await store.posted(ANA.shareId, [1, 2], 1000)
+    expect(store.streams()![0]!.entries.map((e) => [e.sealed, e.postedAt])).toEqual([
+      ['AAAA', 1000],
+      [null, null],
+    ])
+    const again = createOutboxStore(path, cipher('ours'))
+    await again.load()
+    expect(again.streams()![0]!.entries[0]).toMatchObject({ sealed: 'AAAA', postedAt: 1000 })
+  })
+
+  it('refuses a seal that is not one, writing nothing, and ignores entries it does not hold', async () => {
+    const path = await outboxPath()
+    const store = createOutboxStore(path, cipher('ours'))
+    await store.give(ANA, items('a'))
+    const before = await readFile(path, 'utf8')
+    await expect(store.keepSealed(ANA.shareId, [{ stream: 1, sealed: 'no good!' }])).rejects.toThrow(/not a sealed/)
+    await expect(store.keepSealed(ANA.shareId, [{ stream: 0, sealed: 'AAAA' }])).rejects.toThrow(/not a sealed/)
+    await store.keepSealed(ANA.shareId, [{ stream: 9, sealed: 'AAAA' }])
+    await store.keepSealed(BEN.shareId, [{ stream: 1, sealed: 'AAAA' }])
+    await expect(store.posted(ANA.shareId, [1], -1)).rejects.toThrow(/not a time/)
+    expect(await readFile(path, 'utf8')).toBe(before)
+  })
+})
+
+describe('withdrawing a check-in deleted before its viewer had it (KV-304)', () => {
+  it('puts the withdrawn message in its place and links and seals again every entry from there', async () => {
+    const store = createOutboxStore(await outboxPath(), cipher('ours'))
+    await store.give(ANA, items('a', 'b', 'c', 'd'))
+    await store.keepSealed(ANA.shareId, [1, 2, 3, 4].map((stream) => ({ stream, sealed: 'AAAA' })))
+    await store.posted(ANA.shareId, [1, 2, 3, 4], 1000)
+    const was = store.streams()![0]!
+    expect(await store.withdraw(ANA.shareId, ['b'])).toBe(1)
+    const now = store.streams()![0]!
+    checkChain(now)
+    expect(now.entries.map((e) => e.record)).toEqual([
+      was.entries[0]!.record,
+      withdrawnMessage(),
+      was.entries[2]!.record,
+      was.entries[3]!.record,
+    ])
+    // Before it, as it was; from it on, to be sealed and posted again.
+    expect(now.entries[0]).toEqual(was.entries[0])
+    expect(now.entries.slice(1).map((e) => [e.sealed, e.postedAt])).toEqual([
+      [null, null],
+      [null, null],
+      [null, null],
+    ])
+    expect(now.entries[2]!.previous).not.toBe(was.entries[2]!.previous)
+    // Numbers, ids and length as they were: nothing given again, nothing left at the relay.
+    expect(now.next).toBe(was.next)
+    expect(now.given).toEqual(was.given)
+    expect(now.link).not.toBe(was.link)
+  })
+
+  it('withdraws several, and the next check-in given links from the new last link', async () => {
+    const store = createOutboxStore(await outboxPath(), cipher('ours'))
+    await store.give(ANA, items('a', 'b', 'c'))
+    expect(await store.withdraw(ANA.shareId, ['a', 'c', 'x'])).toBe(2)
+    await store.give(ANA, items('d'))
+    const now = store.streams()![0]!
+    checkChain(now)
+    expect(now.entries.map((e) => e.record === withdrawnMessage())).toEqual([true, false, true, false])
+  })
+
+  it('cannot reach what was acknowledged, writes nothing when nothing changes, and withdraws once', async () => {
+    const path = await outboxPath()
+    const store = createOutboxStore(path, cipher('ours'))
+    await store.give(ANA, items('a', 'b'))
+    await store.acknowledged(ANA.shareId, 1)
+    const before = await readFile(path, 'utf8')
+    expect(await store.withdraw(ANA.shareId, ['a'])).toBe(0)
+    expect(await store.withdraw(BEN.shareId, ['b'])).toBe(0)
+    expect(await readFile(path, 'utf8')).toBe(before)
+    expect(await store.withdraw(ANA.shareId, ['b'])).toBe(1)
+    const after = await readFile(path, 'utf8')
+    expect(await store.withdraw(ANA.shareId, ['b'])).toBe(0)
+    expect(await readFile(path, 'utf8')).toBe(after)
+    checkChain(store.streams()![0]!)
+  })
+
+  it('reads back a stream with withdrawn entries as kept', async () => {
+    const path = await outboxPath()
+    const store = createOutboxStore(path, cipher('ours'))
+    await store.give(ANA, items('a', 'b', 'c'))
+    await store.withdraw(ANA.shareId, ['b'])
+    const again = createOutboxStore(path, cipher('ours'))
+    expect(await again.load()).toBe('ready')
+    expect(again.streams()).toEqual(store.streams())
   })
 })

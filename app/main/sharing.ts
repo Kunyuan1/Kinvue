@@ -53,8 +53,9 @@ import { type Answer, type Confirm, notConfirmed } from './confirmation'
  *   again. The pairing still open is left alone: its confirmation may yet land.
  * - **Removing someone needs only the list** (KV-300; review of #301), not everything
  *   setting up does: see `relayToAsk`.
- * - **Whoever signs stays here.** The client and its signer are made in this module and
- *   never returned; what leaves is `shared/sharing.ts`'s, words and states only.
+ * - **Whoever signs stays here.** The client and its signer are made in this module, and
+ *   handed only to the outbox's sender in the main process (`relayToSend`, KV-304), never
+ *   past IPC; what leaves for the page is `shared/sharing.ts`'s, words and states only.
  * - **One call at a time**, so settling the list never runs beside a confirmation.
  * - **Keeping a relay and approving a viewer are confirmed first** (KV-296), in a dialog
  *   the page cannot answer, showing what will be kept from this module's own copy: the
@@ -134,6 +135,15 @@ export interface Sharing {
    * true when they have one and null when the list cannot be told; `act` did not run.
    */
   whileNoViewers<T>(personId: string, act: () => Promise<T>): Promise<WhileNoViewers<T>>
+  /**
+   * The relay the outbox's entries are posted to (KV-304), or null when there is none to
+   * ask now: for the sender in the main process only. Gated as removing is (`relayToAsk`),
+   * on what posting needs — the keys and an address that is one — so a viewer already
+   * approved goes on being sent to when a second person is added, or the history will not
+   * open; the screen's gates are for approving someone new. Not queued: a post never waits
+   * on the screen's calls, nor they on it.
+   */
+  relayToSend(): Promise<RelayClient | null>
 }
 
 export type WhileNoViewers<T> = { done: true; value: T } | { done: false; holds: true | null }
@@ -711,6 +721,8 @@ export function createSharing(options: SharingOptions): Sharing {
           return { ok: true }
         })
       }),
+
+    relayToSend: () => relayToAsk(),
 
     whileNoViewers: <T>(personId: string, act: () => Promise<T>) =>
       exclusive(async (): Promise<WhileNoViewers<T>> => {

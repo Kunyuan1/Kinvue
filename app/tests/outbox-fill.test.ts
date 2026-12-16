@@ -3,9 +3,10 @@ import { readFileSync } from 'node:fs'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import ts from 'typescript'
 import type { SessionRecord } from '@kinvue/core/session/types'
 import { shareSet, shareSetStart, toShared } from '@kinvue/core/share'
-import { checkInMessage } from '@kinvue/core/sync/message'
+import { checkInMessage, withdrawnMessage } from '@kinvue/core/sync/message'
 import { session } from '../../core/tests/helpers'
 import type { TrustCipher } from '../main/cipher'
 import { type ApprovedViewer, createViewerStore, sharingWith, type ViewerStore } from '../main/device-viewers'
@@ -92,7 +93,7 @@ describe('fillOnce: who is given what (KV-302)', () => {
     const ana = viewer(1)
     const history = { 'test-person': twenty() }
     expect(ana.from).toBe(shareSetStart(history['test-person'], 'test-person')!.capturedAt)
-    expect(await fillOnce(steps(box, [ana], history))).toEqual({ given: 15 })
+    expect(await fillOnce(steps(box, [ana], history))).toEqual({ given: 15, withdrawn: 0 })
     const [stream] = box.streams()!
     const chosen = shareSet(history['test-person'], 'test-person', sharingWith(ana))
     expect(stream!.given).toEqual(chosen.map((r) => r.id))
@@ -108,8 +109,8 @@ describe('fillOnce: who is given what (KV-302)', () => {
     history['test-person'].push(...Array.from({ length: 10 }, (_, i) => on(20 + i)))
     // Today's usual begins ten days later; the stream still holds what came before it.
     expect(shareSetStart(history['test-person'], 'test-person')!.capturedAt > at(5)).toBe(true)
-    expect(await fillOnce(s)).toEqual({ given: 10 })
-    expect(await fillOnce(s)).toEqual({ given: 0 })
+    expect(await fillOnce(s)).toEqual({ given: 10, withdrawn: 0 })
+    expect(await fillOnce(s)).toEqual({ given: 0, withdrawn: 0 })
     const [stream] = box.streams()!
     expect(stream!.given[0]).toBe('d-5')
     expect(stream!.given.slice(-10)).toEqual(Array.from({ length: 10 }, (_, i) => `d-${20 + i}`))
@@ -143,7 +144,7 @@ describe('fillOnce: who is given what (KV-302)', () => {
     await fillOnce(s)
     history['test-person'].unshift(...Array.from({ length: 10 }, (_, i) => on(i)))
     expect(shareSetStart(history['test-person'], 'test-person')!.capturedAt < at(10)).toBe(true)
-    expect(await fillOnce(s)).toEqual({ given: 0 })
+    expect(await fillOnce(s)).toEqual({ given: 0, withdrawn: 0 })
     expect(box.streams()![0]!.given).toEqual(Array.from({ length: 10 }, (_, i) => `d-${10 + i}`))
   })
 
@@ -154,12 +155,48 @@ describe('fillOnce: who is given what (KV-302)', () => {
     const s = steps(box, [viewer(1)], history)
     await fillOnce(s)
     history['test-person'].push(on(7))
-    expect(await fillOnce(s)).toEqual({ given: 1 })
+    expect(await fillOnce(s)).toEqual({ given: 1, withdrawn: 0 })
     const [stream] = box.streams()!
     expect(stream!.given.slice(-2)).toEqual(['d-19', 'd-7'])
     const last = JSON.parse(stream!.entries.at(-1)!.record) as { record: { capturedAt: string } }
     expect(last.record.capturedAt).toBe(at(7))
     expect(stream!.entries.at(-1)!.stream).toBe(15)
+  })
+
+  it('withdraws a check-in deleted before its viewer had it, once, and gives nothing in its place (KV-304)', async () => {
+    const box = await outbox()
+    const history = { 'test-person': twenty() }
+    const s = steps(box, [viewer(1)], history)
+    await fillOnce(s)
+    history['test-person'] = history['test-person'].filter((r) => r.id !== 'd-9')
+    expect(await fillOnce(s)).toEqual({ given: 0, withdrawn: 1 })
+    expect(await fillOnce(s)).toEqual({ given: 0, withdrawn: 0 })
+    const [stream] = box.streams()!
+    const at = stream!.given.indexOf('d-9')
+    expect(stream!.entries[at]!.record).toBe(withdrawnMessage())
+    expect(stream!.entries.filter((e) => e.record === withdrawnMessage())).toHaveLength(1)
+  })
+
+  it('cannot withdraw what the viewer acknowledged, and withdraws every one left when all are deleted', async () => {
+    const box = await outbox()
+    const history = { 'test-person': twenty() }
+    const s = steps(box, [viewer(1)], history)
+    await fillOnce(s)
+    await box.acknowledged('share-1', 5)
+    history['test-person'] = []
+    expect(await fillOnce(s)).toEqual({ given: 0, withdrawn: 10 })
+    expect(box.streams()![0]!.entries.every((e) => e.record === withdrawnMessage())).toBe(true)
+  })
+
+  it('withdraws nothing from a history that cannot be read, and says so', async () => {
+    const box = await outbox()
+    const history: Record<string, SessionRecord[]> = { 'test-person': twenty() }
+    const s = steps(box, [viewer(1)], history)
+    await fillOnce(s)
+    delete history['test-person']
+    expect(await fillOnce(s)).toEqual({ given: 0, withdrawn: 0 })
+    expect(s.failures).toHaveLength(1)
+    expect(box.streams()![0]!.entries.some((e) => e.record === withdrawnMessage())).toBe(false)
   })
 
   it('sends the pain note only to a viewer given it', async () => {
@@ -182,10 +219,10 @@ describe('fillOnce: who is given what (KV-302)', () => {
     expect(box.streams()!.map((x) => x.shareId)).toEqual(['share-1', 'share-2'])
     s.list = [viewer(1, { ending: at(21) }), viewer(2), viewer(3, { confirmed: false })]
     history['test-person'].push(on(22))
-    expect(await fillOnce(s)).toEqual({ given: 1 })
+    expect(await fillOnce(s)).toEqual({ given: 1, withdrawn: 0 })
     expect(box.streams()!.map((x) => x.shareId)).toEqual(['share-2'])
     s.list = [viewer(2)]
-    expect(await fillOnce(s)).toEqual({ given: 0 })
+    expect(await fillOnce(s)).toEqual({ given: 0, withdrawn: 0 })
     expect(s.failures).toEqual([])
   })
 
@@ -216,7 +253,7 @@ describe('fillOnce: who is given what (KV-302)', () => {
         return { ...made, skipped: ['d-7'] }
       },
     }
-    expect(await fillOnce(s)).toEqual({ given: 14 })
+    expect(await fillOnce(s)).toEqual({ given: 14, withdrawn: 0 })
     expect(s.failures).toHaveLength(1)
     expect(String(s.failures[0])).toMatch(/1 check-in\(s\) were too long to seal and send.*: d-7$/)
   })
@@ -224,7 +261,7 @@ describe('fillOnce: who is given what (KV-302)', () => {
   it('fills every other viewer when one cannot be, and says which failed', async () => {
     const box = await outbox()
     const s = steps(box, [viewer(1, { personId: 'gone' }), viewer(2)], { 'test-person': twenty() })
-    expect(await fillOnce(s)).toEqual({ given: 15 })
+    expect(await fillOnce(s)).toEqual({ given: 15, withdrawn: 0 })
     expect(s.failures).toEqual([new Error('no history for gone')])
     expect(box.streams()!.map((x) => x.shareId)).toEqual(['share-2'])
   })
@@ -317,12 +354,102 @@ describe('tellingOnChange: the outbox hears of every change to who is sent to', 
   })
 })
 
-describe('main does not fill the outbox yet (review of #303)', () => {
-  // Filled with nothing to empty it — no sending, so no acknowledgement — every shared
-  // check-in would stay in `outbox.json`, a deleted one included: a second history. So the
-  // fill is wired with #41's sending half, which empties what it fills, not before.
-  it('makes no outbox and starts no fill', () => {
-    const main = readFileSync(join(__dirname, '../main/index.ts'), 'utf8')
-    expect(main).not.toMatch(/outbox/i)
+describe('main fills and sends the outbox wherever what is sent may have changed (KV-304)', () => {
+  const source = ts.createSourceFile(
+    'index.ts',
+    readFileSync(join(__dirname, '../main/index.ts'), 'utf8'),
+    ts.ScriptTarget.Latest,
+    true,
+  )
+  const nodes: ts.Node[] = []
+  const walk = (node: ts.Node): void => {
+    nodes.push(node)
+    ts.forEachChild(node, walk)
+  }
+  walk(source)
+  const text = (node: ts.Node): string => node.getText(source)
+  const calls = (within: ts.Node, callee: string): ts.CallExpression[] =>
+    nodes.filter(
+      (n): n is ts.CallExpression =>
+        ts.isCallExpression(n) &&
+        text(n.expression) === callee &&
+        n.pos >= within.pos &&
+        n.end <= within.end,
+    )
+  /** The listener `handle(channel, …)` registers. */
+  const listener = (channel: string): ts.Node => {
+    const call = nodes.find(
+      (n): n is ts.CallExpression =>
+        ts.isCallExpression(n) &&
+        text(n.expression) === 'handle' &&
+        n.arguments[0] !== undefined &&
+        ts.isStringLiteral(n.arguments[0]) &&
+        n.arguments[0].text === channel,
+    )
+    if (call?.arguments[1] === undefined) throw new Error(`no listener for ${channel}`)
+    return call.arguments[1]
+  }
+  const declared = (name: string): ts.VariableDeclaration => {
+    const found = nodes.find(
+      (n): n is ts.VariableDeclaration => ts.isVariableDeclaration(n) && text(n.name) === name,
+    )
+    if (found === undefined) throw new Error(`no ${name}`)
+    return found
+  }
+  /** Whether `within` calls `outbox.changed()` after its one call to `callee`. */
+  const changedAfter = (within: ts.Node, callee: string): boolean => {
+    const [made, ...more] = calls(within, callee)
+    expect(more).toEqual([])
+    return calls(within, 'outbox.changed').some((f) => made !== undefined && f.pos > made.end)
+  }
+
+  it('after a check-in is saved, after every restore, after a deletion and after starting a new history', () => {
+    expect(changedAfter(listener('checkin:submit'), 'checkIn.submit')).toBe(true)
+    expect(changedAfter(declared('restoring'), 'store.restore')).toBe(true)
+    expect(changedAfter(listener('history:restoreConfirmed'), 'store.restore')).toBe(true)
+    expect(changedAfter(listener('history:remove'), 'store.remove')).toBe(true)
+    expect(changedAfter(listener('sessions:startNewHistory'), 'store.startNewHistory')).toBe(true)
+  })
+
+  it('fills, then sends, and never waits on either', () => {
+    const changed = declared('changed').initializer
+    expect(changed !== undefined && text(changed).replace(/\s+/g, ' ')).toBe(
+      '(): void => { void filler.fill().then(() => sender.send()); }',
+    )
+    const awaited = nodes.filter(
+      (n) => ts.isAwaitExpression(n) && /changed|filler\.fill|sender\.send/.test(text(n.expression)),
+    )
+    expect(awaited.map(text)).toEqual([])
+  })
+
+  it('on each change to who is sent to, filling and sending from the list itself', () => {
+    // Sharing is handed the list that tells; the filler and the sender read the one that
+    // does not, so neither can start another pass.
+    const viewers = declared('viewers').initializer
+    expect(viewers !== undefined && text(viewers)).toBe('tellingOnChange(listed, changed)')
+    const [sharing] = calls(source, 'createSharing')
+    expect(sharing !== undefined && /\bviewers,/.test(text(sharing))).toBe(true)
+    for (const made of ['createOutboxFiller', 'createOutboxSender']) {
+      const [call] = calls(source, made)
+      expect(call !== undefined && /viewers: listed\b/.test(text(call))).toBe(true)
+    }
+  })
+
+  it('sends through sharing\u2019s relay and the key store\u2019s sealer, holding neither', () => {
+    const [call] = calls(source, 'createOutboxSender')
+    const said = call === undefined ? '' : text(call)
+    expect(said).toMatch(/relay: \(\) => sharing\.relayToSend\(\)/)
+    expect(said).toMatch(/sealer: \(\) => deviceKeys\.sealer\(\)/)
+  })
+
+  it('when the app starts, once its window is up', () => {
+    // A `changed();` in the block that starts the app, after its `createWindow();`.
+    const blocks = nodes.filter((n): n is ts.Block => ts.isBlock(n))
+    const starting = blocks.filter((b) => {
+      const said = b.statements.map(text)
+      const window = said.indexOf('createWindow();')
+      return window !== -1 && said.indexOf('changed();', window) > window
+    })
+    expect(starting).toHaveLength(1)
   })
 })
