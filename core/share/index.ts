@@ -563,33 +563,14 @@ export function shareSet(
 }
 
 /**
- * When a viewer's share began (KV-302): the check-in `shareSetStart` named when
- * they were approved at `approvedAt`, or that moment itself when it named none —
- * the date the approval showed the person (KV-299).
- *
- * **Worked out from the check-ins taken by then**, not from today's. The outbox
- * fills a stream after the approval, and may do so much later — once an outbox
- * that would not open does — and by then a newer check-in's usual can begin
- * later, so today's `shareSetStart` would quietly send less than the person
- * agreed to, and could never send more. Taken by then, it stays the day they
- * were shown.
- */
-export function shareBegan(
-  records: readonly SessionRecord[],
-  personId: string,
-  approvedAt: string,
-): string {
-  // Each record checked before its time is read (review of #183).
-  const byThen = records.filter((r) => checkRecord(r) === null && r.capturedAt <= approvedAt)
-  return shareSetStart(byThen, personId)?.capturedAt ?? approvedAt
-}
-
-/**
  * What a viewer's stream holds (KV-302): this person's check-ins captured at or
- * after `from`, oldest first, each as it leaves for `viewer`. `from` is when the
- * share began (`shareBegan`), so a check-in saved after the approval joins the
- * stream through the same filter as the history the viewer was first given:
- * checked, theirs and never the demo's, and allowed to leave by the tables.
+ * after `from`, oldest first, each as it leaves for `viewer`. `from` is when
+ * their history begins, as the person was shown it on approving and kept with
+ * the viewer (`shareSetStart` then, or the approval itself) — never worked out
+ * again, since a change to the history could move it earlier than anyone agreed
+ * (review of #303). So a check-in saved after the approval joins the stream
+ * through the same filter as the history the viewer was first given: checked,
+ * theirs and never the demo's, and allowed to leave by the tables.
  */
 export function shareSince(
   records: readonly SessionRecord[],

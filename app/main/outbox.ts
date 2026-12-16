@@ -1,6 +1,5 @@
 import { mkdir, readFile } from 'node:fs/promises'
 import { dirname } from 'node:path'
-import { isInstant } from '@kinvue/core/session/check'
 import { keepToOwnUser, OWN_USER_ONLY, replaceFile } from '@kinvue/core/session/replace'
 import {
   envelopeBytes,
@@ -49,16 +48,19 @@ export interface Stream {
   shareId: string
   /** Their signing key: the `viewer` every entry is signed to, and so linked over. */
   viewer: string
-  /** When their share began (`shareBegan`): nothing captured before it is given to them. */
-  from: string
   /** The number the next entry takes, from 1. */
   next: number
   /** The link of the last entry given, which the next names; `FIRST_LINK` before the first. */
   link: string
   /** Every stream up to this one is acknowledged, so not kept; 0 before the first. */
   acknowledged: number
-  /** The ids of the check-ins given a place in this stream, in the order given. */
+  /** The ids of the check-ins given a place in this stream, in the order given: one for each number. */
   given: string[]
+  /**
+   * The ids of check-ins too long to seal and send (review of #303): given no number, never
+   * tried again, and said once, so one that could never be sent holds back nothing after it.
+   */
+  skipped: string[]
   /** The entries not yet acknowledged, in stream order: `acknowledged + 1` to `next - 1`. */
   entries: Entry[]
 }
@@ -67,6 +69,12 @@ export interface Stream {
 export interface ToGive {
   id: string
   message: string
+}
+
+/** What one `give` did: how many check-ins it numbered, and which it left out as too long. */
+export interface Given {
+  given: number
+  skipped: string[]
 }
 
 /** Where the outbox stands: as `ViewersStatus` says of the list (`device-viewers.ts`). */
@@ -80,12 +88,12 @@ export interface OutboxStore {
   streams(): Stream[] | null
   /**
    * Gives `viewer`'s stream each check-in in `items` it has not been given, in that order,
-   * opening a stream that begins at `from` if they have none; the number given comes back,
-   * and nothing is written when it is 0. Throws, writing nothing, while the outbox cannot
-   * be changed, for a stream kept under other keys than `viewer`'s, or for a message too
-   * long to seal and send.
+   * opening a stream if they have none, and nothing is written when nothing changed. One
+   * whose message is too long to seal and send is left out (`Stream.skipped`), and the rest
+   * are given. Throws, writing nothing, while the outbox cannot be changed, or for a stream
+   * kept under other keys than `viewer`'s.
    */
-  give(viewer: { shareId: string; key: string }, from: string, items: readonly ToGive[]): Promise<number>
+  give(viewer: { shareId: string; key: string }, items: readonly ToGive[]): Promise<Given>
   /**
    * Lets go of `shareId`'s entries up to `through`, which the relay says they acknowledged.
    * Does nothing for a stream not kept, or one acknowledged that far already. Throws,
@@ -99,7 +107,7 @@ export interface OutboxStore {
 /** The file's version. */
 const FILE_VERSION = 1
 
-const isGiven = (value: unknown): value is string[] =>
+const isIds = (value: unknown): value is string[] =>
   Array.isArray(value) &&
   value.every((id) => typeof id === 'string' && id !== '') &&
   new Set(value).size === value.length
@@ -119,14 +127,16 @@ const contentsOf = (viewer: string, entry: Entry): EnvelopeContents => ({
  */
 function streamIn(value: unknown): Stream | null {
   if (!isObject(value)) return null
-  const { shareId, viewer, from, next, link, acknowledged, given, entries } = value
+  const { shareId, viewer, next, link, acknowledged, given, skipped, entries } = value
   if (typeof shareId !== 'string' || shareId === '' || shareId.trim() !== shareId) return null
-  if (!isKey(viewer) || !isInstant(from) || !isStream(next) || !isLink(link)) return null
+  if (!isKey(viewer) || !isStream(next) || !isLink(link)) return null
   if (typeof acknowledged !== 'number' || !Number.isInteger(acknowledged)) return null
-  if (acknowledged < 0 || acknowledged >= next || !isGiven(given) || !Array.isArray(entries)) return null
+  if (acknowledged < 0 || acknowledged >= next || !Array.isArray(entries)) return null
+  if (!isIds(given) || !isIds(skipped) || given.some((id) => skipped.includes(id))) return null
   if (next === 1 && link !== FIRST_LINK) return null
-  // Every number given is acknowledged or kept, and each was a check-in given.
-  if (entries.length !== next - 1 - acknowledged || given.length < next - 1) return null
+  // Every number given is acknowledged or kept, and each was one check-in given: an id
+  // more, and that check-in would never be given (review of #303).
+  if (entries.length !== next - 1 - acknowledged || given.length !== next - 1) return null
   const kept: Entry[] = []
   let before: string | null = null
   for (const [i, item] of entries.entries()) {
@@ -140,7 +150,7 @@ function streamIn(value: unknown): Stream | null {
     kept.push(entry as Entry)
   }
   if (before !== null && before !== link) return null
-  return { shareId, viewer, from, next, link, acknowledged, given: [...given], entries: kept }
+  return { shareId, viewer, next, link, acknowledged, given: [...given], skipped: [...skipped], entries: kept }
 }
 
 /** The streams in what the file's seal opened to, or null when it is not an outbox. */
@@ -167,6 +177,7 @@ function streamsIn(opened: string): Stream[] | null {
 const copyOf = (s: Stream): Stream => ({
   ...s,
   given: [...s.given],
+  skipped: [...s.skipped],
   entries: s.entries.map((e) => ({ ...e })),
 })
 
@@ -287,11 +298,10 @@ export function createOutboxStore(path: string, cipher: TrustCipher): OutboxStor
     status,
     streams: () => held()?.map(copyOf) ?? null,
 
-    give: (viewer, from, items) =>
+    give: (viewer, items) =>
       exclusive(async () => {
         const before = await changeable()
         if (!isKey(viewer.key)) throw new Error("That is not a viewer's key.")
-        if (!isInstant(from)) throw new Error('That is not when a share began.')
         const at = before.findIndex((s) => s.shareId === viewer.shareId)
         const was = before[at]
         // Another stream under these keys, or this one under others: the list and the outbox
@@ -307,38 +317,42 @@ export function createOutboxStore(path: string, cipher: TrustCipher): OutboxStor
             ? {
                 shareId: viewer.shareId,
                 viewer: viewer.key,
-                from,
                 next: 1,
                 link: FIRST_LINK,
                 acknowledged: 0,
                 given: [],
+                skipped: [],
                 entries: [],
               }
             : copyOf(was)
-        const given = new Set(stream.given)
+        const seen = new Set([...stream.given, ...stream.skipped])
         let count = 0
+        const skipped: string[] = []
         for (const { id, message } of items) {
           if (typeof id !== 'string' || id === '' || typeof message !== 'string') {
             throw new Error('That is not a check-in to give.')
           }
-          if (given.has(id)) continue
+          if (seen.has(id)) continue
+          seen.add(id)
           const entry: Entry = { stream: stream.next, previous: stream.link, record: message }
           const contents = contentsOf(stream.viewer, entry)
-          // Checked before it is kept, not when it is sealed: an entry that could never be
-          // sent would hold back every one after it in the stream.
+          // Checked before it is numbered, not when it is sealed: an entry that could never
+          // be sent would hold back every one after it in the stream. So it is left out, and
+          // kept as left out so it is not tried again, and the rest go on (review of #303).
           if (!fitsSealed(Buffer.byteLength(envelopeBytes(contents), 'utf8'))) {
-            throw new Error('A check-in was too long to seal and send, so nothing was given.')
+            stream.skipped.push(id)
+            skipped.push(id)
+            continue
           }
           stream.entries.push(entry)
           stream.given.push(id)
           stream.link = linkOf(contents)
           stream.next += 1
-          given.add(id)
           count += 1
         }
-        if (count === 0) return 0
+        if (count === 0 && skipped.length === 0) return { given: 0, skipped }
         await write(was === undefined ? [...before, stream] : before.map((s, i) => (i === at ? stream : s)))
-        return count
+        return { given: count, skipped }
       }),
 
     acknowledged: (shareId, through) =>

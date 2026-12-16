@@ -23,9 +23,9 @@ It should be enough to understand how the system fits together and where to make
 > hold a household — several people, each with their own baseline, and, where more than
 > one takes readings, asked before each reading who is taking it. Remote access (Phase 5)
 > has begun with the household's own relay (KV-39): a phone can be paired through it and
-> removed again (#40), and each viewer's check-ins are made ready on this computer
-> (KV-302). Sending them is the outbox's other half (#41), and comes next. Nothing here
-> has been used by anyone it was built for.
+> removed again (#40). The outbox (#41) comes next: what it keeps is built and tested
+> (KV-302), and is switched on with sending. Nothing here has been used by anyone it was
+> built for.
 
 ---
 
@@ -201,9 +201,9 @@ app/                     the desktop app (its package is still named `kinvue`, b
                          relay says they were acknowledged; never written over a
                          file that will not open (KV-302, #41)
     outbox-fill.ts       who is given what: every viewer still sent to gets the
-                         check-ins they are missing, after a check-in, a restore, a
-                         change to the list, and at start; never waited on; no
-                         Electron (KV-302, #41)
+                         check-ins they are missing, from the start kept with
+                         them; one pass at a time, never waited on; no Electron.
+                         Not wired into main until sending is (KV-302, #41)
     device-keys.ts       the check-in device's own keys: made when asked, sealed under
                          the OS's own key and read only then, written once and never
                          replaced; signs for the relay client without handing them
@@ -320,8 +320,8 @@ core/                    `@kinvue/core`. Plain TypeScript, no dependencies: no E
                          caregiver's own client draws the same thing (KV-4)
   share/index.ts         what may leave the device: every field classified, the
                          pain note per viewer, seeded records never (KV-37); which
-                         check-ins a viewer's stream gets, from when their share
-                         began (KV-302)
+                         check-ins a viewer's stream gets, from the start kept with
+                         them (KV-302)
   sync/protocol.ts       how the devices and the relay talk: signed requests, envelopes
                          the relay cannot open, the retention KV-33 sets, and the
                          refusals a client reads (KV-39, KV-282)
@@ -799,26 +799,17 @@ them checkable:
 
   **No check-in, reading, answer, name or pain note is sent.** The viewer's name and
   whether they get the pain note are kept on this computer, sealed like the history.
-
-  **What each viewer would be sent is made ready here, and kept here** (KV-302). Once a
-  viewer is approved, their check-ins from the date the approval showed, and each one
-  taken after, are written into an outbox on this computer, one stream per viewer: each
-  check-in as it would leave for them (no pain note unless chosen for them, the share's
-  own id in place of the person's), never a demo day. The outbox is sealed under the
-  operating system's own key, like the history and the list. Nothing in it is sent yet;
-  it holds only what has not been acknowledged, so once sending exists it keeps no
-  second history. Someone removed has their stream deleted when the removal is
-  confirmed. A check-in or a person deleted here is not yet taken out of what waits in
-  the outbox (#45). Check-ins leave only once the outbox's sending half (#41) exists,
-  sealed so that only each viewer can open them, and only to viewers on the list. The relay is the household's own (KV-35).
+  Check-ins leave only once the outbox (#41) exists, sealed so that only each viewer can
+  open them, and only to viewers on the list. The relay is the household's own (KV-35).
   Nobody else's sees any of this. Three steps are confirmed in a window the main process
   draws, which the page cannot answer (KV-296, KV-300): keeping a relay, approving a
   viewer, and removing one (or taking one off the list without the relay).
   Approving is the cared-for person's decision, made at this computer. One screen shows
   them, before anything is kept, what the viewer will see, whether the pain note is
   shared (off unless chosen), and the date the viewer's history would reach back to.
-  Main's window states that date again, from its own reading of the history. Their phone
-  cannot add itself.
+  Main's window states that date again, from its own reading of the history, and the
+  date is kept with the viewer (KV-302), so what is sent to them later never reaches
+  further back, whatever happens to the history meanwhile. Their phone cannot add itself.
 
   **Removing someone** (KV-300, #45) is done from the same list, by the cared-for
   person, and needs nobody else's sign-off. From the moment it is confirmed nothing more
@@ -838,7 +829,7 @@ them checkable:
   is no longer offered, so a viewer can always be taken away.
 
 These describe the app **as it is today**. Sharing now sets up who would see check-ins,
-and makes ready what each would be sent, but sends none. The change that makes check-ins leave (#41) rewrites this section again,
+but sends none. The change that makes check-ins leave (#41) rewrites this section again,
 in the same change, not after it, under the decisions in *Planning for remote access* in
 `ARCHITECTURE.md`.
 

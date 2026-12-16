@@ -18,6 +18,14 @@ import { checkShared, type SharedRecord } from '../share'
  * refuses.
  */
 
+/*
+ * **A stream's order is the order check-ins were given, not the order they were taken**
+ * (review of #303). Each takes the next number when the outbox gives it, so a check-in
+ * restored after newer ones were sent — captured on the 15th, given after the 20th —
+ * comes later in the stream than they do. A client orders what it shows by each record's
+ * `capturedAt`, as the check-in device's own screens do, never by stream number.
+ */
+
 /** The one kind of message today: a check-in, as it left for this viewer. */
 export const CHECK_IN = 'check-in'
 

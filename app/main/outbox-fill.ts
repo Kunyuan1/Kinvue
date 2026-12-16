@@ -1,5 +1,5 @@
 import type { SessionRecord } from '@kinvue/core/session/types'
-import { shareBegan, shareSince } from '@kinvue/core/share'
+import { shareSince } from '@kinvue/core/share'
 import { checkInMessage } from '@kinvue/core/sync/message'
 import { sharingWith, type ViewerStore } from './device-viewers'
 import type { OutboxStatus, OutboxStore } from './outbox'
@@ -12,9 +12,11 @@ import type { OutboxStatus, OutboxStore } from './outbox'
  * - **Who is sent to: `confirmed && ending === null`**, read off the list, never by catching
  *   `sharingWith`'s refusal (KV-300). Anyone else's stream is dropped: a viewer being
  *   removed is never sent what waits in it, so it is not kept either.
- * - **What: `shareSince`, from when their share began.** A viewer approved a moment ago and
- *   one whose stream has run for months are filled by one rule, and `toShared` decides
- *   every record of it (#37).
+ * - **What: `shareSince`, from when their history begins as the person was shown it** — kept
+ *   with the viewer on approving, or their approval itself (`ApprovedViewer.from`), and
+ *   never worked out again (review of #303). A viewer approved a moment ago and one whose
+ *   stream has run for months are filled by one rule, and `toShared` decides every record
+ *   of it (#37).
  * - **Never waited on, and safe to run twice.** It runs after a check-in is saved, after a
  *   restore, after the list of who has access changes and when the app starts. The stream
  *   keeps which check-ins it was given, so a pass that finds nothing new writes nothing; a
@@ -49,20 +51,26 @@ export async function fillOnce(steps: FillSteps): Promise<Filled> {
   if (standing !== 'ready') return { skipped: standing }
   const sentTo = list.filter((v) => v.confirmed && v.ending === null)
   await steps.outbox.keepOnly(sentTo.map((v) => v.shareId))
-  const streams = steps.outbox.streams() ?? []
   let given = 0
   for (const v of sentTo) {
     try {
       const records = await steps.sessions(v.personId)
-      // A stream keeps the day it began; only a new one works it out.
-      const from =
-        streams.find((s) => s.shareId === v.shareId)?.from ??
-        shareBegan(records, v.personId, v.approvedAt)
+      const from = v.from ?? v.approvedAt
       const items = shareSince(records, v.personId, sharingWith(v), from).map((r) => ({
         id: r.id,
         message: checkInMessage(r),
       }))
-      given += await steps.outbox.give({ shareId: v.shareId, key: v.viewer.key }, from, items)
+      const made = await steps.outbox.give({ shareId: v.shareId, key: v.viewer.key }, items)
+      given += made.given
+      // Said once: a check-in left out is kept as left out, and not tried again.
+      if (made.skipped.length > 0) {
+        steps.failed(
+          new Error(
+            `${String(made.skipped.length)} check-in(s) were too long to seal and send, and were ` +
+              `left out of a viewer's stream: ${made.skipped.join(', ')}`,
+          ),
+        )
+      }
     } catch (err) {
       steps.failed(err)
     }

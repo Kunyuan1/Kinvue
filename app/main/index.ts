@@ -44,8 +44,6 @@ import { openLink } from "./links";
 import { checkKey, createApiKeyStore, keySource, type ApiKeyStore } from "./api-key";
 import { createDeviceKeyStore } from "./device-keys";
 import { createViewerStore } from "./device-viewers";
-import { createOutboxStore } from "./outbox";
-import { createOutboxFiller, tellingOnChange } from "./outbox-fill";
 import { createRelayAddressStore } from "./relay-address";
 import { createRelayClient, createRelayTransport } from "./relay-client";
 import {
@@ -304,9 +302,6 @@ function registerIpc(
   protection: () => Promise<Protection>,
   keys: ApiKeyStore,
   sharing: Sharing,
-  // KV-302: each viewer still sent to is given what they are missing. Started and never
-  // waited on, so nothing the person is doing waits for a caregiver's outbox.
-  fillOutbox: () => void,
 ): void {
   // Which key a capture uses: the stored key in a packaged build, `.env`'s in
   // development when it is a key at all (KV-19). See `keySource`.
@@ -480,9 +475,7 @@ function registerIpc(
       const parsed = parseCheckInAnswers(answers);
       if (parsed === null)
         throw new Error("checkin:submit received malformed answers.");
-      const saved = await checkIn.submit(id, captureId, parsed);
-      fillOutbox();
-      return saved;
+      return await checkIn.submit(id, captureId, parsed);
     },
   );
 
@@ -644,8 +637,6 @@ function registerIpc(
     async (contents: unknown): Promise<RestoreResult> => {
       const result = await store.restore(contents);
       if (!result.ok && result.refusal.kind === "before-keys") unconfirmed.hold(page, contents);
-      // A restore can bring check-ins a viewer's share reaches (KV-302).
-      fillOutbox();
       return result;
     };
 
@@ -699,11 +690,7 @@ function registerIpc(
   handle(
     "history:restoreConfirmed",
     (event): Promise<RestoreResult> =>
-      unconfirmed.confirm(event.sender, async (contents) => {
-        const result = await store.restore(contents, { confirmed: true });
-        fillOutbox();
-        return result;
-      }),
+      unconfirmed.confirm(event.sender, (contents) => store.restore(contents, { confirmed: true })),
   );
 
   handle("history:cancelRestore", (): void => {
@@ -946,21 +933,9 @@ app.whenReady().then(async () => {
   // sharing is first set up, and a household that never shares has none.
   const userData = app.getPath("userData");
   const deviceKeys = createDeviceKeyStore(join(userData, "device-keys.json"), cipher);
-  // KV-302. Each viewer's stream, beside the list, sealed the same way. Filled from the
-  // history whenever who is sent to, or what they are sent, may have changed: the list
-  // tells it of each confirmation and removal, wherever sharing makes one.
-  const outbox = createOutboxStore(join(userData, "outbox.json"), cipher);
-  const listed = createViewerStore(join(userData, "viewers.json"), cipher, {
+  const viewers = createViewerStore(join(userData, "viewers.json"), cipher, {
     isPerson: async (id) => (await store.people()).some((p) => p.id === id),
   });
-  const filler = createOutboxFiller({
-    viewers: listed,
-    outbox,
-    sessions: (personId) => store.list(personId),
-    failed: (err) => console.error("The outbox could not be filled.", err),
-  });
-  const fillOutbox = (): void => void filler.fill();
-  const viewers = tellingOnChange(listed, fillOutbox);
   const relayAddress = createRelayAddressStore(join(userData, "relay.json"), cipher);
   // Not read here (review of #291): each sharing call reads what it needs, so nothing
   // waits on a store, or on the operating system's key, before the window opens.
@@ -973,11 +948,9 @@ app.whenReady().then(async () => {
     connect: (address, signer) => createRelayClient(createRelayTransport({ address, signer })),
   });
 
-  registerIpc(store, protection, keys, sharing, fillOutbox);
+  registerIpc(store, protection, keys, sharing);
   createWindow();
   started = true;
-  // Whatever a check-in saved before a crash, or the outbox's key landing since, left unfilled.
-  fillOutbox();
 
   app.on("activate", () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();

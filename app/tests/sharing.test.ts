@@ -10,7 +10,7 @@ import { dayOf } from '../shared/sharing'
 import type { TrustCipher } from '../main/cipher'
 import { createDeviceKeyStore } from '../main/device-keys'
 import type { DevicePairing, PairingState } from '../main/device-pairing'
-import { createViewerStore, sharingWith } from '../main/device-viewers'
+import { type Consent, createViewerStore, sharingWith } from '../main/device-viewers'
 import { createRelayAddressStore } from '../main/relay-address'
 import { enrolledBy, type Enrolment, type RelayAnswer, type RelayClient } from '../main/relay-client'
 import { notConfirmed, type Answer, type Confirm, type Confirmation } from '../main/confirmation'
@@ -49,7 +49,7 @@ const PERSON = '4f1c2a7e-9b3d-4e5f-8a6b-1c2d3e4f5a6b'
 const SECOND = '9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d'
 const RELAY = 'https://relay.example'
 /** The viewer store's question, answered yes, for a viewer kept directly. */
-const YES = (): Promise<boolean> => Promise.resolve(true)
+const YES = (): Promise<Consent> => Promise.resolve({ from: null })
 
 /** The relay, as each test scripts it. */
 function relay() {
@@ -1058,6 +1058,8 @@ describe('confirmed where the page cannot answer (KV-296)', () => {
       ])
       // Asked before the viewer is kept or the relay told.
       expect(keptWhenAsked).toEqual({ pending: [], confirms: 0 })
+      // No check-in to send yet: kept as from their approval onward.
+      expect(t.viewers.list()).toMatchObject([{ name: 'Ana', from: null }])
     })
 
     it('asks with the day their history would begin, from main’s own reading of the history (review of #299)', async () => {
@@ -1083,6 +1085,29 @@ describe('confirmed where the page cannot answer (KV-296)', () => {
       expect(start).not.toBeNull()
       expect(t.asked.at(-1)).toMatchObject({ kind: 'viewer', from: dayOf(start!) })
       expect(read).toEqual([PERSON])
+      // And kept with the viewer, as shown, in the same write (review of #303): what is sent
+      // later begins here, whatever the history does meanwhile.
+      expect(t.viewers.list()).toMatchObject([{ name: 'Ana', from: start!.capturedAt }])
+    })
+
+    it('keeps the start the person was shown, not one worked out after a change to the history (review of #303)', async () => {
+      // Twenty check-ins: the start shown is the sixth. Taken out of the usual while the
+      // question is open, one more would move it back a day; what is kept is what was shown.
+      const days = Array.from({ length: 20 }, (_, i) => ({
+        ...session({ id: `d-${String(i)}`, capturedAt: new Date(Date.UTC(2026, 7, 1, 9) + i * 86_400_000).toISOString() }),
+        personId: PERSON,
+      }))
+      const history = [...days]
+      const t = await enrolled({ sessions: () => Promise.resolve([...history]) })
+      await t.sharing.open()
+      await t.sharing.poll()
+      const shown = shareSetStart(history, PERSON)!.capturedAt
+      t.answer.onAsk = () => {
+        history.splice(10, 1)
+      }
+      await t.sharing.approve({ personId: PERSON, name: 'Ana', painNote: false })
+      expect(shareSetStart(history, PERSON)!.capturedAt < shown).toBe(true)
+      expect(t.viewers.list()).toMatchObject([{ from: shown }])
     })
 
     it('keeps nobody, and asks nothing, when the history cannot be read for the day it would begin', async () => {
