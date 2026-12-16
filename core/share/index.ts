@@ -443,24 +443,7 @@ function leaving(
  * describes: agreeing today must not share weeks nobody agreed to (KV-32).
  */
 function toBeSent(records: readonly SessionRecord[], personId: string): SessionRecord[] {
-  // Nobody is sent the demo. Its days are seeded and never leave, but that is
-  // each record's word for it; this is the share's own (review of #251).
-  if (personId === DEMO_PERSON_ID) return []
-  const theirs = recordsOf(
-    // Read nothing of a record before it is checked (review of #183): a
-    // malformed one — `vitals` that are null — would throw in `unusableReason`
-    // or the baseline window before `mayLeave` could refuse it. Whose it is
-    // comes after the check too: `ownerOf` reads the record. Checked, not
-    // `mayLeave`: the two agree for a real person's record today, since the
-    // only field that may never leave is `seeded` and those are the demo's.
-    // `mayLeave` is still asked below, so it is the tables that decide what
-    // goes and not this filter.
-    records.filter((r) => checkRecord(r) === null),
-    personId,
-  )
-    // The same plain order as the comparisons below, not `localeCompare`'s
-    // collation, so the sort and the selection cannot disagree.
-    .sort((a, b) => (a.capturedAt < b.capturedAt ? -1 : a.capturedAt > b.capturedAt ? 1 : 0))
+  const theirs = theirsInOrder(records, personId)
   // One that may leave, so a record the tables hold back cannot be what dates
   // the share.
   const latest = theirs.filter((r) => mayLeave(r) && unusableReason(r.vitals) === null).at(-1)
@@ -476,6 +459,32 @@ function toBeSent(records: readonly SessionRecord[], personId: string): SessionR
   )
   const reach = typeof stored === 'string' ? stored : (behind[0] ?? latest).capturedAt
   return theirs.filter((r) => r.capturedAt >= reach && mayLeave(r))
+}
+
+/**
+ * This person's check-ins, each checked before anything of it is read, oldest
+ * first; none for the demo. What every share is chosen from (KV-302), so a
+ * new viewer's history and what their stream is given later are picked alike.
+ */
+function theirsInOrder(records: readonly SessionRecord[], personId: string): SessionRecord[] {
+  // Nobody is sent the demo. Its days are seeded and never leave, but that is
+  // each record's word for it; this is the share's own (review of #251).
+  if (personId === DEMO_PERSON_ID) return []
+  return recordsOf(
+    // Read nothing of a record before it is checked (review of #183): a
+    // malformed one — `vitals` that are null — would throw in `unusableReason`
+    // or the baseline window before `mayLeave` could refuse it. Whose it is
+    // comes after the check too: `ownerOf` reads the record. Checked, not
+    // `mayLeave`: the two agree for a real person's record today, since the
+    // only field that may never leave is `seeded` and those are the demo's.
+    // Each caller still asks the tables — `toBeSent` through `mayLeave`,
+    // `shareSince` through `toShared` — so they decide what goes, not this filter.
+    records.filter((r) => checkRecord(r) === null),
+    personId,
+  )
+    // The same plain order as the comparisons in `toBeSent`, not `localeCompare`'s
+    // collation, so the sort and the selection cannot disagree.
+    .sort((a, b) => (a.capturedAt < b.capturedAt ? -1 : a.capturedAt > b.capturedAt ? 1 : 0))
 }
 
 /**
@@ -551,6 +560,28 @@ export function shareSet(
   // may is the same for every viewer.
   checkViewer(viewer)
   return toBeSent(records, personId).flatMap((r) => toShared(r, viewer) ?? [])
+}
+
+/**
+ * What a viewer's stream holds (KV-302): this person's check-ins captured at or
+ * after `from`, oldest first, each as it leaves for `viewer`. `from` is when
+ * their history begins, as the person was shown it on approving and kept with
+ * the viewer (`shareSetStart` then, or the approval itself) — never worked out
+ * again, since a change to the history could move it earlier than anyone agreed
+ * (review of #303). So a check-in saved after the approval joins the stream
+ * through the same filter as the history the viewer was first given: checked,
+ * theirs and never the demo's, and allowed to leave by the tables.
+ */
+export function shareSince(
+  records: readonly SessionRecord[],
+  personId: string,
+  viewer: Viewer,
+  from: string,
+): SharedRecord[] {
+  checkViewer(viewer)
+  return theirsInOrder(records, personId)
+    .filter((r) => r.capturedAt >= from)
+    .flatMap((r) => toShared(r, viewer) ?? [])
 }
 
 /**

@@ -2104,7 +2104,10 @@ authority (below).
   every envelope it has sealed and the last stream number that viewer acknowledged. A
   viewer reconnecting after any gap — six weeks with the phone off — asks from its last
   number, and the device seals what is missing again, deletions included (#45, T12). So
-  nothing depends on the relay keeping anything.
+  nothing depends on the relay keeping anything. *Changed in KV-302:* what it keeps is
+  each entry's text **until the relay says it was acknowledged**, not every envelope for
+  as long as the share lasts, which would be a second history nobody sees or deletes; see
+  *The outbox's streams* below.
 - **The relay keeps as little as it can, for as short as it can.** Ciphertext until each
   recipient has fetched it, at most 14 days; delivery records only for #31's access-history
   window, 30 days. **These are the operator's policy, not controls:** the relay is the
@@ -2714,6 +2717,80 @@ asked it to.
 - **Not here:** a removed viewer the relay lists again after it is restored from an older
   backup (T21's reconciliation): once taken off the list, the device no longer knows them.
   The same holds for someone taken off without the relay, which the dialog says.
+
+**The outbox's streams (KV-302, #41).** Built 2026-12-13, the first half of #41: what
+each viewer is to be sent, kept on the check-in device, **built and tested but not yet
+filled by the app**. Posting, reading acknowledgements, retrying and the dashboard's
+"reached the caregiver" are #41's second half, which wires the fill in with them.
+
+- **What an envelope's record holds** (`core/sync/message.ts`): one message per
+  check-in, `{"kind":"check-in","record":…}`, the record exactly what `toShared` returned
+  for that viewer. The kind is said so #45's deletions can travel in the same stream as a
+  kind of their own; a client that does not know a kind, or whose `checkShared` refuses
+  the record, holds that message aside and reads on, as KV-181 does for a record — the
+  envelope around it has already been checked and linked, and refusing the stream would
+  cost the caregiver every check-in after it. Lives in `core/` so #42 reads it with the
+  same code. **A stream's order is the order check-ins were given, not taken:** one
+  restored after newer ones comes after them, so a client orders by `capturedAt`
+  (review of #303).
+- **When a viewer's history begins is kept, not worked out again** (review of #303).
+  The approval dialog shows `shareSetStart` over the history as it stands; the yes comes
+  back with that start, and it is kept with the viewer in the same write
+  (`ApprovedViewer.from`, the list's file version 3), or null for one approved with
+  nothing to send, who gets check-ins from their approval onward. Worked out again when
+  the stream first opens, the start could move *earlier* than what the person was shown —
+  a check-in deleted from the usual, or older ones restored, widen the window — which is
+  history nobody agreed to share (KV-32). A viewer kept before version 3 reads as from
+  their approval onward: their date was shown and not kept, and that sends less than was
+  agreed, never more; nothing had been sent to anyone before it.
+- **Which check-ins a stream gets** (`shareSince`, beside `shareSet`): this person's,
+  captured at or after that start, through the same filter (`theirsInOrder`), so the two
+  cannot drift; a test shows a stream filled right after approval holds `shareSet`.
+- **The file** (`app/main/outbox.ts`, `outbox.json` beside the list): kept as the list of
+  who has access is (KV-286), sealed under the operating system's own key and never
+  written plain, written whole, read whole or not at all, and one that will not open kept
+  and never written over — a new outbox would restart every stream at 1, which the
+  viewer's app refuses as a broken chain. For each viewer: their key, the next number and
+  the last link, the ids of the check-ins given (exactly one for each number), those left
+  out, and the entries not yet acknowledged. Entries are sealed to the viewer only when
+  posted, so a repost is a fresh seal of the same linked text.
+- **A check-in too long to send is left out, not a block** (review of #303). Each is
+  checked to fit a sealed envelope before it is numbered; one that does not is kept as
+  left out — never numbered, never tried again, said once — and the rest are given. The
+  largest real check-in, a 2,000-character pain note in four-byte characters, fits with
+  room to spare; this is for a field `toShared` sends one day that does not.
+- **Kept until acknowledged, not forever.** The relay is the authority on what a viewer
+  acknowledged (KV-39), so an entry it has acknowledged goes, and what stays is its
+  number and link. What that gives up: a relay restored from an older backup that says a
+  viewer acknowledged less than they did (T21) cannot be sent those entries again — #46's
+  procedure, the newest backup only, is what covers it.
+- **Why the app does not fill it yet** (review of #303). Filled with nothing to empty it,
+  every shared check-in would stay in `outbox.json` for as long as the share lasts — one
+  the person deletes included, where before a deletion took every local copy. That is a
+  second history. So the filler (`app/main/outbox-fill.ts`, no Electron) is built and
+  tested, and #41's second half wires it into main together with what posts and
+  acknowledges, so an entry lives only until its viewer has it. A test pins that main
+  makes no outbox until then. When it is wired: after a check-in is saved, after a
+  restore, after each change the list makes to who is sent to (`tellingOnChange`, which a
+  test holds to every method of the list), and at start; who is sent to is
+  `confirmed && ending === null`, and anyone else's stream is dropped; one pass at a
+  time, a fill asked for during a pass gets one after it, and nothing waits on it.
+- **Open for the sending half:**
+  - **A phone lost and never removed** stops acknowledging, so its stream grows with
+    every check-in. Ageing entries out at the relay's 14 days would lose what a viewer
+    back after a long gap should get (KV-33's six weeks with the phone off), so the
+    likelier answer is to show it — "Ana has not collected anything since …" from the
+    deliveries the device already reads — and leave the person to remove them; a
+    ceiling, if any, is that ticket's to set.
+  - **A check-in or a person deleted here** would still sit in a stream's waiting
+    entries until acknowledged, and is not sent as a deletion (#45).
+- **Seen in the built app** before review, with the fill wired as it then was, on a
+  scratch profile against a local relay with a stand-in phone: approving Ana through
+  main's dialog, which named 25 November, gave her stream the fifteen check-ins from that
+  day, the first linked from `FIRST_LINK`, with the share's id in place of the person's
+  and neither the pain note nor SDNN; the file on disk held none of it readable; the
+  relay held nothing for her; a restart left the file byte for byte the same; and
+  removing her dropped her stream. The review's changes are checked in tests.
 
 ### The caregiver's client (KV-34)
 

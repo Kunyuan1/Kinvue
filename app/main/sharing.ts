@@ -625,7 +625,9 @@ export function createSharing(options: SharingOptions): Sharing {
                 code: state.code,
                 expiresAt: state.expiresAt,
               })
-              return answer === 'yes'
+              // The start the person was just shown, kept with the viewer (review of #303):
+              // what is sent later begins here, whatever the history does meanwhile.
+              return answer === 'yes' ? { from: start?.capturedAt ?? null } : false
             })
             if ('declined' in added) {
               // Anything but yes ends this pairing (review of #297), so the page cannot put the

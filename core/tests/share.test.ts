@@ -10,6 +10,7 @@ import {
   VITALS_POLICY,
   shareSet,
   shareSetStart,
+  shareSince,
   toShared,
   type Policy,
   type Viewer,
@@ -636,6 +637,61 @@ describe('shareSet: what a new viewer is sent (KV-32)', () => {
     expect(shareSetStart([refused(1)], 'test-person')).toBeNull()
     expect(shareSet([refused(1)], 'test-person', VIEWER)).toEqual([])
     expect(shareSet(history(0), 'test-person', VIEWER)).toEqual([])
+  })
+})
+
+describe('shareSince: what a viewer\u2019s stream holds (KV-302)', () => {
+  const on = (day: number, over: Parameters<typeof session>[0] = {}): SessionRecord =>
+    session({
+      id: `d-${day}`,
+      capturedAt: new Date(Date.UTC(2026, 7, 1, 9) + day * 86_400_000).toISOString(),
+      ...over,
+    })
+  const at = (day: number): string => new Date(Date.UTC(2026, 7, 1, 9) + day * 86_400_000).toISOString()
+
+  it('reads nothing of a record before it is checked', async () => {
+    const broken = { ...on(1, { id: 'broken' }), vitals: null } as unknown as SessionRecord
+    const records = [on(0), broken, null as unknown as SessionRecord, on(2)]
+    expect(shareSince(records, 'test-person', VIEWER, at(0)).map((r) => r.id)).toEqual(['d-0', 'd-2'])
+  })
+
+  it('sends this person\u2019s check-ins from then on, oldest first, each as it leaves for the viewer', () => {
+    const records = [
+      on(6, { answers: { painReported: true, painNote: 'knee' } }),
+      on(2),
+      on(4, { vitals: { confidence: 0.2 } }),
+      on(5, { id: 'someone-else' }),
+      on(7, { seeded: true, id: 'seed-7' }),
+    ]
+    records[3]!.personId = 'another-person'
+    const sent = shareSince(records, 'test-person', VIEWER, at(3))
+    // The refused capture is sent, as the history is (KV-100); nobody else\u2019s, and no demo day.
+    expect(sent.map((r) => r.id)).toEqual(['d-4', 'd-6'])
+    expect(sent[1]).toEqual(toShared(records[0]!, VIEWER))
+    expect(sent[1]!.answers.painNote).toBeUndefined()
+    expect(shareSince(records, 'test-person', WITH_NOTE, at(3))[1]!.answers.painNote).toBe('knee')
+    expect(sent.every((r) => r.personId === 'share-7f3a')).toBe(true)
+  })
+
+  it('includes a check-in taken at the very moment it began, and none before', () => {
+    const records = [on(1), on(2), on(3)]
+    expect(shareSince(records, 'test-person', VIEWER, on(2).capturedAt).map((r) => r.id)).toEqual([
+      'd-2',
+      'd-3',
+    ])
+  })
+
+  it('sends the demo nothing, and refuses a viewer with no share id', () => {
+    expect(shareSince([on(1)], DEMO_PERSON_ID, VIEWER, at(0))).toEqual([])
+    expect(() => shareSince([on(1)], 'test-person', { ...VIEWER, shareId: '' }, at(0))).toThrow()
+  })
+
+  it('gives a new viewer\u2019s stream exactly the history the approval chose', () => {
+    // Filled the moment after approval, the stream holds `shareSet`: the two are one choice.
+    const days = Array.from({ length: 20 }, (_, i) => on(i))
+    expect(shareSince(days, 'test-person', VIEWER, shareSetStart(days, 'test-person')!.capturedAt)).toEqual(
+      shareSet(days, 'test-person', VIEWER),
+    )
   })
 })
 

@@ -13,6 +13,7 @@ import {
   sharingWith,
   type Approval,
   type ApprovedViewer,
+  type Consent,
   type ViewerStore,
 } from '../main/device-viewers'
 
@@ -98,7 +99,7 @@ const AT = new Date('2026-12-08T10:00:00.000Z')
 const people = new Set([PERSON, OTHER_PERSON])
 const isPerson = (id: string): Promise<boolean> => Promise.resolve(people.has(id))
 /** `add`'s question, answered yes: `askFirst` is required (review of #297). */
-const YES = (): Promise<boolean> => Promise.resolve(true)
+const YES = (): Promise<Consent> => Promise.resolve({ from: null })
 
 const approval = (changes: Partial<Approval> = {}): Approval => ({
   personId: PERSON,
@@ -119,6 +120,7 @@ const kept = (changes: Partial<ApprovedViewer> = {}): ApprovedViewer => ({
   name: 'Ana',
   painNote: false,
   approvedAt: AT.toISOString(),
+  from: null,
   confirmed: true,
   ending: null,
   ...changes,
@@ -148,6 +150,7 @@ describe('keeping a viewer', () => {
       name: 'Ana',
       painNote: true,
       approvedAt: AT.toISOString(),
+      from: null,
       confirmed: false,
       ending: null,
     }
@@ -183,7 +186,7 @@ describe('keeping a viewer', () => {
     expect(text).not.toContain(PERSON)
     const file = JSON.parse(text) as { version: unknown; sealed: string }
     expect(Object.keys(file).sort()).toEqual(['sealed', 'version'])
-    expect(file.version).toBe(2)
+    expect(file.version).toBe(3)
     expect(JSON.parse(cipher('ours').open(file.sealed))).toEqual({ viewers: store.list() })
   })
 
@@ -387,7 +390,7 @@ describe('removing a viewer: kept as being removed until the relay has ended it 
     expect(await readFile(path, 'utf8')).toBe('not json')
   })
 
-  it('reads a version 1 list with nobody being removed, and writes it as version 2 at its next change', async () => {
+  it('reads a version 1 list with nobody being removed, and writes it as version 3 at its next change', async () => {
     const path = await listPath()
     const old = { ...kept() } as Partial<ApprovedViewer>
     delete old.ending
@@ -397,7 +400,53 @@ describe('removing a viewer: kept as being removed until the relay has ended it 
     expect(store.list()).toEqual([kept()])
     await store.end(kept().shareId)
     const file = JSON.parse(await readFile(path, 'utf8')) as { version: unknown }
-    expect(file.version).toBe(2)
+    expect(file.version).toBe(3)
+  })
+})
+
+describe('when a viewer\u2019s history begins, kept as the person was shown it (KV-302, review of #303)', () => {
+  const START = '2026-11-25T09:00:00.000Z'
+
+  it('keeps the start the yes came with, in the same write as the viewer', async () => {
+    const path = await listPath()
+    const store = createViewerStore(path, cipher('ours'), { isPerson, now: () => AT })
+    const added = await store.add(approval(), () => Promise.resolve({ from: START }))
+    expect(added).toMatchObject({ ok: true, viewer: { from: START } })
+    await store.confirm((added as { viewer: ApprovedViewer }).viewer.shareId)
+    const again = createViewerStore(path, cipher('ours'), { isPerson })
+    await again.load()
+    expect(again.list()).toMatchObject([{ from: START }])
+  })
+
+  it('refuses a start that is not a check-in\u2019s time, writing nothing', async () => {
+    const path = await listPath()
+    const store = createViewerStore(path, cipher('ours'), { isPerson, now: () => AT })
+    for (const from of ['2026-11-25', 'soon', 7]) {
+      await expect(store.add(approval(), () => Promise.resolve({ from } as Consent))).rejects.toThrow(
+        /not when a viewer/,
+      )
+    }
+    expect(await exists(path)).toBe(false)
+  })
+
+  it('reads a viewer from a version 2 list as sent check-ins from their approval onward', async () => {
+    // Its start was shown and not kept: less than the person agreed to, never more.
+    const path = await listPath()
+    await writeFile(path, sealedFile({ viewers: [{ ...kept(), from: START }] }, 2))
+    const store = createViewerStore(path, cipher('ours'), { isPerson })
+    expect(await store.load()).toBe('ready')
+    expect(store.list()).toEqual([kept({ from: null })])
+  })
+
+  it('reads a version 3 list with every start checked', async () => {
+    const reads = async (from: unknown): Promise<string> => {
+      const path = await listPath()
+      await writeFile(path, sealedFile({ viewers: [{ ...kept(), from }] }, 3))
+      return createViewerStore(path, cipher('ours'), { isPerson }).load()
+    }
+    expect(await reads(START)).toBe('ready')
+    expect(await reads(null)).toBe('ready')
+    for (const from of [undefined, '2026-11-25', 7]) expect(await reads(from)).toBe('unreadable')
   })
 })
 
@@ -607,7 +656,7 @@ describe('where no list can be kept', () => {
 describe('a file that will not open', () => {
   it.each([
     ['not JSON', 'not json'],
-    ['another version', sealedFile({ viewers: [] }, 3)],
+    ['another version', sealedFile({ viewers: [] }, 4)],
     [
       'a pending viewer being removed (KV-300)',
       sealedFile({ viewers: [kept({ confirmed: false, ending: AT.toISOString() })] }, 2),
@@ -753,7 +802,7 @@ describe('confirmed before it is kept (KV-296)', () => {
       // Nothing written while the person is asked.
       expect(await exists(path)).toBe(false)
       expect(store.pending()).toEqual([])
-      return true
+      return { from: null }
     })
     // The name normalised, as kept: never the text the page sent.
     expect(asked).toEqual([{ personId: PERSON, name: 'Ana', painNote: true }])
@@ -770,7 +819,7 @@ describe('confirmed before it is kept (KV-296)', () => {
     expect(store.pending()).toEqual([])
     expect(store.list()).toEqual([])
     // And the same viewer can still be approved after.
-    expect(await store.add(approval(), () => Promise.resolve(true))).toMatchObject({ ok: true })
+    expect(await store.add(approval(), YES)).toMatchObject({ ok: true })
   })
 
   it('writes nothing when asking throws, and says so', async () => {
@@ -788,9 +837,9 @@ describe('confirmed before it is kept (KV-296)', () => {
     await store.load()
     await admit(store, approval())
     let asks = 0
-    const ask = (): Promise<boolean> => {
+    const ask = (): Promise<Consent> => {
       asks += 1
-      return Promise.resolve(true)
+      return YES()
     }
     // A name with a line break in it never reaches the dialog, where it could draw a line of its own.
     expect(await store.add(approval({ viewer: phone(2), name: 'Ben\nThe pain note: not shared' }), ask)).toEqual({

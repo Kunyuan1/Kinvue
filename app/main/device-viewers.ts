@@ -7,6 +7,7 @@ import {
   MAX_NAME_LENGTH,
   type NameProblem,
 } from '@kinvue/core/session/people'
+import { isInstant } from '@kinvue/core/session/check'
 import { keepToOwnUser, OWN_USER_ONLY, replaceFile } from '@kinvue/core/session/replace'
 import type { Viewer } from '@kinvue/core/share'
 import { isKey, isObject, type Keys } from '@kinvue/core/sync/protocol'
@@ -72,6 +73,15 @@ export interface ApprovedViewer {
   /** When the person approved them: "since when", on the list (KV-31). */
   approvedAt: string
   /**
+   * When their history begins, as the person was shown it on approving (KV-302): the
+   * `capturedAt` of the first check-in they are sent, or null when there was none to send
+   * then, and they are sent check-ins from their approval onward. Kept in the same write as
+   * the approval and never worked out again: the history can change before the outbox
+   * reads it — a check-in deleted from the usual, older ones restored — and worked out
+   * again it could reach further back than anyone agreed to (review of #303).
+   */
+  from: string | null
+  /**
    * Whether the relay has confirmed them (review of #287). Kept before the confirmation is
    * sent, and never listed or sent anything until it is.
    */
@@ -113,6 +123,15 @@ export type ApprovalResult =
   | { ok: false; problem: ApprovalProblem }
   /** `askFirst` was answered no: nothing was written (KV-296). */
   | { ok: false; declined: true }
+
+/**
+ * The person's yes to keeping a viewer, with when that viewer's history begins as it was
+ * shown to them (`ApprovedViewer.from`): kept with the viewer, so what is sent can never
+ * begin earlier than what was agreed (review of #303).
+ */
+export interface Consent {
+  from: string | null
+}
 
 /** What `add` is about to keep, as it will keep it: for the person to confirm first. */
 export interface AboutToKeep {
@@ -164,10 +183,14 @@ export interface ViewerStore {
    *
    * `askFirst` is asked once every check has passed and before anything is written, with
    * the viewer as they will be kept (KV-296): the person confirms what is kept, not what
-   * was asked for. No writes nothing, and comes back `declined`. Required, so no caller
-   * keeps a viewer without asking (review of #297).
+   * was asked for. No (`false`) writes nothing, and comes back `declined`; a yes says when
+   * the viewer's history begins, as the person was shown it, and that is kept with them
+   * (KV-302). Required, so no caller keeps a viewer without asking (review of #297).
    */
-  add(approval: Approval, askFirst: (keeping: AboutToKeep) => Promise<boolean>): Promise<ApprovalResult>
+  add(
+    approval: Approval,
+    askFirst: (keeping: AboutToKeep) => Promise<Consent | false>,
+  ): Promise<ApprovalResult>
   /**
    * Marks a pending viewer confirmed, once the relay has taken the confirmation: from then
    * on it is listed and sent to. Throws, writing nothing, for a share id not pending here.
@@ -197,12 +220,15 @@ export interface ViewerStore {
 
 /**
  * The list file's version. 2 (KV-300) adds `ending` to each viewer; a version 1 file reads
- * with nobody being removed, and is written as version 2 at its next change. A build from
- * before reads a version 2 file as not its own, and keeps it, rather than send to a viewer
- * being removed.
+ * with nobody being removed. 3 (KV-302) adds `from`; a viewer in a file from before reads
+ * as sent check-ins from their approval onward, since the date they were shown was not
+ * kept: less than the person agreed to, never more, and nothing had been sent to anyone
+ * before it. An older file is written as version 3 at its next change. A build from before
+ * reads a newer file as not its own, and keeps it, rather than send to a viewer being
+ * removed or from a day nobody chose.
  */
-const FILE_VERSION = 2
-const FILE_VERSIONS_READ: readonly unknown[] = [1, 2]
+const FILE_VERSION = 3
+const FILE_VERSIONS_READ: readonly unknown[] = [1, 2, 3]
 
 /**
  * What `toShared` and `shareSet` take for `approved`: grants read from one place. A
@@ -247,6 +273,9 @@ function viewerIn(value: unknown, version: unknown): ApprovedViewer | null {
   // confirmed viewer is ever being removed.
   const ending = version === 1 ? null : value.ending
   if (ending !== null && !(confirmed && isTime(ending))) return null
+  // From version 3 always written: a check-in's time, or null for "from approval on".
+  const from = version === 1 || version === 2 ? null : value.from
+  if (from !== null && !isInstant(from)) return null
   return {
     shareId,
     personId,
@@ -254,6 +283,7 @@ function viewerIn(value: unknown, version: unknown): ApprovedViewer | null {
     name,
     painNote,
     approvedAt,
+    from,
     confirmed,
     ending,
   }
@@ -471,8 +501,10 @@ export function createViewerStore(
         if (!named.ok) return named
         // Asked last, of what is kept: a name the dialog shows has passed `checkName`, so it
         // holds no break that could draw a line of its own (KV-296).
-        if (!(await askFirst({ personId, name: named.name, painNote }))) {
-          return { ok: false, declined: true }
+        const consent = await askFirst({ personId, name: named.name, painNote })
+        if (consent === false) return { ok: false, declined: true }
+        if (consent.from !== null && !isInstant(consent.from)) {
+          throw new Error('That is not when a viewer\u2019s history begins.')
         }
         const added: ApprovedViewer = {
           shareId: randomUUID(),
@@ -481,6 +513,7 @@ export function createViewerStore(
           name: named.name,
           painNote,
           approvedAt: now().toISOString(),
+          from: consent.from,
           confirmed: false,
           ending: null,
         }

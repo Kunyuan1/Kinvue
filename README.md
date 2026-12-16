@@ -22,9 +22,10 @@ It should be enough to understand how the system fits together and where to make
 > measured (KV-65): a licence meter, not the video. Since KV-18 one check-in computer can
 > hold a household — several people, each with their own baseline, and, where more than
 > one takes readings, asked before each reading who is taking it. Remote access (Phase 5)
-> has begun with the household's own relay (KV-39), which runs but which nothing connects
-> to yet: pairing (#40) and the outbox (#41) come next. Nothing here has been used by
-> anyone it was built for.
+> has begun with the household's own relay (KV-39): a phone can be paired through it and
+> removed again (#40). The outbox (#41) comes next: what it keeps is built and tested
+> (KV-302), and is switched on with sending. Nothing here has been used by anyone it was
+> built for.
 
 ---
 
@@ -195,6 +196,14 @@ app/                     the desktop app (its package is still named `kinvue`, b
                          written over a file that will not open (KV-286, #40); one
                          being removed is kept, never sealed to, until the relay
                          has ended their share (KV-300, #45)
+    outbox.ts            each viewer's stream: their check-ins as messages, numbered
+                         and linked, kept sealed under the OS's own key until the
+                         relay says they were acknowledged; never written over a
+                         file that will not open (KV-302, #41)
+    outbox-fill.ts       who is given what: every viewer still sent to gets the
+                         check-ins they are missing, from the start kept with
+                         them; one pass at a time, never waited on; no Electron.
+                         Not wired into main until sending is (KV-302, #41)
     device-keys.ts       the check-in device's own keys: made when asked, sealed under
                          the OS's own key and read only then, written once and never
                          replaced; signs for the relay client without handing them
@@ -310,12 +319,17 @@ core/                    `@kinvue/core`. Plain TypeScript, no dependencies: no E
   trend/index.ts         the trend's series and its sentences, shaped here so the
                          caregiver's own client draws the same thing (KV-4)
   share/index.ts         what may leave the device: every field classified, the
-                         pain note per viewer, seeded records never (KV-37)
+                         pain note per viewer, seeded records never (KV-37); which
+                         check-ins a viewer's stream gets, from the start kept with
+                         them (KV-302)
   sync/protocol.ts       how the devices and the relay talk: signed requests, envelopes
                          the relay cannot open, the retention KV-33 sets, and the
                          refusals a client reads (KV-39, KV-282)
   sync/envelope.ts       what an envelope signs, how each links to the one before,
                          and how what is sealed is laid out (KV-231)
+  sync/message.ts        what an envelope's record holds: a check-in as it left for
+                         that viewer, and how a viewer's app reads one or holds it
+                         aside (KV-302)
   sync/pairing.ts        what a joining viewer commits to, and the six-digit code both
                          screens show, from four keys and two values (KV-276)
   sync/vectors.ts        fixed keys, envelopes and a pairing, with the signatures,
@@ -326,8 +340,9 @@ core/                    `@kinvue/core`. Plain TypeScript, no dependencies: no E
 
 relay/                   `@kinvue/relay`: the household's relay (KV-39), on Node. Built
                          into one file with core inside it, so it needs nothing installed
-                         where it runs. Nothing is sent to it yet: the desktop app does
-                         not connect until pairing (#40) and the outbox (#41).
+                         where it runs. The desktop app enrols, pairs and removes
+                         viewers through it (#40); no check-in is sent to it until
+                         the outbox's sending half (#41).
   main.ts                `npm run relay`: its configuration, its lock, the device's
                          one-time token at start, and its log on standard output
   server.ts              the routes: envelopes in from the check-in device, out to the
@@ -792,8 +807,9 @@ them checkable:
   Approving is the cared-for person's decision, made at this computer. One screen shows
   them, before anything is kept, what the viewer will see, whether the pain note is
   shared (off unless chosen), and the date the viewer's history would reach back to.
-  Main's window states that date again, from its own reading of the history. Their phone
-  cannot add itself.
+  Main's window states that date again, from its own reading of the history, and the
+  date is kept with the viewer (KV-302), so what is sent to them later never reaches
+  further back, whatever happens to the history meanwhile. Their phone cannot add itself.
 
   **Removing someone** (KV-300, #45) is done from the same list, by the cared-for
   person, and needs nobody else's sign-off. From the moment it is confirmed nothing more
