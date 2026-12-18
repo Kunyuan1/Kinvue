@@ -124,3 +124,79 @@ export type ForgetResult = { ok: true } | { ok: false; words: string }
 
 /** A step of setting up that may be refused in words. */
 export type SetUpResult = { ok: true; status: SharingStatus } | { ok: false; words: string }
+
+/**
+ * Where one check-in stands with a viewer it is sent to (KV-304, #41):
+ * - `collected`: their phone has it (the relay says they acknowledged it);
+ * - `sent`: the relay holds it for them, and their phone has not collected it yet;
+ * - `waiting`: not with the relay yet — not tried, or the relay not reached;
+ * - `not-sendable`: too long to seal and send, so left out of what they are sent.
+ */
+export type DeliveryState = 'collected' | 'sent' | 'waiting' | 'not-sendable' | 'stuck'
+
+/**
+ * Why the relay is not posted to for one viewer (review of #305): it does not hold them
+ * (422, or missing from its deliveries), their mailbox is full (507), it says they hold less
+ * than before (a relay restored from an older backup, T21) or more than this device gave,
+ * or it refused the post for another reason.
+ */
+export type StuckWhy = 'not-held' | 'full' | 'behind' | 'ahead' | 'refused'
+
+/**
+ * Whether a check-in reached each viewer it is sent to, as the dashboard shows it under the
+ * check-in: their names and states, never their keys. No viewers when it is sent to nobody.
+ */
+export interface CheckInDelivery {
+  /** One for each viewer, by their share id (never their keys), which tells two of one name apart. */
+  viewers: { shareId: string; name: string; state: DeliveryState; why?: StuckWhy }[]
+  /** Since when the relay has gone unanswered, of the tries since it last answered; null while it answers. */
+  unreachableSince: number | null
+}
+
+/** When `at` was, said with its day when that is not `now`'s (review of #305). */
+function whenSaid(at: number, now: number): string {
+  const then = new Date(at)
+  const time = then.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })
+  if (then.toDateString() === new Date(now).toDateString()) return time
+  const day = then.toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' })
+  return `${time} on ${day}`
+}
+
+/** Why one viewer is not sent to, in the caregiver's words. */
+function stuckWords(name: string, why: StuckWhy | undefined): string {
+  switch (why) {
+    case 'not-held':
+      return `Not sent to ${name}: the relay no longer knows their phone. If the relay was restored from a backup, it needs its newest one.`
+    case 'behind':
+      return `Not sent to ${name}: the relay says their phone has less than it said before, as a relay restored from an older backup would. It needs its newest one.`
+    case 'ahead':
+      return `Not sent to ${name}: the relay says their phone has more than this computer ever sent it, so nothing more is sent there.`
+    case 'full':
+      return `Not sent to ${name}: their mailbox at the relay is full. It empties as their phone collects, and this computer tries again on its own.`
+    case 'refused':
+    case undefined:
+      return `Not sent to ${name}: the relay refused it. This computer tries again on its own.`
+  }
+}
+
+/** What the dashboard says of `delivery`, one line for each viewer, for the caregiver. */
+export function deliveryLines(delivery: CheckInDelivery, now: number = Date.now()): string[] {
+  const since =
+    delivery.unreachableSince === null
+      ? ''
+      : ` The relay has not been reached since ${whenSaid(delivery.unreachableSince, now)}; it is tried again on its own.`
+  return delivery.viewers.map(({ name, state, why }) => {
+    switch (state) {
+      case 'collected':
+        return `${name}'s phone has this check-in.`
+      case 'sent':
+        return `Sent for ${name}. Their phone has not collected it yet.`
+      case 'waiting':
+        return `Not sent to ${name} yet.${since}`
+      case 'not-sendable':
+        return `This check-in is too long to send, so ${name} is not sent it.`
+      case 'stuck':
+        return stuckWords(name, why)
+    }
+  })
+}

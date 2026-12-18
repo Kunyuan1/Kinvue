@@ -23,9 +23,9 @@ It should be enough to understand how the system fits together and where to make
 > hold a household — several people, each with their own baseline, and, where more than
 > one takes readings, asked before each reading who is taking it. Remote access (Phase 5)
 > has begun with the household's own relay (KV-39): a phone can be paired through it and
-> removed again (#40). The outbox (#41) comes next: what it keeps is built and tested
-> (KV-302), and is switched on with sending. Nothing here has been used by anyone it was
-> built for.
+> removed again (#40), and each approved phone is sent its check-ins through it, sealed so
+> only it can open them (#41, KV-304). The caregiver's app that reads them (#42) is not
+> built yet. Nothing here has been used by anyone it was built for.
 
 ---
 
@@ -180,8 +180,8 @@ app/                     the desktop app (its package is still named `kinvue`, b
     seal-loop.ts         the key and the history sealed once the OS key is on disk; no
                          Electron (KV-175, KV-19)
     envelope-seal.ts     an envelope signed and sealed to one viewer with libsodium,
-                         for the outbox to come, and a request to the relay signed
-                         (KV-231, #41, KV-282)
+                         for the outbox, and a request to the relay signed
+                         (KV-231, KV-304, KV-282)
     relay-client.ts      the device's requests to the relay, signed through the key
                          store, HTTPS off this computer; enrolment with the
                          household's token, and what each refusal says
@@ -197,17 +197,23 @@ app/                     the desktop app (its package is still named `kinvue`, b
                          being removed is kept, never sealed to, until the relay
                          has ended their share (KV-300, #45)
     outbox.ts            each viewer's stream: their check-ins as messages, numbered
-                         and linked, kept sealed under the OS's own key until the
-                         relay says they were acknowledged; never written over a
-                         file that will not open (KV-302, #41)
+                         and linked, each sealed once and kept so, until the relay
+                         says it was acknowledged; nothing once handed to the relay
+                         changed, and a deleted one never handed over taken out;
+                         sealed under the OS's own key, never written over a file
+                         that will not open (KV-302, KV-304)
     outbox-fill.ts       who is given what: every viewer still sent to gets the
                          check-ins they are missing, from the start kept with
-                         them; one pass at a time, never waited on; no Electron.
-                         Not wired into main until sending is (KV-302, #41)
+                         them, and loses what was deleted before they had it; one
+                         pass at a time, never waited on; no Electron (KV-302)
+    outbox-send.ts       each viewer's entries posted to the relay apart, sealed to
+                         them, and let go once acknowledged; retried with backoff;
+                         whether a check-in reached each viewer; no Electron
+                         (KV-304, #41)
     device-keys.ts       the check-in device's own keys: made when asked, sealed under
                          the OS's own key and read only then, written once and never
-                         replaced; signs for the relay client without handing them
-                         out (KV-280, KV-282, KV-288, #40)
+                         replaced; signs for the relay client and seals for the
+                         outbox without handing them out (KV-280, KV-282, KV-304)
     relay-address.ts     where the household's relay is: sealed under the OS's own key
                          and read only then, never written over a file that will not
                          open (KV-290)
@@ -270,6 +276,8 @@ app/                     the desktop app (its package is still named `kinvue`, b
                          sharing, from the dashboard: where it stands, the relay and
                          enrolment, a pairing from its code to the person's decision,
                          and who has access (KV-298, #40)
+      DeliveryLine.tsx   under the latest check-in: whether each viewer's phone has
+                         it, from what this computer keeps (KV-304, #41)
       ForgetKey.tsx      the saved key deleted, for a key store that stays locked (KV-19)
       NameField.tsx      a person's name, typed in: on the setup screen, and to add or
                          rename someone from the dashboard (KV-18)
@@ -341,8 +349,8 @@ core/                    `@kinvue/core`. Plain TypeScript, no dependencies: no E
 relay/                   `@kinvue/relay`: the household's relay (KV-39), on Node. Built
                          into one file with core inside it, so it needs nothing installed
                          where it runs. The desktop app enrols, pairs and removes
-                         viewers through it (#40); no check-in is sent to it until
-                         the outbox's sending half (#41).
+                         viewers through it (#40), and posts each viewer's sealed
+                         check-ins to it (#41).
   main.ts                `npm run relay`: its configuration, its lock, the device's
                          one-time token at start, and its log on standard output
   server.ts              the routes: envelopes in from the check-in device, out to the
@@ -472,9 +480,10 @@ check-in that quietly invented vitals would be worse than no check-in at all.
 
 ### The relay (KV-39)
 
-The household's own relay, for remote access (Phase 5). **Nothing connects to it yet**:
-the desktop app sends nothing until pairing (#40) and the outbox (#41) are built, and the
-privacy section below still holds as written. Running one now is for trying it.
+The household's own relay, for remote access (Phase 5). The desktop app pairs phones
+through it (#40) and posts each one its check-ins, sealed so only that phone can open them
+(#41). The caregiver's app that collects them (#42) is not built yet, so running one now is
+for trying it; what it is sent is under *Privacy*.
 
 To try it in a checkout, which builds it and then runs it:
 
@@ -566,7 +575,7 @@ ends of the protocol read it, or in `relay/server.ts` for what only the relay en
 
 | Constant | Where | Value |
 |---|---|---|
-| `ENVELOPE_RETENTION_MS` | `core/sync/protocol.ts` | 14 days — a sealed envelope not fetched by then is dropped; the check-in device is the outbox and seals it again when asked (KV-33) |
+| `ENVELOPE_RETENTION_MS` | `core/sync/protocol.ts` | 14 days — a sealed envelope not fetched by then is dropped; the check-in device is the outbox (KV-33), and seals one not yet collected again a day before (`RENEW_AFTER_MS`, KV-304) |
 | `DELIVERY_RETENTION_MS` | `core/sync/protocol.ts` | 30 days — how long a viewer's fetch times are kept, for the person's *who looked and when* (KV-31) |
 | `MAX_WAITING_PER_VIEWER` | `core/sync/protocol.ts` | 256 envelopes in one viewer's mailbox; a post past it writes nothing |
 | `MAX_DELIVERIES_KEPT_PER_VIEWER` | `core/sync/protocol.ts` | 256 fetch times per viewer, the newest kept; a fetch is recorded only when it hands over something new (KV-224) |
@@ -576,6 +585,7 @@ ends of the protocol read it, or in `relay/server.ts` for what only the relay en
 | `MAX_ADDRESSES_COUNTED` | `relay/server.ts` | 10000 addresses the attempt ledger counts apart, an IPv6 address by its /64. Past it, a new address is counted with every other new one, as one: bounded memory, fail-closed |
 | `MAX_CONNECTIONS` | `relay/server.ts` | 64 open at once |
 | `EXPIRE_EVERY_MS` | `relay/server.ts` | 1 hour — how often retention runs |
+| `RETRY_FIRST_MS` · `RETRY_MOST_MS` · `ASK_AGAIN_MS` | `app/main/outbox-send.ts` | The check-in device's side (KV-304): 30 s, doubling to 15 min, between tries while the relay does not answer · 5 min between asking what each phone has, while one has not collected something |
 
 ---
 
@@ -676,10 +686,10 @@ them checkable:
   are reduced to a handful of numbers. Nothing writes footage to disk. While a capture is
   running they also cross the preload bridge as small JPEGs so the person can see their
   own framing — held only long enough to draw, never saved, and never sent anywhere else.
-- **No backend of ours, and no check-in leaves this machine yet.** Sessions are written and
-  read locally; nothing here uploads them. The one place the app speaks to besides
-  Presage is the household's own relay, and only once someone sets sharing up (below).
-  The renderer's CSP is `default-src 'self'`, so
+- **No backend of ours.** Sessions are written and read locally. The one place the app
+  speaks to besides Presage is the household's own relay, and only once someone sets
+  sharing up; check-ins go there only for a phone the cared-for person approved, sealed so
+  that only that phone can open them (below). The renderer's CSP is `default-src 'self'`, so
   the UI cannot load or call out to a remote origin even by accident. The routes past a
   CSP that were measured to reach the network from the page, WebRTC and DNS prefetch, are
   closed in the main process, and measured closed (KV-294). That is every route tried, not
@@ -780,11 +790,12 @@ them checkable:
   them, without a sign on any card that it had (ARCHITECTURE.md).
 - **Opt-in by design.** Capture runs only when someone presses the button. There is no
   background monitoring and no always-on camera.
-- **Sharing can be set up, and shares nothing yet** (KV-298, #40). Under *Sharing
-  check-ins* on the dashboard, someone can point this computer at the household's own
-  relay, enrol it there with a one-time token from whoever runs it, and pair a phone by a
-  code compared on both screens. Until then the app never contacts a relay. Once it is
-  set up, what goes to the relay is:
+- **Sharing sends each approved phone its check-ins, sealed to it, through the
+  household's own relay** (KV-298, KV-304; #40, #41). Under *Sharing check-ins* on the
+  dashboard, someone can point this computer at the household's own relay, enrol it there
+  with a one-time token from whoever runs it, and pair a phone by a code compared on both
+  screens. Until then the app never contacts a relay. Once it is set up, what goes to the
+  relay is:
   - **the one-time enrolment token and this computer's public keys**, at enrolment, and
     every request after it signed with them;
   - **a pairing opened, settled or closed**: when, and this computer's half of the code.
@@ -796,17 +807,46 @@ them checkable:
   - **a viewer removed** (KV-300): their public key, so the relay ends their share, and
     then, if the relay says it holds no such viewer, its list of viewers is asked to be
     sure.
+  - **each check-in, for each phone it is sent to** (KV-304), once it is saved: one
+    envelope per phone, signed by this computer and sealed to that phone's key, which the
+    relay cannot open. What the relay sees is which phone it is for, its number in that
+    phone's stream, its size and when it came. Every few minutes while a phone has not
+    collected something, the relay is asked what each phone has; an envelope a phone has
+    not collected in thirteen days is sealed again and sent again, so it does not expire
+    at the relay, and that shows in the phone's access history as a new delivery.
 
-  **No check-in, reading, answer, name or pain note is sent.** The viewer's name and
-  whether they get the pain note are kept on this computer, sealed like the history.
-  Check-ins leave only once the outbox (#41) exists, sealed so that only each viewer can
-  open them, and only to viewers on the list. The relay is the household's own (KV-35).
-  Nobody else's sees any of this. Three steps are confirmed in a window the main process
-  draws, which the page cannot answer (KV-296, KV-300): keeping a relay, approving a
-  viewer, and removing one (or taking one off the list without the relay).
-  Approving is the cared-for person's decision, made at this computer. One screen shows
-  them, before anything is kept, what the viewer will see, whether the pain note is
-  shared (off unless chosen), and the date the viewer's history would reach back to.
+  **What is inside an envelope** is the check-in as #37's tables let it leave for that
+  phone (`core/share`): when it was taken and in which time zone, the readings and how
+  confident the capture was, the answers, the verdict and the rules that fired with their
+  explanations, and the counts the baseline rests on. The person's id is replaced by the
+  share's own; their name, HRV's SDNN and anything marked as the demo never leave; **the
+  pain note only to a phone the person chose to give it**. Nothing from before the date
+  the approval showed is sent, nor anything to a phone not confirmed or being removed. The
+  viewer's name is kept on this computer only, sealed like the history. The relay is the
+  household's own (KV-35); nobody else's sees any of this.
+
+  **Deleting a check-in reaches only what has not left this computer** (KV-304). One
+  deleted here before it was ever handed to the relay is taken out of what waits, and the
+  ones after it are numbered again, so the phone never learns there was one. **One already
+  handed to the relay is still sent, and one a phone has stays on it**, until deleting
+  reaches phones too (#45): once handed over, the phone may hold it already, and changing
+  it here would break the order its phone checks, for good. Most check-ins are handed over
+  within seconds of being saved, so in practice this covers deleting while the relay could
+  not be reached.
+
+  **What waits is kept here, sealed, until collected.** Each phone's check-ins wait in an
+  outbox on this computer, sealed under the operating system's key like the history, until
+  the relay says that phone has them; then they go. With the relay unreachable, nothing is
+  lost and nothing waits on it: the check-in is saved as always, and sent once the relay
+  answers. Under the latest check-in, the dashboard says whether each phone has it, and
+  why not, when the relay will not take a phone's check-ins (its mailbox full, say).
+
+  Three steps are confirmed in a window the main process draws, which the page cannot
+  answer (KV-296, KV-300): keeping a relay, approving a viewer, and removing one (or taking
+  one off the list without the relay). Approving is the cared-for person's decision, made
+  at this computer. One screen shows them, before anything is kept, what the viewer will
+  see, whether the pain note is shared (off unless chosen), and the date the viewer's
+  history would reach back to.
   Main's window states that date again, from its own reading of the history, and the
   date is kept with the viewer (KV-302), so what is sent to them later never reaches
   further back, whatever happens to the history meanwhile. Their phone cannot add itself.
@@ -828,10 +868,11 @@ them checkable:
   until there is a lock of each person's own (T2). Removing stays possible where sharing
   is no longer offered, so a viewer can always be taken away.
 
-These describe the app **as it is today**. Sharing now sets up who would see check-ins,
-but sends none. The change that makes check-ins leave (#41) rewrites this section again,
-in the same change, not after it, under the decisions in *Planning for remote access* in
-`ARCHITECTURE.md`.
+These describe the app **as it is today**. Since KV-304 check-ins leave this computer for
+the phones the person approved; the decisions behind what leaves, and how, are in
+*Planning for remote access* in `ARCHITECTURE.md`. A phone lost and never removed goes on
+being sent to: what waits for it grows here until it is removed, and the dashboard names
+it as not having collected the latest.
 
 ---
 

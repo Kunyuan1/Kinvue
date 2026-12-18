@@ -4,7 +4,10 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import type { TrustCipher } from '../main/cipher'
 import { createDeviceKeyStore } from '../main/device-keys'
-import { publicKeys, signRequest } from '../main/envelope-seal'
+import sodium from 'libsodium-wrappers'
+import { FIRST_LINK, fromSealed } from '@kinvue/core/sync/envelope'
+import { VIEWER } from '@kinvue/core/sync/vectors'
+import { publicKeys, sealEnvelope, signRequest } from '../main/envelope-seal'
 
 /** Every buffer the store fills with secrets, to see what it leaves in them (review of #289). */
 const filled = vi.hoisted(() => [] as Uint8Array[])
@@ -311,6 +314,39 @@ describe('signing for the relay client (review of #284)', () => {
   })
 })
 
+describe('sealing for the outbox (KV-304)', () => {
+  const viewer = { key: VIEWER.key, receiveKey: VIEWER.receiveKey }
+  const entry = { stream: 1, previous: FIRST_LINK, record: '{"kind":"check-in"}' }
+
+  it('has no sealer before there are keys', async () => {
+    const keys = createDeviceKeyStore(await keysPath(), cipher('ours'))
+    expect(keys.sealer()).toBeNull()
+    expect(await keys.load()).toBe('none')
+    expect(keys.sealer()).toBeNull()
+  })
+
+  it('seals with the keys it holds: what the viewer opens is signed by this device', async () => {
+    const keys = createDeviceKeyStore(await keysPath(), cipher('ours'))
+    const made = await keys.create()
+    const sealer = keys.sealer()
+    if (sealer === null) throw new Error('no sealer')
+    const sealed = await sealer.seal(viewer, entry)
+    expect(sealed.link).toBe((await sealEnvelope(made, viewer, entry)).link)
+    expect(sealed.envelope).toMatchObject({ viewer: VIEWER.key, stream: 1 })
+    await sodium.ready
+    const opened = sodium.crypto_box_seal_open(
+      Buffer.from(sealed.envelope.sealed, 'base64url'),
+      Buffer.from(VIEWER.receiveKey, 'base64url'),
+      Buffer.from(VIEWER.receiveSecret, 'hex'),
+    )
+    const parts = fromSealed(opened)
+    if (parts === null) throw new Error('nothing sealed')
+    const { signature, signed } = parts
+    const signer = await publicKeys(made)
+    expect(sodium.crypto_sign_verify_detached(signature, signed, Buffer.from(signer.key, 'base64url'))).toBe(true)
+  })
+})
+
 describe('when the keys are not made', () => {
   it('makes none where the operating system holds no key, and writes nothing', async () => {
     const path = await keysPath()
@@ -445,6 +481,7 @@ describe('a keys file that will not open', () => {
     await expect(keys.create()).rejects.toThrow(/not replaced/)
     expect(keys.secrets()).toBeNull()
     expect(keys.signer()).toBeNull()
+    expect(keys.sealer()).toBeNull()
     expect(await readFile(path, 'utf8')).toBe(written)
   })
 

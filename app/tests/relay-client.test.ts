@@ -337,6 +337,7 @@ describe('the client', () => {
       'keys',
       'openPairing',
       'pairing',
+      'postEnvelopes',
     ])
   })
 
@@ -404,6 +405,18 @@ describe('ending a viewer’s share (KV-300)', () => {
       expect(sent).toHaveLength(0)
     },
   )
+})
+
+describe('posting envelopes (KV-304)', () => {
+  it('posts them to the envelopes route, signed, and gives the answer as it came', async () => {
+    const posted = { added: 1, replaced: 0, held: 0, acknowledged: 0 }
+    const { fetch, sent } = standIn(json(200, posted))
+    const envelope = { viewer: Buffer.alloc(32, 7).toString('base64url'), stream: 1, sealed: 'AAAA' }
+    expect(await clientOf(fetch).postEnvelopes([envelope])).toEqual({ status: 200, body: posted })
+    expect(sent[0]?.url).toBe(`${ADDRESS}${ROUTES.envelopes}`)
+    expect(sent[0]?.init.method).toBe('POST')
+    expect(JSON.parse(String(sent[0]?.init.body))).toEqual({ envelopes: [envelope] })
+  })
 })
 
 describe('whether the relay knows this device', () => {

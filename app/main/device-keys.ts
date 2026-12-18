@@ -3,7 +3,14 @@ import { mkdir, readFile, unlink } from 'node:fs/promises'
 import { dirname } from 'node:path'
 import { keepToOwnUser, OWN_USER_ONLY, writeOnce } from '@kinvue/core/session/replace'
 import type { TrustCipher } from './cipher'
-import { type DeviceSecrets, type DeviceSigner, publicKeys, signRequest } from './envelope-seal'
+import {
+  type DeviceSealer,
+  type DeviceSecrets,
+  type DeviceSigner,
+  publicKeys,
+  sealEnvelope,
+  signRequest,
+} from './envelope-seal'
 import { oneAtATime } from './one-at-a-time'
 
 /**
@@ -84,6 +91,12 @@ export interface DeviceKeyStore {
    * as it signs, and throws once they are no longer held.
    */
   signer(): DeviceSigner | null
+  /**
+   * A sealer over the secrets this store holds, once `ready`, or null (KV-304): the outbox
+   * seals each entry to its viewer through it, as the relay client signs, and keeps no
+   * copy. It reads them as it seals, and throws once they are no longer held.
+   */
+  sealer(): DeviceSealer | null
   /**
    * The device's secrets: those kept, when there are some, or new ones made, sealed,
    * written and read back when there are none. Throws for every other status, and when
@@ -301,6 +314,16 @@ export function createDeviceKeyStore(path: string, cipher: TrustCipher): DeviceK
       return {
         keys: () => publicKeys(held()),
         sign: (request) => signRequest(held(), request),
+      }
+    },
+
+    sealer: () => {
+      if (typeof found !== 'object') return null
+      return {
+        seal: (viewer, entry) => {
+          if (typeof found !== 'object') throw new Error("The device's keys are no longer held.")
+          return sealEnvelope(found, viewer, entry)
+        },
       }
     },
 

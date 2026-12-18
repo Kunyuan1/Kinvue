@@ -10,6 +10,7 @@ import type {
   AccessNow,
   ApprovalAsked,
   ApproveResult,
+  CheckInDelivery,
   RemoveResult,
   ForgetResult,
   PairingCloses,
@@ -186,6 +187,13 @@ const api = {
    * the person first, in a window of its own.
    */
   forgetViewer: (shareId: string): Promise<ForgetResult> => ipcRenderer.invoke('sharing:forget', shareId),
+
+  /**
+   * Whether a check-in reached each viewer it is sent to (KV-304): their names and states,
+   * from what this computer keeps, never waiting on the relay.
+   */
+  checkInDelivery: (personId: string, checkInId: string): Promise<CheckInDelivery> =>
+    ipcRenderer.invoke('sharing:delivery', personId, checkInId),
 
   /** Returns an unsubscribe function. */
   onCaptureProgress: (fn: (elapsedSec: number) => void): (() => void) => {

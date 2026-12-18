@@ -57,7 +57,7 @@ const BEN = { shareId: '1b2c3d4e-5f6a-4b7c-8d9e-0f1a2b3c4d5e', key: keyOf(4) }
 const items = (...ids: string[]) => ids.map((id) => ({ id, message: `{"kind":"check-in","id":"${id}"}` }))
 
 /** A file as `cipher('ours')` would seal `inside`. */
-const sealedFile = (inside: unknown, version: unknown = 1): string =>
+const sealedFile = (inside: unknown, version: unknown = 2): string =>
   JSON.stringify({ version, sealed: cipher('ours').seal(JSON.stringify(inside)) })
 
 /** Each entry's link, worked out again: the chain as a viewer would check it. */
@@ -117,7 +117,7 @@ describe('giving a stream its check-ins', () => {
     const text = await readFile(path, 'utf8')
     expect(text).not.toContain('check-in')
     expect(text).not.toContain(ANA.shareId)
-    expect(JSON.parse(text)).toEqual({ version: 1, sealed: expect.any(String) as unknown })
+    expect(JSON.parse(text)).toEqual({ version: 2, sealed: expect.any(String) as unknown })
     const again = createOutboxStore(path, cipher('ours'))
     expect(await again.load()).toBe('ready')
     expect(again.streams()).toEqual(store.streams())
@@ -254,7 +254,7 @@ describe('an outbox that cannot be kept or read', () => {
   it('keeps a file that will not open as it is, and writes nothing over it', async () => {
     for (const text of [
       'not json',
-      JSON.stringify({ version: 2, sealed: cipher('ours').seal('{"streams":[]}') }),
+      JSON.stringify({ version: 3, sealed: cipher('ours').seal('{"streams":[]}') }),
       JSON.stringify({ version: 1, sealed: cipher('theirs').seal('{"streams":[]}') }),
       sealedFile({ streams: 'none' }),
     ]) {
@@ -309,6 +309,33 @@ describe('reading a stream whole or not at all', () => {
 
   it('reads a stream as kept', async () => {
     expect(await readsAs([await good()])).toBe('ready')
+    const s = await good()
+    const [second, third] = s.entries
+    const sealedOnly = { ...s, entries: [{ ...second, sealed: 'AAAA' }, third] }
+    expect(await readsAs([sealedOnly])).toBe('ready')
+    const offered = { ...s, entries: [{ ...second, sealed: 'AAAA', offered: true, offeredAt: 5 }, third] }
+    expect(await readsAs([offered])).toBe('ready')
+    const posted = { ...s, entries: [{ ...second, sealed: 'AAAA', offered: true, offeredAt: 5, postedAt: 6 }, third] }
+    expect(await readsAs([posted])).toBe('ready')
+    // Offered once and sealed anew since, as a renewal leaves it.
+    const resealed = { ...s, entries: [{ ...second, sealed: 'BBBB', offered: true }, third] }
+    expect(await readsAs([resealed])).toBe('ready')
+  })
+
+  it('reads a version 1 file, from before anything was sent, with nothing sealed or offered (review of #305)', async () => {
+    const s = await good()
+    const bare = { ...s, entries: s.entries.map(({ stream, previous, record }) => ({ stream, previous, record })) }
+    const path = await outboxPath()
+    await writeFile(path, sealedFile({ streams: [bare] }, 1))
+    const store = createOutboxStore(path, cipher('ours'))
+    expect(await store.load()).toBe('ready')
+    expect(store.streams()![0]!.entries.map((e) => [e.sealed, e.offered, e.offeredAt, e.postedAt])).toEqual([
+      [null, false, null, null],
+      [null, false, null, null],
+    ])
+    // Written again as version 2.
+    await store.give(ANA, items('d'))
+    expect(JSON.parse(await readFile(path, 'utf8'))).toMatchObject({ version: 2 })
   })
 
   it('refuses a chain that does not hold', async () => {
@@ -335,6 +362,21 @@ describe('reading a stream whole or not at all', () => {
       { ...s, acknowledged: 1.5 },
       { ...s, shareId: '' },
       { ...s, next: 1, acknowledged: 0, entries: [], given: [] },
+      // A seal that is not one, or what the relay was given out of shape or out of step:
+      // offered without a seal, or not offered with a time; posted without being offered
+      // (KV-304; review of #305).
+      { ...s, entries: [{ ...second, sealed: 'not base64url!' }, third] },
+      { ...s, entries: [{ ...second, sealed: 'A'.repeat(64 * 1024 + 1) }, third] },
+      { ...s, entries: [{ ...second, sealed: undefined }, third] },
+      { ...s, entries: [{ ...second, offered: undefined }, third] },
+      { ...s, entries: [{ ...second, offered: 'yes' }, third] },
+      { ...s, entries: [{ ...second, offered: true, offeredAt: 5 }, third] },
+      { ...s, entries: [{ ...second, sealed: 'AAAA', offeredAt: 5 }, third] },
+      { ...s, entries: [{ ...second, sealed: 'AAAA', offered: true, offeredAt: -1 }, third] },
+      { ...s, entries: [{ ...second, sealed: 'AAAA', offered: true, offeredAt: 1.5 }, third] },
+      { ...s, entries: [{ ...second, sealed: 'AAAA', postedAt: 5 }, third] },
+      { ...s, entries: [{ ...second, sealed: 'AAAA', offered: true, postedAt: 5 }, third] },
+      { ...s, entries: [{ ...second, sealed: 'AAAA', offered: true, offeredAt: 5, postedAt: -1 }, third] },
     ]
     for (const stream of broken) expect(await readsAs([stream])).toBe('unreadable')
   })
@@ -343,5 +385,175 @@ describe('reading a stream whole or not at all', () => {
     const s = await good()
     expect(await readsAs([s, { ...s, viewer: BEN.key }])).toBe('unreadable')
     expect(await readsAs([s, { ...s, shareId: BEN.shareId }])).toBe('unreadable')
+  })
+})
+
+describe('keeping each entry’s seal, and what the relay was given (KV-304)', () => {
+  const sealOf = (stream: Stream, n: number, sealed: string) => {
+    const e = stream.entries.find((x) => x.stream === n)!
+    return { stream: n, previous: e.previous, record: e.record, sealed }
+  }
+
+  it('keeps a seal once, notes it offered before it is posted, and keeps the first times', async () => {
+    const path = await outboxPath()
+    const store = createOutboxStore(path, cipher('ours'))
+    await store.give(ANA, items('a', 'b'))
+    const s = store.streams()![0]!
+    const shape = () => store.streams()![0]!.entries.map((e) => [e.sealed, e.offered, e.offeredAt, e.postedAt])
+    expect(shape()).toEqual([
+      [null, false, null, null],
+      [null, false, null, null],
+    ])
+    await store.keepSealed(ANA.shareId, [sealOf(s, 1, 'AAAA')])
+    // A second seal for the same entry is not kept: every post is the bytes first made.
+    await store.keepSealed(ANA.shareId, [sealOf(s, 1, 'BBBB')])
+    // Only one sealed is offered, or posted.
+    await store.offering(ANA.shareId, [1, 2], 1000)
+    await store.posted(ANA.shareId, [1, 2], 1500)
+    // Offered and posted again, as a repost after a lost answer: the first times stay, as
+    // the relay's own does for bytes it already holds (review of #305).
+    await store.offering(ANA.shareId, [1], 9000)
+    await store.posted(ANA.shareId, [1], 9500)
+    expect(shape()).toEqual([
+      ['AAAA', true, 1000, 1500],
+      [null, false, null, null],
+    ])
+    const again = createOutboxStore(path, cipher('ours'))
+    await again.load()
+    expect(again.streams()![0]!.entries[0]).toMatchObject({ sealed: 'AAAA', offered: true, offeredAt: 1000, postedAt: 1500 })
+  })
+
+  it('takes a renewed seal in place of the kept one, with no times, and still offered', async () => {
+    const store = createOutboxStore(await outboxPath(), cipher('ours'))
+    await store.give(ANA, items('a'))
+    const s = store.streams()![0]!
+    await store.keepSealed(ANA.shareId, [sealOf(s, 1, 'AAAA')])
+    await store.offering(ANA.shareId, [1], 1000)
+    await store.posted(ANA.shareId, [1], 1000)
+    await store.keepSealed(ANA.shareId, [{ ...sealOf(s, 1, 'BBBB'), renewed: true }])
+    expect(store.streams()![0]!.entries[0]).toMatchObject({ sealed: 'BBBB', offered: true, offeredAt: null, postedAt: null })
+  })
+
+  it('keeps no seal made over what the entry no longer says (review of #305)', async () => {
+    const store = createOutboxStore(await outboxPath(), cipher('ours'))
+    await store.give(ANA, items('a', 'b', 'c'))
+    const s = store.streams()![0]!
+    // Sealed as 3 was; then 2 is taken out, and 3 is now 2 under another link.
+    await store.withdraw(ANA.shareId, ['b'])
+    await store.keepSealed(ANA.shareId, [sealOf(s, 2, 'AAAA'), sealOf(s, 3, 'BBBB')])
+    expect(store.streams()![0]!.entries.map((e) => e.sealed)).toEqual([null, null])
+  })
+
+  it('refuses a seal that is not one, writing nothing, and ignores entries it does not hold', async () => {
+    const path = await outboxPath()
+    const store = createOutboxStore(path, cipher('ours'))
+    await store.give(ANA, items('a'))
+    const s = store.streams()![0]!
+    const before = await readFile(path, 'utf8')
+    await expect(store.keepSealed(ANA.shareId, [sealOf(s, 1, 'no good!')])).rejects.toThrow(/not a sealed/)
+    await expect(store.keepSealed(ANA.shareId, [{ ...sealOf(s, 1, 'AAAA'), stream: 0 }])).rejects.toThrow(/not a sealed/)
+    await store.keepSealed(ANA.shareId, [{ ...sealOf(s, 1, 'AAAA'), stream: 9 }])
+    await store.keepSealed(BEN.shareId, [sealOf(s, 1, 'AAAA')])
+    await expect(store.offering(ANA.shareId, [1], -1)).rejects.toThrow(/not a time/)
+    await expect(store.posted(ANA.shareId, [1], -1)).rejects.toThrow(/not a time/)
+    expect(await readFile(path, 'utf8')).toBe(before)
+  })
+})
+
+describe('taking out a check-in deleted before it was ever offered to the relay (KV-304; review of #305)', () => {
+  /** A stream with entries 1 to `offered` sealed and offered, the rest neither. */
+  async function withOffered(ids: string[], offered: number) {
+    const path = await outboxPath()
+    const store = createOutboxStore(path, cipher('ours'))
+    await store.give(ANA, items(...ids))
+    const s = store.streams()![0]!
+    const first = s.entries.slice(0, offered)
+    await store.keepSealed(ANA.shareId, first.map((e) => ({ stream: e.stream, previous: e.previous, record: e.record, sealed: 'AAAA' })))
+    await store.offering(ANA.shareId, first.map((e) => e.stream), 1000)
+    return { store, path }
+  }
+
+  it('takes it out and numbers again what came after, as if it had never been given', async () => {
+    const { store } = await withOffered(['a', 'b', 'c', 'd'], 1)
+    const was = store.streams()![0]!
+    expect(await store.withdraw(ANA.shareId, ['b'])).toBe(1)
+    const now = store.streams()![0]!
+    checkChain(now)
+    expect(now.entries.map((e) => e.stream)).toEqual([1, 2, 3])
+    expect(now.entries.map((e) => e.record)).toEqual([was.entries[0]!.record, was.entries[2]!.record, was.entries[3]!.record])
+    expect(now.given).toEqual(['a', 'c', 'd'])
+    expect(now.next).toBe(4)
+    // What was offered is as it was; nothing after it is sealed or offered.
+    expect(now.entries[0]).toEqual(was.entries[0])
+    expect(now.entries.slice(1).map((e) => [e.sealed, e.offered])).toEqual([
+      [null, false],
+      [null, false],
+    ])
+  })
+
+  it('never changes an entry offered, nor one before an entry offered: those wait for #45', async () => {
+    const { store, path } = await withOffered(['a', 'b', 'c', 'd'], 3)
+    const before = await readFile(path, 'utf8')
+    // b and c were offered, so the phone may hold them: left as they are.
+    expect(await store.withdraw(ANA.shareId, ['b', 'c'])).toBe(0)
+    expect(await readFile(path, 'utf8')).toBe(before)
+    // d never was: it goes, alone.
+    expect(await store.withdraw(ANA.shareId, ['b', 'd'])).toBe(1)
+    const now = store.streams()![0]!
+    expect(now.given).toEqual(['a', 'b', 'c'])
+    expect(now.entries.every((e) => e.sealed === 'AAAA')).toBe(true)
+    checkChain(now)
+  })
+
+  it('keeps one offered whose answer was lost: the relay may hold it all the same', async () => {
+    const { store } = await withOffered(['a', 'b'], 2)
+    expect(store.streams()![0]!.entries.map((e) => e.postedAt)).toEqual([null, null])
+    expect(await store.withdraw(ANA.shareId, ['b'])).toBe(0)
+  })
+
+  it('takes out several, the last included, and the next given links from the new last link', async () => {
+    const { store } = await withOffered(['a', 'b', 'c'], 0)
+    expect(await store.withdraw(ANA.shareId, ['a', 'c', 'x'])).toBe(2)
+    expect(store.streams()![0]!.given).toEqual(['b'])
+    await store.give(ANA, items('d'))
+    const now = store.streams()![0]!
+    checkChain(now)
+    expect(now.entries.map((e) => e.stream)).toEqual([1, 2])
+    expect(now.given).toEqual(['b', 'd'])
+  })
+
+  it('takes out every one, leaving the stream where its acknowledged part ends', async () => {
+    const { store } = await withOffered(['a', 'b', 'c'], 0)
+    await store.acknowledged(ANA.shareId, 1)
+    const link = store.streams()![0]!.entries[0]!.previous
+    expect(await store.withdraw(ANA.shareId, ['b', 'c'])).toBe(2)
+    const now = store.streams()![0]!
+    expect([now.next, now.acknowledged, now.entries.length, now.link]).toEqual([2, 1, 0, link])
+    expect(now.given).toEqual(['a'])
+  })
+
+  it('cannot reach what was acknowledged, writes nothing when nothing changes, and takes out once', async () => {
+    const path = await outboxPath()
+    const store = createOutboxStore(path, cipher('ours'))
+    await store.give(ANA, items('a', 'b'))
+    await store.acknowledged(ANA.shareId, 1)
+    const before = await readFile(path, 'utf8')
+    expect(await store.withdraw(ANA.shareId, ['a'])).toBe(0)
+    expect(await store.withdraw(BEN.shareId, ['b'])).toBe(0)
+    expect(await readFile(path, 'utf8')).toBe(before)
+    expect(await store.withdraw(ANA.shareId, ['b'])).toBe(1)
+    const after = await readFile(path, 'utf8')
+    expect(await store.withdraw(ANA.shareId, ['b'])).toBe(0)
+    expect(await readFile(path, 'utf8')).toBe(after)
+  })
+
+  it('reads back a stream with entries taken out as kept', async () => {
+    const path = await outboxPath()
+    const store = createOutboxStore(path, cipher('ours'))
+    await store.give(ANA, items('a', 'b', 'c'))
+    await store.withdraw(ANA.shareId, ['b'])
+    const again = createOutboxStore(path, cipher('ours'))
+    expect(await again.load()).toBe('ready')
+    expect(again.streams()).toEqual(store.streams())
   })
 })

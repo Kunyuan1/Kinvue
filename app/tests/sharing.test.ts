@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { REFUSED, type Keys } from '@kinvue/core/sync/protocol'
 import { shareSetStart } from '@kinvue/core/share'
 import type { SessionRecord } from '@kinvue/core/session/types'
@@ -23,8 +23,8 @@ import { createSharing } from '../main/sharing'
  * client and the pairing, whose answers each test scripts.
  */
 
-function cipher(state: { holds?: boolean; landed?: boolean } = {}) {
-  const s = { holds: true, landed: true, ...state }
+function cipher(state: { holds?: boolean; landed?: boolean; reachable?: boolean } = {}) {
+  const s = { holds: true, landed: true, reachable: true, ...state }
   const c: TrustCipher & { s: typeof s } = {
     s,
     get holdsKey() {
@@ -33,7 +33,7 @@ function cipher(state: { holds?: boolean; landed?: boolean } = {}) {
     get encrypts() {
       return s.holds && s.landed
     },
-    available: () => true,
+    available: () => s.reachable,
     lockedLooksLikeForeign: false,
     seal: (text) => Buffer.from(`v11:${text}`).toString('base64'),
     open: (sealed) => Buffer.from(sealed, 'base64').toString().replace(/^v11:/, ''),
@@ -97,6 +97,7 @@ function relay() {
     addPairingValue: () => Promise.reject(new Error('the stand-in pairing does this')),
     confirmPairing: () => Promise.reject(new Error('the stand-in pairing does this')),
     closePairing: () => Promise.reject(new Error('the stand-in pairing does this')),
+    postEnvelopes: () => Promise.reject(new Error('sharing does not post')),
     endViewer: (key) => {
       r.ended.push(key)
       r.onEnd()
@@ -164,10 +165,12 @@ async function setUp(
     names?: Record<string, string>
     /** A person's check-ins, for the day a viewer's history would begin: none unless given. */
     sessions?: (personId: string) => Promise<readonly SessionRecord[]>
+    /** Another sharing's folder, to open what it kept: a new one unless given. */
+    dir?: string
   } = {},
 ) {
-  const dir = await mkdtemp(join(tmpdir(), 'kinvue-sharing-'))
-  dirs.push(dir)
+  const dir = options.dir ?? (await mkdtemp(join(tmpdir(), 'kinvue-sharing-')))
+  if (options.dir === undefined) dirs.push(dir)
   const os = options.os ?? cipher()
   const people = options.people ?? [PERSON]
   const counted = { people: 0 }
@@ -240,6 +243,49 @@ async function enrolled(options: Parameters<typeof setUp>[0] = {}) {
   })
   return t
 }
+
+describe('the relay the outbox posts to (KV-304)', () => {
+  const addressOf = (c: RelayClient | 'later' | null): string | null =>
+    c === null || c === 'later' ? c : c.address
+
+  it('is the client for the address kept, once there are keys and an address', async () => {
+    const t = await enrolled()
+    expect(addressOf(await t.sharing.relayToSend())).toBe(RELAY)
+  })
+
+  it('is later, not none, while the address and keys are kept but cannot be read yet (review of #305)', async () => {
+    const t = await enrolled()
+    const os = cipher({ reachable: false })
+    const u = await setUp({ os, dir: dirname(t.paths.keys) })
+    expect(await u.sharing.relayToSend()).toBe('later')
+    os.s.reachable = true
+    expect(addressOf(await u.sharing.relayToSend())).toBe(RELAY)
+  })
+
+  it('is none before a relay is kept, or with no keys', async () => {
+    const t = await setUp()
+    expect(await t.sharing.relayToSend()).toBeNull()
+  })
+
+  it('goes on for viewers already approved when a second person is added', async () => {
+    const people = [PERSON]
+    const t = await enrolled({ people })
+    people.push(SECOND)
+    expect(await t.sharing.status()).toMatchObject({ step: 'not-offered', why: 'more-than-one' })
+    expect(addressOf(await t.sharing.relayToSend())).toBe(RELAY)
+  })
+
+  it('goes on when the history will not open', async () => {
+    let opens = true
+    const people = (() =>
+      opens
+        ? Promise.resolve([{ id: PERSON, name: 'Pat' }])
+        : Promise.reject(new Error('not this key'))) as unknown as () => Promise<never>
+    const t = await enrolled({ people })
+    opens = false
+    expect(addressOf(await t.sharing.relayToSend())).toBe(RELAY)
+  })
+})
 
 describe('where sharing stands', () => {
   it('is not offered where the operating system holds no key, and makes nothing', async () => {

@@ -36,7 +36,7 @@ const SETUP_HEADING = /^Before the (first|next) reading$/
 import { failureTag } from '@kinvue/core/capture/failure'
 import type { CameraAccess } from '../shared/camera-access'
 import type { KeyStatus, SetKeyResult } from '../shared/api-key'
-import type { SharingStatus } from '../shared/sharing'
+import type { CheckInDelivery, SharingStatus } from '../shared/sharing'
 
 /**
  * A card, or the chart, that can be made to throw while drawing (KV-163).
@@ -179,6 +179,7 @@ let openKeyRegistration: ReturnType<typeof vi.fn<() => Promise<void>>>
 let forgetApiKey: ReturnType<typeof vi.fn<() => Promise<KeyStatus>>>
 let listPeople: ReturnType<typeof vi.fn<() => Promise<PeopleNow>>>
 let sharingStatus: ReturnType<typeof vi.fn<() => Promise<SharingStatus>>>
+let checkInDelivery: ReturnType<typeof vi.fn<(personId: string, id: string) => Promise<CheckInDelivery>>>
 
 beforeEach(() => {
   listSessions = vi.fn<(personId: string) => Promise<SessionRecord[]>>()
@@ -209,12 +210,17 @@ beforeEach(() => {
   sharingStatus = vi.fn<() => Promise<SharingStatus>>(() =>
     Promise.resolve({ step: 'not-offered', why: 'not-yet', words: 'Sharing is not offered yet.' }),
   )
+  // Sent to nobody unless a test says otherwise (KV-304).
+  checkInDelivery = vi.fn<(personId: string, id: string) => Promise<CheckInDelivery>>(() =>
+    Promise.resolve({ viewers: [], unreachableSince: null }),
+  )
   Object.defineProperty(window, 'kinvue', {
     configurable: true,
     value: {
       sharingStatus,
       // Read whatever the step since KV-300's review: someone can be removed in any.
       sharingAccess: () => Promise.resolve({ known: true, viewers: [] }),
+      checkInDelivery,
       listSessions,
       seedDemo,
       reseedDemo,
@@ -3228,5 +3234,36 @@ describe('sharing on the dashboard (KV-298)', () => {
     expect(after(sharing, key)).toBe(true)
     expect(await screen.findByText('Sharing is not offered yet.')).toBeTruthy()
     expect(sharingStatus).toHaveBeenCalled()
+  })
+})
+
+describe('whether the latest check-in was sent (KV-304)', () => {
+  const ANN = { id: 'p-ann', name: 'Ann' }
+
+  it('is said under the latest check-in alone, asked of main for that check-in', async () => {
+    listPeople.mockResolvedValue({ people: [ANN], demo: false, checkedIn: true })
+    const days = history(3).map((r) => ({ ...r, id: `${ANN.id}-${r.id}`, personId: ANN.id }))
+    listSessions.mockResolvedValue(days)
+    checkInDelivery.mockResolvedValue({ viewers: [{ shareId: 'share-1', name: 'Ana', state: 'sent' }], unreachableSince: null })
+    render(<App />)
+    const line = await screen.findByText('Sent for Ana. Their phone has not collected it yet.')
+    expect(screen.getAllByRole('list', { name: 'Sent to' })).toHaveLength(1)
+    expect(checkInDelivery.mock.calls.map((c) => c[1])).toEqual([days.at(-1)!.id])
+    // Under the latest card, before the one taken before it.
+    const cards = [...document.querySelectorAll('article')]
+    if (cards.length >= 2) {
+      expect((line.compareDocumentPosition(cards[1]!) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0).toBe(true)
+    }
+  })
+
+  it('is never asked of the demo', async () => {
+    listPeople.mockResolvedValue({ people: [{ id: DEMO_PERSON_ID, name: DEMO_PERSON_NAME }], demo: true, checkedIn: true })
+    listSessions.mockResolvedValue(
+      history(3).map((r) => ({ ...r, seeded: true, personId: DEMO_PERSON_ID })),
+    )
+    render(<App />)
+    await screen.findByRole('heading', { level: 1 })
+    await vi.waitFor(() => expect(listSessions).toHaveBeenCalled())
+    expect(checkInDelivery).not.toHaveBeenCalled()
   })
 })

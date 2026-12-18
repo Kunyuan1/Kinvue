@@ -17,8 +17,15 @@ import type { OutboxStatus, OutboxStore } from './outbox'
  *   never worked out again (review of #303). A viewer approved a moment ago and one whose
  *   stream has run for months are filled by one rule, and `toShared` decides every record
  *   of it (#37).
+ * - **A check-in deleted here before it was ever offered to the relay is taken out**
+ *   (KV-304; review of #305): one given to a stream and no longer in the person's history
+ *   goes from it, and those after it are numbered again (`OutboxStore.withdraw`), before
+ *   anything new is given. One offered already stays, since the phone may hold it: deleting
+ *   it there is #45's. Asked of the history the stream's person has now, read whole: one
+ *   that cannot be read takes out nothing.
  * - **Never waited on, and safe to run twice.** It runs after a check-in is saved, after a
- *   restore, after the list of who has access changes and when the app starts. The stream
+ *   restore, after check-ins are deleted, after the list of who has access changes and
+ *   when the app starts. The stream
  *   keeps which check-ins it was given, so a pass that finds nothing new writes nothing; a
  *   pass that fails leaves the outbox as it was, and the next one gives what this did not.
  *   A check-in's own reply never waits for it: the person in front of the camera is not
@@ -34,8 +41,10 @@ export interface FillSteps {
   failed(err: unknown): void
 }
 
-/** What one pass did: how many check-ins it gave, or why it gave none. */
-export type Filled = { given: number } | { skipped: 'list' | Exclude<OutboxStatus, 'ready'> }
+/** What one pass did: how many check-ins it gave, and took out before they were offered, or why it did neither. */
+export type Filled =
+  | { given: number; withdrawn: number }
+  | { skipped: 'list' | Exclude<OutboxStatus, 'ready'> }
 
 /**
  * One pass. Throws only when the streams of viewers no longer sent to could not be
@@ -52,9 +61,19 @@ export async function fillOnce(steps: FillSteps): Promise<Filled> {
   const sentTo = list.filter((v) => v.confirmed && v.ending === null)
   await steps.outbox.keepOnly(sentTo.map((v) => v.shareId))
   let given = 0
+  let withdrawn = 0
+  const streams = steps.outbox.streams() ?? []
   for (const v of sentTo) {
     try {
       const records = await steps.sessions(v.personId)
+      // Taken out first, so nothing deleted is waiting when a post goes out after this pass.
+      const stream = streams.find((s) => s.shareId === v.shareId)
+      if (stream !== undefined) {
+        const here = new Set(records.map((r) => r.id))
+        const waiting = stream.entries.map((e) => stream.given[e.stream - 1])
+        const gone = waiting.filter((id): id is string => id !== undefined && !here.has(id))
+        if (gone.length > 0) withdrawn += await steps.outbox.withdraw(v.shareId, gone)
+      }
       const from = v.from ?? v.approvedAt
       const items = shareSince(records, v.personId, sharingWith(v), from).map((r) => ({
         id: r.id,
@@ -75,7 +94,7 @@ export async function fillOnce(steps: FillSteps): Promise<Filled> {
       steps.failed(err)
     }
   }
-  return { given }
+  return { given, withdrawn }
 }
 
 /**
