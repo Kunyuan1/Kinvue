@@ -497,7 +497,8 @@ function registerIpc(
     "sessions:startNewHistory",
     async (): Promise<string | null> => {
       const moved = await store.startNewHistory();
-      // The check-ins set aside are not here to send: withdrawn from what waits (KV-304).
+      // The check-ins set aside are not here to send: taken out of what waits, where none
+      // was handed to the relay yet (KV-304).
       outbox.changed();
       return moved;
     },
@@ -728,8 +729,8 @@ function registerIpc(
       const removal = parseRemoval(which);
       if (removal === null) throw new Error("history:remove received a malformed request.");
       const removed = await store.remove(id, removal, new Date());
-      // KV-304. A check-in deleted before its viewer had it is withdrawn from what waits
-      // to be sent; one their phone collected already stays there until #45.
+      // KV-304. A check-in deleted before it was ever handed to the relay is taken out of
+      // what waits; one handed over already still reaches the phone, until #45.
       outbox.changed();
       return removed;
     },
@@ -988,16 +989,25 @@ app.whenReady().then(async () => {
     sessions: (personId) => store.list(personId),
     failed: (err) => console.error("The outbox could not be filled.", err),
   });
+  // One queue for both (review of #305): a fill, which takes out deleted check-ins, never
+  // runs while a pass is sealing or posting.
   const sender = createOutboxSender({
+    fill: () => filler.fill(),
     viewers: listed,
     outbox,
     relay: () => sharing.relayToSend(),
-    sealer: () => deviceKeys.sealer(),
+    sealer: () => {
+      const sealer = deviceKeys.sealer();
+      if (sealer !== null) return sealer;
+      // Kept but not readable yet, as after a slow start: tried again soon (review of #305).
+      const now = deviceKeys.status();
+      return now === "unread" || now === "not-yet" || now === "locked" ? "later" : null;
+    },
     now: () => Date.now(),
     failed: (err) => console.error("The outbox could not be sent.", err),
   });
   const changed = (): void => {
-    void filler.fill().then(() => sender.send());
+    void sender.send();
   };
   const viewers = tellingOnChange(listed, changed);
   const delivery = async (personId: string, checkInId: string): Promise<CheckInDelivery> => {

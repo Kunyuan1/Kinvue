@@ -3244,7 +3244,7 @@ describe('whether the latest check-in was sent (KV-304)', () => {
     listPeople.mockResolvedValue({ people: [ANN], demo: false, checkedIn: true })
     const days = history(3).map((r) => ({ ...r, id: `${ANN.id}-${r.id}`, personId: ANN.id }))
     listSessions.mockResolvedValue(days)
-    checkInDelivery.mockResolvedValue({ viewers: [{ name: 'Ana', state: 'sent' }], unreachableSince: null })
+    checkInDelivery.mockResolvedValue({ viewers: [{ shareId: 'share-1', name: 'Ana', state: 'sent' }], unreachableSince: null })
     render(<App />)
     const line = await screen.findByText('Sent for Ana. Their phone has not collected it yet.')
     expect(screen.getAllByRole('list', { name: 'Sent to' })).toHaveLength(1)

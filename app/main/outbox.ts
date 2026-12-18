@@ -9,7 +9,6 @@ import {
   fitsSealed,
   isLink,
 } from '@kinvue/core/sync/envelope'
-import { withdrawnMessage } from '@kinvue/core/sync/message'
 import { isKey, isObject, isSealed, isStream, MAX_SEALED_CHARS } from '@kinvue/core/sync/protocol'
 import type { TrustCipher } from './cipher'
 import { type Entry, linkOf } from './envelope-seal'
@@ -27,13 +26,17 @@ import { oneAtATime } from './one-at-a-time'
  * - **Sealed once, and the seal kept** (KV-304). Sealing gives different bytes every time,
  *   and the relay counts different bytes at a waiting stream as a new envelope, a new
  *   delivery in the viewer's access history (KV-224). So an entry is sealed before its first
- *   post and those bytes posted every time after, which the relay holds once (#30); only a
- *   withdrawal, which changes what is signed, seals again. When it was last posted is kept
- *   too, so one that may have expired at the relay is posted again.
- * - **A check-in deleted here before its viewer had it is withdrawn** (KV-304): its entry
- *   holds `withdrawnMessage` instead, and every entry after it is linked again, and sealed
- *   again, over the new link, so the viewer's chain holds and nothing of the check-in is
- *   left to post. One already acknowledged is not here to withdraw: that is #45's.
+ *   post and those bytes posted every time after, which the relay holds once (#30). When
+ *   those bytes were first handed to the relay is kept, so they are sealed again before the
+ *   relay would drop them.
+ * - **What was ever handed to the relay is never changed** (review of #305). Once offered,
+ *   answered or not, the relay may have it and the viewer's phone may have fetched it, so
+ *   its number, its link and what it says are fixed: changing one would break the chain the
+ *   phone holds, for good. `offered` is set before the post and never cleared.
+ * - **A check-in deleted here before it was ever offered is taken out** (KV-304; review of
+ *   #305): its entry goes, and the entries after it, none of them offered either, are
+ *   numbered again and linked again, so the viewer never learns there was one. One offered
+ *   already stays, and reaches the phone, until a deletion can follow it there (#45).
  * - **Kept until acknowledged, not forever** (ARCHITECTURE.md, KV-302). A copy of every
  *   check-in a viewer was ever sent, kept for as long as the share lasts, would be a second
  *   history nobody sees or deletes. The relay is the authority on what a viewer has
@@ -75,17 +78,27 @@ export interface Stream {
   entries: Kept[]
 }
 
-/** An entry as the outbox keeps it: with its seal once made, and when it was last posted. */
+/** An entry as the outbox keeps it: with its seal once made, and what the relay was given. */
 export interface Kept extends Entry {
   /** The sealed box the relay is sent for it, base64url; null until it is first sealed. */
   sealed: string | null
-  /** When the relay last took it, in ms; null until then. Never set without `sealed`. */
+  /**
+   * Whether it was ever handed to the relay at its number, answered or not (review of
+   * #305). Never cleared: from then on it is not changed here.
+   */
+  offered: boolean
+  /** When the bytes in `sealed` were first handed to the relay, in ms; null until then, and again once sealed anew. */
+  offeredAt: number | null
+  /** When the relay first said it took those bytes, in ms; null until then. */
   postedAt: number | null
 }
 
 /** One entry's seal, as `keepSealed` takes it. */
 export interface MadeSeal {
   stream: number
+  /** What it was sealed over: kept only while the entry still says this (review of #305). */
+  previous: string
+  record: string
   sealed: string
   /**
    * In place of the seal kept, and its post time with it: for an entry about to expire at
@@ -133,23 +146,33 @@ export interface OutboxStore {
   keepOnly(shareIds: readonly string[]): Promise<void>
   /**
    * Keeps each entry's seal (KV-304), before it is posted, so every post after is the same
-   * bytes. Does nothing for an entry acknowledged or withdrawn since it was sealed, nor one
-   * sealed already unless the seal is `renewed`. Throws, writing nothing, for a seal that is
-   * not one.
+   * bytes. Does nothing for an entry acknowledged since it was sealed, or one that no longer
+   * says what it was sealed over (taken out or numbered again meanwhile), nor one sealed
+   * already unless the seal is `renewed`. Throws, writing nothing, for a seal that is not one.
    */
   keepSealed(shareId: string, made: readonly MadeSeal[]): Promise<void>
-  /** Notes that the relay took `shareId`'s entries `streams` at `at`. Only those sealed. */
+  /**
+   * Notes that `shareId`'s entries `streams` are about to be handed to the relay at `at`:
+   * before the post, so one whose answer is lost counts as offered (review of #305). Only
+   * those sealed; the first time each seal was offered is kept.
+   */
+  offering(shareId: string, streams: readonly number[], at: number): Promise<void>
+  /** Notes that the relay took `shareId`'s entries `streams` at `at`. Only those offered; the first time is kept. */
   posted(shareId: string, streams: readonly number[], at: number): Promise<void>
   /**
-   * Withdraws `shareId`'s entries for the check-ins `ids` (KV-304): each not yet
-   * acknowledged holds `withdrawnMessage`, and from the first, every entry is linked and
-   * sealed again. How many were withdrawn comes back; nothing is written for 0.
+   * Takes out `shareId`'s entries for the check-ins `ids` (KV-304), where neither it nor any
+   * entry after it was ever offered to the relay: those after it are numbered, linked and
+   * sealed again, and the stream's `given` loses them. One at or before an entry offered
+   * stays (#45). How many were taken out comes back; nothing is written for 0.
    */
   withdraw(shareId: string, ids: readonly string[]): Promise<number>
 }
 
-/** The file's version. */
-const FILE_VERSION = 1
+/**
+ * The file's version. 2 since KV-304 (review of #305): each entry keeps its seal and what
+ * the relay was given. A version 1 file, from before anything was sent, is read with none.
+ */
+const FILE_VERSION = 2
 
 const isIds = (value: unknown): value is string[] =>
   Array.isArray(value) &&
@@ -172,7 +195,7 @@ const contentsOf = (viewer: string, entry: Entry): EnvelopeContents => ({
  * the stream's own link and number. A stream that is not one is not sent from: a viewer's
  * app refuses a broken chain, and the outbox cannot mend one.
  */
-function streamIn(value: unknown): Stream | null {
+function streamIn(value: unknown, version: 1 | 2): Stream | null {
   if (!isObject(value)) return null
   const { shareId, viewer, next, link, acknowledged, given, skipped, entries } = value
   if (typeof shareId !== 'string' || shareId === '' || shareId.trim() !== shareId) return null
@@ -188,23 +211,26 @@ function streamIn(value: unknown): Stream | null {
   let before: string | null = null
   for (const [i, item] of entries.entries()) {
     if (!isObject(item)) return null
-    const { sealed, postedAt } = item
+    const { sealed, offered, offeredAt, postedAt } =
+      version === 1 ? { sealed: null, offered: false, offeredAt: null, postedAt: null } : item
     if (sealed !== null && !(isSealed(sealed) && sealed.length <= MAX_SEALED_CHARS)) return null
-    if (postedAt !== null && !(sealed !== null && isTime(postedAt))) return null
+    if (typeof offered !== 'boolean') return null
+    if (offeredAt !== null && !(sealed !== null && offered && isTime(offeredAt))) return null
+    if (postedAt !== null && !(offeredAt !== null && isTime(postedAt))) return null
     const entry = { stream: item.stream, previous: item.previous, record: item.record }
     if (entry.stream !== acknowledged + 1 + i) return null
     const contents = contentsOf(viewer, entry as Entry)
     if (envelopeProblem(contents) !== null) return null
     if (before !== null && entry.previous !== before) return null
     before = linkOf(contents)
-    kept.push({ ...(entry as Entry), sealed, postedAt })
+    kept.push({ ...(entry as Entry), sealed, offered, offeredAt, postedAt })
   }
   if (before !== null && before !== link) return null
   return { shareId, viewer, next, link, acknowledged, given: [...given], skipped: [...skipped], entries: kept }
 }
 
 /** The streams in what the file's seal opened to, or null when it is not an outbox. */
-function streamsIn(opened: string): Stream[] | null {
+function streamsIn(opened: string, version: 1 | 2): Stream[] | null {
   let parsed: unknown
   try {
     parsed = JSON.parse(opened)
@@ -214,7 +240,7 @@ function streamsIn(opened: string): Stream[] | null {
   if (!isObject(parsed) || !Array.isArray(parsed.streams)) return null
   const streams: Stream[] = []
   for (const item of parsed.streams) {
-    const stream = streamIn(item)
+    const stream = streamIn(item, version)
     if (stream === null) return null
     streams.push(stream)
   }
@@ -283,9 +309,10 @@ export function createOutboxStore(path: string, cipher: TrustCipher): OutboxStor
     } catch {
       return 'unreadable'
     }
-    if (!isObject(file) || file.version !== FILE_VERSION || typeof file.sealed !== 'string') {
+    if (!isObject(file) || (file.version !== 1 && file.version !== FILE_VERSION) || typeof file.sealed !== 'string') {
       return 'unreadable'
     }
+    const version = file.version
     // In the list's order, for the list's reasons (`device-viewers.ts`).
     if (!cipher.keyed(file.sealed)) return 'unreadable'
     if (!cipher.available()) return 'locked'
@@ -296,7 +323,7 @@ export function createOutboxStore(path: string, cipher: TrustCipher): OutboxStor
     } catch {
       return cipher.lockedLooksLikeForeign ? 'locked' : 'unreadable'
     }
-    return streamsIn(opened) ?? 'unreadable'
+    return streamsIn(opened, version) ?? 'unreadable'
   }
 
   const load = (): Promise<OutboxStatus> => {
@@ -389,6 +416,8 @@ export function createOutboxStore(path: string, cipher: TrustCipher): OutboxStor
             previous: stream.link,
             record: message,
             sealed: null,
+            offered: false,
+            offeredAt: null,
             postedAt: null,
           }
           const contents = contentsOf(stream.viewer, entry)
@@ -452,10 +481,31 @@ export function createOutboxStore(path: string, cipher: TrustCipher): OutboxStor
         let changed = false
         for (const m of made) {
           const entry = stream.entries.find((e) => e.stream === m.stream)
-          if (entry === undefined) continue
+          if (entry === undefined || entry.previous !== m.previous || entry.record !== m.record) continue
           if (entry.sealed !== null && m.renewed !== true) continue
           entry.sealed = m.sealed
+          entry.offeredAt = null
           entry.postedAt = null
+          changed = true
+        }
+        if (changed) await write(before.map((s, i) => (i === at ? stream : s)))
+      }),
+
+    offering: (shareId, streams, when) =>
+      exclusive(async () => {
+        const before = await changeable()
+        const at = before.findIndex((s) => s.shareId === shareId)
+        const was = before[at]
+        if (was === undefined) return
+        if (!isTime(when)) throw new Error('That is not a time.')
+        const took = new Set(streams)
+        const stream = copyOf(was)
+        let changed = false
+        for (const entry of stream.entries) {
+          if (!took.has(entry.stream) || entry.sealed === null) continue
+          if (entry.offered && entry.offeredAt !== null) continue
+          entry.offered = true
+          entry.offeredAt ??= when
           changed = true
         }
         if (changed) await write(before.map((s, i) => (i === at ? stream : s)))
@@ -472,7 +522,9 @@ export function createOutboxStore(path: string, cipher: TrustCipher): OutboxStor
         const stream = copyOf(was)
         let changed = false
         for (const entry of stream.entries) {
-          if (!took.has(entry.stream) || entry.sealed === null) continue
+          // A repost the relay only held does not start its time again, so neither does this
+          // (review of #305).
+          if (!took.has(entry.stream) || entry.offeredAt === null || entry.postedAt !== null) continue
           entry.postedAt = when
           changed = true
         }
@@ -487,27 +539,39 @@ export function createOutboxStore(path: string, cipher: TrustCipher): OutboxStor
         if (was === undefined) return 0
         const gone = new Set(ids)
         const stream = copyOf(was)
-        const message = withdrawnMessage()
-        let count = 0
-        let first: number | null = null
-        for (const [i, entry] of stream.entries.entries()) {
-          // An entry's check-in is the one given at its number.
-          const id = stream.given[entry.stream - 1]
-          if (id === undefined || !gone.has(id) || entry.record === message) continue
-          entry.record = message
-          count += 1
-          first ??= i
-        }
-        if (first === null) return 0
-        // From the first withdrawn on, each entry names the link of the one before it as it
-        // is now, and is sealed again; those before it are as they were.
-        let link = first === 0 ? stream.entries[0]!.previous : linkOf(contentsOf(stream.viewer, stream.entries[first - 1]!))
-        for (const entry of stream.entries.slice(first)) {
-          entry.previous = link
-          entry.sealed = null
-          entry.postedAt = null
+        // From `from` on, nothing was ever offered to the relay: those entries are this
+        // computer's alone, and only they are changed (review of #305).
+        let from = stream.entries.length
+        while (from > 0 && !stream.entries[from - 1]!.offered) from -= 1
+        const fixed = stream.entries.slice(0, from)
+        const rest = stream.entries.slice(from)
+        const idOf = (e: Kept): string => stream.given[e.stream - 1] ?? ''
+        const stays = rest.filter((e) => !gone.has(idOf(e)))
+        const count = rest.length - stays.length
+        if (count === 0) return 0
+        // Numbered again from the first taken into account, as if the gone had never been
+        // given; each linked from the one before it and sealed when next posted.
+        const start = rest[0]!.stream
+        let link = rest[0]!.previous
+        const given = stream.given.slice(0, start - 1)
+        const renumbered: Kept[] = []
+        for (const e of stays) {
+          const entry: Kept = {
+            stream: start + renumbered.length,
+            previous: link,
+            record: e.record,
+            sealed: null,
+            offered: false,
+            offeredAt: null,
+            postedAt: null,
+          }
+          given.push(idOf(e))
           link = linkOf(contentsOf(stream.viewer, entry))
+          renumbered.push(entry)
         }
+        stream.entries = [...fixed, ...renumbered]
+        stream.given = given
+        stream.next = start + renumbered.length
         stream.link = link
         await write(before.map((s, i) => (i === at ? stream : s)))
         return count

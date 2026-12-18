@@ -4,7 +4,6 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import sodium from 'libsodium-wrappers'
 import { envelopeBytes, fromSealed } from '@kinvue/core/sync/envelope'
-import { withdrawnMessage } from '@kinvue/core/sync/message'
 import {
   type Envelope,
   ENVELOPE_RETENTION_MS,
@@ -205,7 +204,7 @@ describe('sendOnce: what is posted (KV-304)', () => {
     const { r, client } = relay()
     r.hold(ana.viewer.key)
     const s = steps(box, [ana], client)
-    expect(await sendOnce(s)).toEqual({ kind: 'sent', posted: 2, waiting: 2, stuck: 0 })
+    expect(await sendOnce(s)).toEqual({ kind: 'sent', posted: 2, waiting: 2, stuck: [] })
     const [post] = r.posts
     expect(post!.map((e) => [e.viewer, e.stream])).toEqual([
       [ana.viewer.key, 1],
@@ -241,12 +240,12 @@ describe('sendOnce: what is posted (KV-304)', () => {
     r.hold(ana.viewer.key)
     const s = steps(box, [ana], client)
     await sendOnce(s)
-    expect(await sendOnce(s)).toEqual({ kind: 'sent', posted: 0, waiting: 3, stuck: 0 })
+    expect(await sendOnce(s)).toEqual({ kind: 'sent', posted: 0, waiting: 3, stuck: [] })
     r.ack(ana.viewer.key, 2)
-    expect(await sendOnce(s)).toEqual({ kind: 'sent', posted: 0, waiting: 1, stuck: 0 })
+    expect(await sendOnce(s)).toEqual({ kind: 'sent', posted: 0, waiting: 1, stuck: [] })
     expect(box.streams()![0]!.entries.map((e) => e.stream)).toEqual([3])
     r.ack(ana.viewer.key, 3)
-    expect(await sendOnce(s)).toEqual({ kind: 'sent', posted: 0, waiting: 0, stuck: 0 })
+    expect(await sendOnce(s)).toEqual({ kind: 'sent', posted: 0, waiting: 0, stuck: [] })
     expect(await sendOnce(s)).toEqual({ kind: 'idle' })
     expect(r.posts).toHaveLength(1)
   })
@@ -312,21 +311,48 @@ describe('sendOnce: what is posted (KV-304)', () => {
     expect(RENEW_AFTER_MS).toBeLessThan(ENVELOPE_RETENTION_MS)
   })
 
-  it('posts a withdrawn check-in as the withdrawn message, and the entries after it as new bytes', async () => {
+  it('counts that day from when the bytes were first offered, not from a repost the relay only held (review of #305)', async () => {
     const box = await outbox()
     const ana = viewer(1)
-    await box.give({ shareId: ana.shareId, key: ana.viewer.key }, items('a', 'b', 'c'))
+    await box.give({ shareId: ana.shareId, key: ana.viewer.key }, items('a'))
+    const { r, client } = relay()
+    r.hold(ana.viewer.key)
+    const s = steps(box, [ana], client)
+    const first = s.clock.now
+    // Taken, but the answer lost; two days on, the same bytes again, which the relay holds.
+    r.postAnswer = null
+    await sendOnce(s)
+    r.postAnswer = 'ok'
+    s.clock.now += 2 * 24 * 60 * 60 * 1000
+    await sendOnce(s)
+    expect(r.tally.at(-1)).toEqual({ added: 0, replaced: 0, held: 1, acknowledged: 0 })
+    expect(box.streams()![0]!.entries[0]).toMatchObject({ offeredAt: first, postedAt: s.clock.now })
+    // Sealed again on the relay's clock, which started at the first offer.
+    s.clock.now = first + RENEW_AFTER_MS
+    expect(await sendOnce(s)).toMatchObject({ posted: 1 })
+    expect(r.tally.at(-1)).toEqual({ added: 0, replaced: 1, held: 0, acknowledged: 0 })
+  })
+
+  it('posts what was offered as it was, after a deletion, and never shows the relay one taken out (review of #305)', async () => {
+    const box = await outbox()
+    const ana = viewer(1)
+    await box.give({ shareId: ana.shareId, key: ana.viewer.key }, items('a', 'b'))
     const { r, client } = relay()
     r.hold(ana.viewer.key)
     const s = steps(box, [ana], client)
     await sendOnce(s)
-    await box.withdraw(ana.shareId, ['b'])
-    expect(await sendOnce(s)).toMatchObject({ posted: 2 })
-    expect(r.tally.at(-1)).toEqual({ added: 0, replaced: 2, held: 0, acknowledged: 0 })
+    // b was offered: its phone may hold it, so it stays.
+    expect(await box.withdraw(ana.shareId, ['b'])).toBe(0)
+    await box.give({ shareId: ana.shareId, key: ana.viewer.key }, items('c', 'd'))
+    // c never was: it goes, and d takes its number.
+    expect(await box.withdraw(ana.shareId, ['c'])).toBe(1)
+    expect(await sendOnce(s)).toMatchObject({ posted: 1 })
+    expect(r.tally.at(-1)).toEqual({ added: 1, replaced: 0, held: 0, acknowledged: 0 })
     const waiting = r.boxes.get(ana.viewer.key)!.waiting
     const recordOf = (stream: number): string => opened(waiting.get(stream)!, 1).split('\n').at(-1)!
-    expect(recordOf(2)).toBe(withdrawnMessage())
-    expect(recordOf(3)).toBe(items('c')[0]!.message)
+    expect([...waiting.keys()]).toEqual([1, 2, 3])
+    expect(recordOf(2)).toBe(items('b')[0]!.message)
+    expect(recordOf(3)).toBe(items('d')[0]!.message)
   })
 
   it('posts each viewer apart: one the relay does not hold stops only their own', async () => {
@@ -338,7 +364,12 @@ describe('sendOnce: what is posted (KV-304)', () => {
     const { r, client } = relay()
     r.hold(ben.viewer.key)
     const s = steps(box, [ana, ben], client)
-    expect(await sendOnce(s)).toEqual({ kind: 'sent', posted: 1, waiting: 2, stuck: 1 })
+    expect(await sendOnce(s)).toEqual({
+      kind: 'sent',
+      posted: 1,
+      waiting: 2,
+      stuck: [{ shareId: ana.shareId, why: 'not-held' }],
+    })
     expect(r.posts.flat().map((e) => e.viewer)).toEqual([ben.viewer.key])
     expect(s.failures).toEqual(['Check-ins for Ana were not sent: the relay does not hold them as a viewer.'])
   })
@@ -351,9 +382,9 @@ describe('sendOnce: what is posted (KV-304)', () => {
     r.hold(ana.viewer.key)
     r.postAnswer = 507
     const s = steps(box, [ana], client)
-    expect(await sendOnce(s)).toEqual({ kind: 'sent', posted: 0, waiting: 1, stuck: 1 })
+    expect(await sendOnce(s)).toEqual({ kind: 'sent', posted: 0, waiting: 1, stuck: [{ shareId: ana.shareId, why: 'full' }] })
     r.postAnswer = 401
-    await sendOnce(s)
+    expect(await sendOnce(s)).toMatchObject({ stuck: [{ shareId: ana.shareId, why: 'refused' }] })
     expect(s.failures).toEqual([
       'Check-ins for Ana were not sent: their mailbox at the relay is full.',
       'Check-ins for Ana were not sent: the relay refused them (status 401).',
@@ -375,9 +406,9 @@ describe('sendOnce: what is posted (KV-304)', () => {
     r.boxes.get(ana.viewer.key)!.ackedThrough = 1
     r.boxes.get(ana.viewer.key)!.waiting.clear()
     const posts = r.posts.length
-    expect(await sendOnce(s)).toEqual({ kind: 'sent', posted: 0, waiting: 1, stuck: 1 })
+    expect(await sendOnce(s)).toEqual({ kind: 'sent', posted: 0, waiting: 1, stuck: [{ shareId: ana.shareId, why: 'behind' }] })
     r.boxes.get(ana.viewer.key)!.ackedThrough = 4
-    expect(await sendOnce(s)).toEqual({ kind: 'sent', posted: 0, waiting: 1, stuck: 1 })
+    expect(await sendOnce(s)).toEqual({ kind: 'sent', posted: 0, waiting: 1, stuck: [{ shareId: ana.shareId, why: 'ahead' }] })
     expect(r.posts).toHaveLength(posts)
     expect(box.streams()![0]!.acknowledged).toBe(2)
     expect(s.failures).toEqual([
@@ -407,12 +438,71 @@ describe('sendOnce: what is posted (KV-304)', () => {
     await box.give({ shareId: ana.shareId, key: ana.viewer.key }, items('a'))
     const { r, client } = relay()
     r.hold(ana.viewer.key)
-    expect(await sendOnce(steps(box, null, client))).toEqual({ kind: 'skipped', why: 'list' })
-    expect(await sendOnce(steps(box, [ana], null))).toEqual({ kind: 'skipped', why: 'no-relay' })
+    expect(await sendOnce(steps(box, null, client))).toEqual({ kind: 'skipped', why: 'list', later: false })
+    expect(await sendOnce(steps(box, [ana], null))).toEqual({ kind: 'skipped', why: 'relay', later: false })
     const keyless = steps(box, [ana], client)
     keyless.sealer = () => null
-    expect(await sendOnce(keyless)).toEqual({ kind: 'skipped', why: 'no-keys' })
+    expect(await sendOnce(keyless)).toEqual({ kind: 'skipped', why: 'keys', later: false })
+    // Kept but not readable yet: said as such, to be tried again soon (review of #305).
+    const lockedList = steps(box, null, client)
+    lockedList.viewers = { load: () => Promise.resolve('locked' as const), list: () => null }
+    expect(await sendOnce(lockedList)).toEqual({ kind: 'skipped', why: 'list', later: true })
+    const lockedRelay = steps(box, [ana], client)
+    lockedRelay.relay = () => Promise.resolve('later' as const)
+    expect(await sendOnce(lockedRelay)).toEqual({ kind: 'skipped', why: 'relay', later: true })
+    const lockedKeys = steps(box, [ana], client)
+    lockedKeys.sealer = () => 'later' as const
+    expect(await sendOnce(lockedKeys)).toEqual({ kind: 'skipped', why: 'keys', later: true })
     expect(r.posts).toHaveLength(0)
+  })
+
+  it('tries again soon when the relay or the keys cannot be read yet, and not when there are none (review of #305)', async () => {
+    const box = await outbox()
+    const ana = viewer(1)
+    await box.give({ shareId: ana.shareId, key: ana.viewer.key }, items('a'))
+    const { r, client } = relay()
+    r.hold(ana.viewer.key)
+    const s = steps(box, [ana], client)
+    let answer: RelayClient | 'later' | null = 'later'
+    s.relay = () => Promise.resolve(answer)
+    const timers: number[] = []
+    const run: Array<() => void> = []
+    const sender = createOutboxSender(s, (ms, fire) => {
+      timers.push(ms)
+      run.push(fire)
+      return () => undefined
+    })
+    await sender.send()
+    expect(timers).toEqual([RETRY_FIRST_MS])
+    expect(sender.now().unreachableSince).toBeNull()
+    answer = client
+    run.pop()!()
+    await sender.send()
+    expect(r.posts).toHaveLength(1)
+    // No relay at all: nothing to wait for, and nothing said of one.
+    answer = null
+    const quiet = createOutboxSender(s, (ms) => {
+      timers.push(ms)
+      return () => undefined
+    })
+    const before = timers.length
+    await quiet.send()
+    expect(timers.length).toBe(before)
+  })
+
+  it('stops saying the relay is tried again once there is none to try (review of #305)', async () => {
+    const box = await outbox()
+    const ana = viewer(1)
+    await box.give({ shareId: ana.shareId, key: ana.viewer.key }, items('a'))
+    const s = steps(box, [ana], null)
+    let answer: RelayClient | null = { ...relay().client, deliveries: () => Promise.resolve(null) }
+    s.relay = () => Promise.resolve(answer)
+    const sender = createOutboxSender(s, () => () => undefined)
+    await sender.send()
+    expect(sender.now().unreachableSince).not.toBeNull()
+    answer = null
+    await sender.send()
+    expect(sender.now().unreachableSince).toBeNull()
   })
 
   it('is unreachable when the relay does not answer, or not as a relay does', async () => {
@@ -542,6 +632,39 @@ describe('createOutboxSender: when it tries again (KV-304)', () => {
     await a
   })
 
+  it('fills before each pass, inside it: a fill asked for while one posts waits for it (review of #305)', async () => {
+    const box = await outbox()
+    const ana = viewer(1)
+    await box.give({ shareId: ana.shareId, key: ana.viewer.key }, items('a'))
+    const { r, client } = relay()
+    r.hold(ana.viewer.key)
+    const said: string[] = []
+    let release: () => void = () => undefined
+    const held = new Promise<void>((done) => {
+      release = done
+    })
+    const s = steps(box, [ana], client)
+    const posting = client.postEnvelopes.bind(client)
+    client.postEnvelopes = async (batch) => {
+      said.push('post starts')
+      await held
+      said.push('post ends')
+      return posting(batch)
+    }
+    s.fill = () => {
+      said.push('fill')
+      return Promise.resolve()
+    }
+    const sender = createOutboxSender(s, () => () => undefined)
+    const first = sender.send()
+    await new Promise((done) => setTimeout(done, 20))
+    const second = sender.send()
+    await new Promise((done) => setTimeout(done, 20))
+    release()
+    await Promise.all([first, second])
+    expect(said).toEqual(['fill', 'post starts', 'post ends', 'fill'])
+  })
+
   it('tries again, not saying the relay is unreachable, after a pass the outbox failed', async () => {
     const box = await outbox()
     const ana = viewer(1)
@@ -561,7 +684,7 @@ describe('createOutboxSender: when it tries again (KV-304)', () => {
 
 describe('deliveryOf: whether a check-in reached each viewer (KV-304)', () => {
   const checkIn = (id: string, capturedAt = '2026-12-05T09:00:00.000Z') => ({ id, personId: 'p', capturedAt })
-  const notTried = { lastAt: null, unreachableSince: null }
+  const notTried = { lastAt: null, unreachableSince: null, stuck: {} }
 
   it('says waiting, then sent, then collected, as the outbox and the relay move', async () => {
     const box = await outbox()
@@ -570,26 +693,26 @@ describe('deliveryOf: whether a check-in reached each viewer (KV-304)', () => {
     const { r, client } = relay()
     r.hold(ana.viewer.key)
     const say = () => deliveryOf(checkIn('b'), [ana], box.streams(), notTried).viewers
-    expect(say()).toEqual([{ name: 'Ana', state: 'waiting' }])
+    expect(say()).toEqual([{ shareId: 'share-1', name: 'Ana', state: 'waiting' }])
     const s = steps(box, [ana], client)
     await sendOnce(s)
-    expect(say()).toEqual([{ name: 'Ana', state: 'sent' }])
+    expect(say()).toEqual([{ shareId: 'share-1', name: 'Ana', state: 'sent' }])
     r.ack(ana.viewer.key, 1)
     await sendOnce(s)
-    expect(say()).toEqual([{ name: 'Ana', state: 'sent' }])
-    expect(deliveryOf(checkIn('a'), [ana], box.streams(), notTried).viewers).toEqual([{ name: 'Ana', state: 'collected' }])
+    expect(say()).toEqual([{ shareId: 'share-1', name: 'Ana', state: 'sent' }])
+    expect(deliveryOf(checkIn('a'), [ana], box.streams(), notTried).viewers).toEqual([{ shareId: 'share-1', name: 'Ana', state: 'collected' }])
     r.ack(ana.viewer.key, 2)
     await sendOnce(s)
-    expect(say()).toEqual([{ name: 'Ana', state: 'collected' }])
+    expect(say()).toEqual([{ shareId: 'share-1', name: 'Ana', state: 'collected' }])
   })
 
   it('says waiting for one not given yet, and names a check-in left out as too long', async () => {
     const box = await outbox()
     const ana = viewer(1)
-    expect(deliveryOf(checkIn('a'), [ana], box.streams(), notTried).viewers).toEqual([{ name: 'Ana', state: 'waiting' }])
+    expect(deliveryOf(checkIn('a'), [ana], box.streams(), notTried).viewers).toEqual([{ shareId: 'share-1', name: 'Ana', state: 'waiting' }])
     await box.give({ shareId: ana.shareId, key: ana.viewer.key }, [{ id: 'long', message: 'x'.repeat(70 * 1024) }])
     expect(deliveryOf(checkIn('long'), [ana], box.streams(), notTried).viewers).toEqual([
-      { name: 'Ana', state: 'not-sendable' },
+      { shareId: 'share-1', name: 'Ana', state: 'not-sendable' },
     ])
   })
 
@@ -606,11 +729,35 @@ describe('deliveryOf: whether a check-in reached each viewer (KV-304)', () => {
     expect(deliveryOf(checkIn('a'), null, null, notTried)).toEqual({ viewers: [], unreachableSince: null })
   })
 
+  it('says a viewer the relay would not take as stuck, and why, until a pass finds otherwise (review of #305)', async () => {
+    const box = await outbox()
+    const ana = viewer(1)
+    await box.give({ shareId: ana.shareId, key: ana.viewer.key }, items('a'))
+    const { r, client } = relay()
+    r.hold(ana.viewer.key)
+    r.postAnswer = 507
+    const s = steps(box, [ana], client)
+    const sender = createOutboxSender(s, () => () => undefined)
+    await sender.send()
+    expect(sender.now().stuck).toEqual({ [ana.shareId]: 'full' })
+    expect(deliveryOf(checkIn('a'), [ana], box.streams(), sender.now()).viewers).toEqual([
+      { shareId: ana.shareId, name: 'Ana', state: 'stuck', why: 'full' },
+    ])
+    r.postAnswer = 'ok'
+    await sender.send()
+    expect(sender.now().stuck).toEqual({})
+    expect(deliveryOf(checkIn('a'), [ana], box.streams(), sender.now()).viewers[0]!.state).toBe('sent')
+    // Collected stays collected, whatever the relay says of that viewer now.
+    await box.acknowledged(ana.shareId, 1)
+    const refusing = { lastAt: 1, unreachableSince: null, stuck: { [ana.shareId]: 'full' as const } }
+    expect(deliveryOf(checkIn('a'), [ana], box.streams(), refusing).viewers[0]!.state).toBe('collected')
+  })
+
   it('says since when the relay has not answered, only while something is waiting', async () => {
     const box = await outbox()
     const ana = viewer(1)
     await box.give({ shareId: ana.shareId, key: ana.viewer.key }, items('a'))
-    const down = { lastAt: 9, unreachableSince: 5 }
+    const down = { lastAt: 9, unreachableSince: 5, stuck: {} }
     expect(deliveryOf(checkIn('a'), [ana], box.streams(), down).unreachableSince).toBe(5)
     await box.acknowledged(ana.shareId, 1)
     expect(deliveryOf(checkIn('a'), [ana], box.streams(), down).unreachableSince).toBeNull()

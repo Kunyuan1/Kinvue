@@ -316,7 +316,7 @@ describe('signing for the relay client (review of #284)', () => {
 
 describe('sealing for the outbox (KV-304)', () => {
   const viewer = { key: VIEWER.key, receiveKey: VIEWER.receiveKey }
-  const entry = { stream: 1, previous: FIRST_LINK, record: '{"kind":"withdrawn"}' }
+  const entry = { stream: 1, previous: FIRST_LINK, record: '{"kind":"check-in"}' }
 
   it('has no sealer before there are keys', async () => {
     const keys = createDeviceKeyStore(await keysPath(), cipher('ours'))

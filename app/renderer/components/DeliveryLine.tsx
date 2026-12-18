@@ -48,7 +48,7 @@ export default function DeliveryLine({
   return (
     <ul aria-label="Sent to" className="mt-2 space-y-1 text-sm text-(--color-muted)" aria-live="polite">
       {deliveryLines(delivery).map((line, i) => (
-        <li key={delivery.viewers[i]?.name ?? i}>{line}</li>
+        <li key={delivery.viewers[i]?.shareId ?? i}>{line}</li>
       ))}
     </ul>
   )

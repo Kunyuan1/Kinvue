@@ -2787,8 +2787,11 @@ waiting entries posted to the relay, sealed to them, until the relay says they h
 (`deviceKeys.sealer()`), which hands out a function and never the keys, and the relay
 client is sharing's (`relayToSend`), handed to the sender alone and never past IPC.
 
-- **One pass, after every fill.** Main's `changed()` fills and then sends; nothing waits
-  on it, and the reply to a check-in never does. A pass reads `GET /v1/deliveries` first:
+- **One pass, after every fill, in one queue.** Main's `changed()` asks the sender for a
+  pass, and each pass fills the outbox first and then sends it, inside the sender's own
+  queue: a fill never runs while a pass seals or posts (review of #305), so nothing taken
+  out can be sealed or posted halfway. Nothing waits on it, and the reply to a check-in
+  never does. A pass reads `GET /v1/deliveries` first:
   what each viewer acknowledged lets entries go, and `highestWaiting` says what the relay
   still holds. Then it seals what is due and posts, a viewer's entries apart from every
   other viewer's, in batches the relay takes whole (64 envelopes, and under what a post
@@ -2798,41 +2801,61 @@ client is sharing's (`relayToSend`), handed to the sender alone and never past I
   wait not restarted, and no new delivery in the viewer's access history (#30, KV-224).
   A fresh seal of the same text each time would differ in every byte, and the relay would
   take each as a new delivery. The seal is kept in `outbox.json` beside the entry,
-  sealed again there under the operating system's key.
-- **What is due:** an entry never posted; one above what the relay says it holds, or all
-  of them when it holds nothing; and one posted thirteen days ago that the viewer has not
-  collected (`RENEW_AFTER_MS`). That one is **sealed again** before the relay's fourteen
-  days drop it, because the same bytes would be `held` and keep their first time; the new
-  bytes are `replaced`, which restarts the relay's wait and shows, truthfully, as a new
-  delivery. So a phone off for six weeks (KV-33) still finds its check-ins waiting.
-- **A deleted check-in is withdrawn, not sent as a deletion.** Before each fill, a waiting
+  sealed again there under the operating system's key, and only while the entry still
+  says what it was sealed over (`outbox.json` is version 2; a version 1 file, from before
+  anything was sent, reads with nothing sealed).
+- **What is due:** an entry the relay has not said it took; one above what the relay says
+  it holds, or all of them when it holds nothing; and one whose bytes were first offered
+  thirteen days ago and that the viewer has not collected (`RENEW_AFTER_MS`). That one is
+  **sealed again** before the relay's fourteen days drop it, because the same bytes would
+  be `held` and keep their first time; the new bytes are `replaced`, which restarts the
+  relay's wait and shows, truthfully, as a new delivery. The thirteen days count from the
+  first offer of those bytes, the earliest the relay's own time can have started, never
+  from a repost it only held (review of #305). So a phone off for six weeks (KV-33) still
+  finds its check-ins waiting.
+- **What was handed to the relay is never changed** (review of #305). An entry is marked
+  `offered` before each post, answered or not, and never unmarked: the relay may hold it,
+  and a phone may have fetched it, which is not the same as acknowledging it. Changing its
+  number, its link or what it says would break the chain that phone holds, and every
+  check-in after it would be refused there for good.
+- **A check-in deleted before it was ever offered is taken out**, before each fill: an
   entry whose check-in is no longer in the history — deleted on its own, with its person,
-  or with the history — becomes `{"kind":"withdrawn"}` (`core/sync/message.ts`), saying
-  nothing of what it was or when. The entries after it are linked again from it and sealed
-  again, numbers and ids kept, so the stream stays one chain and the relay is never left
-  holding a number past the end. What a viewer has already collected cannot be withdrawn
-  here: deleting it from their phone is #45's. An unreadable history withdraws nothing.
+  or with the history — goes, and the entries after it, none offered either, are numbered
+  again and linked again, so the relay never sees those numbers and the phone never learns
+  there was one. One offered already stays, and reaches the phone; deleting it there, and
+  what a phone already holds, is #45's, as an appended message that changes no link
+  already sent. Most entries are offered seconds after the check-in is saved, so this
+  mostly covers a deletion while the relay could not be reached. An unreadable history
+  takes out nothing.
 - **Each viewer stops only their own (T21).** A viewer the relay does not hold (422), one
   whose mailbox is full (507), and a relay whose acknowledgement is behind what it said
   before, as one restored from an older backup would be, or ahead of what this device
-  gave, are each said once in that viewer's own words and not posted to; the rest are
-  sent. The relay's acknowledgement is believed only forward.
+  gave, are each logged and not posted to; the rest are sent. The relay's acknowledgement
+  is believed only forward. The reason is kept with the sender for each viewer until a
+  pass finds otherwise, and the dashboard says it (review of #305). Nothing here mends a
+  relay restored from an older backup: the line says it needs its newest one (#46), and
+  re-enrolling a viewer it lost is #45's reconciliation.
 - **Retries:** a relay that does not answer is tried again after 30 seconds, doubling to
   fifteen minutes; while anything waits uncollected, it is asked again every five minutes;
   with nothing waiting, nothing is asked. One timer at a time; a pass asked for during one
   runs after it. A failure of the outbox itself is reported and backed off, never taken
-  for the relay being unreachable.
+  for the relay being unreachable. So is a store that is kept but cannot be read just now
+  — the list, the outbox, the relay's address or the device's keys still locked after a
+  slow start (KV-175) — rather than waiting for the next check-in (review of #305). With
+  no relay or no keys at all, nothing is tried, and nothing is said of the relay.
 - **What the dashboard says** (`DeliveryLine`, under the latest check-in only): for each
   viewer that check-in is for — theirs, confirmed, not being removed, from their start —
   whether their phone has it, it was sent and not collected, it is not sent yet (with
-  since when the relay has not been reached), or it is too long to send. Main answers from
+  since when the relay has not been reached, and the day when it is not today), the relay
+  will not take their check-ins and why, or it is too long to send. Main answers from
   `outbox.json`, the list and the last pass; it never asks the relay for it. It is read
-  again every thirty seconds while a phone may yet collect it. Never for the demo.
+  again every thirty seconds while a phone may yet collect it. One line per viewer, by
+  share id, so two of one name are two lines. Never for the demo.
 - **Still open:**
   - **A phone lost and never removed** stops acknowledging, so its stream grows with
-    every check-in, and it is posted to until its mailbox is full. The dashboard's line
-    names it as not having the latest; "Ana has not collected anything since …" on *Who
-    has access*, and any ceiling, are a ticket of their own.
+    every check-in, and it is posted to until its mailbox is full, which the line then
+    says. "Ana has not collected anything since …" on *Who has access*, before it gets
+    that far, and any ceiling, are a ticket of their own.
   - **A relay restored from an older backup** cannot be sent entries this device already
     let go (T21); #46's procedure, the newest backup only, covers it.
 - **Seen in the built app** on a scratch profile against a local relay, with a stand-in
@@ -2842,11 +2865,12 @@ client is sharing's (`relayToSend`), handed to the sender alone and never past I
   latest check-in's pain note nor SDNN. The line under the latest check-in said it was sent
   and not collected. With the relay stopped, deleting the check-in at stream 12 left the
   line saying it was not sent and since when the relay had not been reached; restarted,
-  the relay was reached again within a minute, unasked, and the phone then held a
-  withdrawn message at 12 and 13 to 15 linked again from it. Acknowledged through 15 by the
-  phone, the next start let all fifteen go and the line said Ana's phone had it. The
-  outbox on disk never held a message readable. The line is read again every thirty
-  seconds, so after a deletion on the same screen it can trail by that long.
+  the relay was reached again within a minute, unasked. (That run withdrew stream 12 in
+  place, as the code then did; review of #305 found a phone that had fetched it would be
+  broken by that, and it is now left as it was.) Acknowledged through 15 by the phone, the
+  next start let all fifteen go and the line said Ana's phone had it. The outbox on disk
+  never held a message readable. The line is read again every thirty seconds, so after a
+  deletion on the same screen it can trail by that long.
 
 ### The caregiver's client (KV-34)
 

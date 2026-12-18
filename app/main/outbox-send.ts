@@ -8,8 +8,8 @@ import {
   MAX_POST_BYTES_AT_MIN_UPLINK,
   MINUTE_MS,
 } from '@kinvue/core/sync/protocol'
-import type { CheckInDelivery, DeliveryState } from '../shared/sharing'
-import type { ApprovedViewer, ViewerStore } from './device-viewers'
+import type { CheckInDelivery, DeliveryState, StuckWhy } from '../shared/sharing'
+import type { ApprovedViewer, ViewerStore, ViewersStatus } from './device-viewers'
 import type { DeviceSealer } from './envelope-seal'
 import type { Kept, MadeSeal, OutboxStatus, OutboxStore, Stream } from './outbox'
 import type { RelayAnswer, RelayClient } from './relay-client'
@@ -45,12 +45,21 @@ import type { RelayAnswer, RelayClient } from './relay-client'
  */
 
 export interface SendSteps {
+  /**
+   * Fills the outbox (`outbox-fill.ts`), run at the start of each of `createOutboxSender`'s
+   * passes and inside them, so a fill — and the check-ins it takes out — never runs while a
+   * pass seals or posts (review of #305). `sendOnce` alone does not fill.
+   */
+  fill?(): Promise<unknown>
   viewers: Pick<ViewerStore, 'load' | 'list'>
   outbox: OutboxStore
-  /** The relay to post to, or null when there is none to ask now. */
-  relay(): Promise<RelayClient | null>
-  /** What seals to a viewer, or null while the device's keys are not held. */
-  sealer(): DeviceSealer | null
+  /**
+   * The relay to post to; `later` while what it needs is there but cannot be read just now
+   * (a key store still locked, say: tried again soon); null when there is none to post to.
+   */
+  relay(): Promise<RelayClient | 'later' | null>
+  /** What seals to a viewer; `later` while the device's keys are there but not readable yet; null when there are none. */
+  sealer(): DeviceSealer | 'later' | null
   now(): number
   /** Something that stops a viewer's entries being posted, or a pass: said, not thrown. */
   failed(err: unknown): void
@@ -60,15 +69,20 @@ export interface SendSteps {
 export type Sent =
   /** Nothing waits to be posted or acknowledged. */
   | { kind: 'idle' }
-  /** Not tried: who is sent to, the outbox, the relay or the keys could not be had. */
-  | { kind: 'skipped'; why: 'list' | Exclude<OutboxStatus, 'ready'> | 'no-relay' | 'no-keys' }
+  /**
+   * Not tried: who is sent to, the outbox, the relay or the keys could not be had. `later`
+   * when they are there but could not be read just now, so the pass is tried again soon
+   * rather than waiting for the next check-in (review of #305).
+   */
+  | { kind: 'skipped'; why: 'list' | 'outbox' | 'relay' | 'keys'; later: boolean }
   /** The relay did not answer, or not as a relay does. */
   | { kind: 'unreachable' }
   /**
    * The relay answered. `posted` envelopes went in; `waiting`, entries are not yet
-   * acknowledged; `stuck`, viewers whose entries could not be posted this pass.
+   * acknowledged; `stuck`, the viewers the relay would not be posted to this pass, and why
+   * (review of #305). A viewer this device failed to seal for is said, not listed.
    */
-  | { kind: 'sent'; posted: number; waiting: number; stuck: number }
+  | { kind: 'sent'; posted: number; waiting: number; stuck: { shareId: string; why: StuckWhy }[] }
 
 /** Where one viewer's stream stands at the relay, as `GET /v1/deliveries` says. */
 export interface Standing {
@@ -116,12 +130,16 @@ export function batchesOf(envelopes: readonly Envelope[]): Envelope[][] {
   return batches
 }
 
-/** How long after it was posted an entry is sealed again: a day before the relay drops it. */
+/** How long after its bytes were first offered an entry is sealed again: a day before the relay drops it. */
 export const RENEW_AFTER_MS = ENVELOPE_RETENTION_MS - 24 * 60 * MINUTE_MS
 
-/** Whether `entry` is near enough to expiring at the relay to be sealed again. */
+/**
+ * Whether `entry` is near enough to expiring at the relay to be sealed again: counted from
+ * when its bytes were first offered, the earliest the relay can have started its time,
+ * never from a repost it only held (review of #305).
+ */
 const isAgeing = (entry: Kept, now: number): boolean =>
-  entry.postedAt !== null && now - entry.postedAt >= RENEW_AFTER_MS
+  entry.offeredAt !== null && now - entry.offeredAt >= RENEW_AFTER_MS
 
 /** Whether `entry` is to be posted this pass, given the relay's `standing`. */
 const isDue = (entry: Kept, standing: Standing, now: number): boolean =>
@@ -130,30 +148,45 @@ const isDue = (entry: Kept, standing: Standing, now: number): boolean =>
   entry.stream > standing.highestWaiting ||
   isAgeing(entry, now)
 
+/** Whether a store's status is one that may read as ready soon: unread, its key not saved yet, or locked. */
+const notYet = (status: OutboxStatus | ViewersStatus): boolean =>
+  status === 'unread' || status === 'not-yet' || status === 'locked'
+
 /** Why a viewer's entries are not posted, said with their name, never their keys. */
 const stuckOn = (v: ApprovedViewer, why: string): Error =>
   new Error(`Check-ins for ${v.name} were not sent: ${why}`)
+
+/** What the log says of each reason; the dashboard says it in the caregiver's words (`deliveryLines`). */
+const LOGGED: Record<Exclude<StuckWhy, 'refused'>, string> = {
+  'not-held': 'the relay does not hold them as a viewer.',
+  full: 'their mailbox at the relay is full.',
+  behind: 'the relay says they hold less than it said before, as a relay restored from an older backup would.',
+  ahead: 'the relay says they hold more than this computer gave them.',
+}
 
 /**
  * One pass. A viewer whose entries cannot be posted is told to `failed`, and the rest are
  * still posted; the relay not answering ends the pass, since it would not answer the rest.
  */
 export async function sendOnce(steps: SendSteps): Promise<Sent> {
-  await steps.viewers.load()
+  const listed = await steps.viewers.load()
   const list = steps.viewers.list()
-  if (list === null) return { kind: 'skipped', why: 'list' }
+  if (list === null) return { kind: 'skipped', why: 'list', later: notYet(listed) }
   const standing = await steps.outbox.load()
-  if (standing !== 'ready') return { kind: 'skipped', why: standing }
+  if (standing !== 'ready') return { kind: 'skipped', why: 'outbox', later: notYet(standing) }
   const sentTo = list.filter((v) => v.confirmed && v.ending === null)
   const streamOf = (v: ApprovedViewer): Stream | undefined =>
     steps.outbox.streams()?.find((s) => s.shareId === v.shareId && s.viewer === v.viewer.key)
-  const toSend = sentTo.filter((v) => (streamOf(v)?.entries.length ?? 0) > 0)
+  const toSend = sentTo.flatMap((v) => {
+    const stream = streamOf(v)
+    return stream !== undefined && stream.entries.length > 0 ? [{ v, before: stream }] : []
+  })
   if (toSend.length === 0) return { kind: 'idle' }
 
   const client = await steps.relay()
-  if (client === null) return { kind: 'skipped', why: 'no-relay' }
+  if (client === null || client === 'later') return { kind: 'skipped', why: 'relay', later: client === 'later' }
   const sealer = steps.sealer()
-  if (sealer === null) return { kind: 'skipped', why: 'no-keys' }
+  if (sealer === null || sealer === 'later') return { kind: 'skipped', why: 'keys', later: sealer === 'later' }
 
   const answer = await client.deliveries()
   if (answer === null) return { kind: 'unreachable' }
@@ -164,27 +197,24 @@ export async function sendOnce(steps: SendSteps): Promise<Sent> {
   }
 
   let posted = 0
-  let stuck = 0
-  for (const v of toSend) {
+  const stuck: { shareId: string; why: StuckWhy }[] = []
+  const stop = (v: ApprovedViewer, why: StuckWhy, words: string): void => {
+    steps.failed(stuckOn(v, words))
+    stuck.push({ shareId: v.shareId, why })
+  }
+  for (const { v, before } of toSend) {
     try {
       const at = standings.find((s) => s.viewer === v.viewer.key)
-      const before = streamOf(v)
-      if (before === undefined) continue
       if (at === undefined) {
-        steps.failed(stuckOn(v, 'the relay does not hold them as a viewer.'))
-        stuck += 1
+        stop(v, 'not-held', LOGGED['not-held'])
         continue
       }
       if (at.ackedThrough >= before.next) {
-        steps.failed(stuckOn(v, 'the relay says they hold more than this computer gave them.'))
-        stuck += 1
+        stop(v, 'ahead', LOGGED.ahead)
         continue
       }
       if (at.ackedThrough < before.acknowledged) {
-        steps.failed(
-          stuckOn(v, 'the relay says they hold less than it said before, as a relay restored from an older backup would.'),
-        )
-        stuck += 1
+        stop(v, 'behind', LOGGED.behind)
         continue
       }
       if (at.ackedThrough > before.acknowledged) await steps.outbox.acknowledged(v.shareId, at.ackedThrough)
@@ -198,7 +228,8 @@ export async function sendOnce(steps: SendSteps): Promise<Sent> {
         const renewed = isAgeing(e, now)
         if (e.sealed !== null && !renewed) continue
         const s = await sealer.seal(v.viewer, e)
-        made.push(renewed ? { stream: e.stream, sealed: s.envelope.sealed, renewed } : { stream: e.stream, sealed: s.envelope.sealed })
+        const seal = { stream: e.stream, previous: e.previous, record: e.record, sealed: s.envelope.sealed }
+        made.push(renewed ? { ...seal, renewed } : seal)
       }
       if (made.length > 0) await steps.outbox.keepSealed(v.shareId, made)
       const sealed = (streamOf(v)?.entries ?? []).filter((e) => due.some((d) => d.stream === e.stream))
@@ -206,23 +237,29 @@ export async function sendOnce(steps: SendSteps): Promise<Sent> {
         e.sealed === null ? [] : [{ viewer: v.viewer.key, stream: e.stream, sealed: e.sealed }],
       )
       for (const batch of batchesOf(envelopes)) {
+        // Offered before it is posted: an answer lost on the way back still leaves the relay,
+        // and perhaps the phone, holding it, so it is never changed here again.
+        await steps.outbox.offering(v.shareId, batch.map((e) => e.stream), steps.now())
         const took = await client.postEnvelopes(batch)
         if (took === null) return { kind: 'unreachable' }
+        if (took.status === 422) {
+          stop(v, 'not-held', LOGGED['not-held'])
+          break
+        }
+        if (took.status === 507) {
+          stop(v, 'full', LOGGED.full)
+          break
+        }
         if (took.status !== 200) {
-          const why =
-            took.status === 422
-              ? 'the relay does not hold them as a viewer.'
-              : took.status === 507
-                ? 'their mailbox at the relay is full.'
-                : `the relay refused them (status ${String(took.status)}).`
-          throw stuckOn(v, why)
+          stop(v, 'refused', `the relay refused them (status ${String(took.status)}).`)
+          break
         }
         await steps.outbox.posted(v.shareId, batch.map((e) => e.stream), steps.now())
         posted += batch.length
       }
     } catch (err) {
+      // This device's own doing (a seal, the outbox), not the relay's: said, and tried again.
       steps.failed(err)
-      stuck += 1
     }
   }
   const waiting = sentTo.reduce((n, v) => n + (streamOf(v)?.entries.length ?? 0), 0)
@@ -242,6 +279,8 @@ export interface SendingNow {
   lastAt: number | null
   /** When the relay first went unanswered, of the tries since it last answered; null while it answers. */
   unreachableSince: number | null
+  /** Each viewer the relay would not be posted to at the last pass it answered, by share id (review of #305). */
+  stuck: Record<string, StuckWhy>
 }
 
 /** A timer: runs `run` after `ms`, and gives back what cancels it. */
@@ -255,7 +294,8 @@ const later: Later = (ms, run) => {
 }
 
 /**
- * Passes one at a time, and never one too few, as the filler's are; and the next one set
+ * Passes one at a time, and never one too few, as the filler's are, each filling the outbox
+ * first and then sending it as one step; and the next one set
  * by how the last went: soon and then less often while the relay does not answer, every few
  * minutes while anything waits to be acknowledged, and not at all while nothing does — a
  * check-in, a restore or a change to who is sent to asks again (`send`).
@@ -268,7 +308,7 @@ export function createOutboxSender(
   let waiting: Promise<void> | null = null
   let cancel: (() => void) | null = null
   let backoff = RETRY_FIRST_MS
-  const state: SendingNow = { lastAt: null, unreachableSince: null }
+  const state: SendingNow = { lastAt: null, unreachableSince: null, stuck: {} }
 
   const schedule = (ms: number): void => {
     cancel = wait(ms, () => {
@@ -283,6 +323,7 @@ export function createOutboxSender(
     cancel = null
     let sent: Sent | null
     try {
+      await steps.fill?.()
       sent = await sendOnce(steps)
     } catch (err) {
       // Not the relay's doing (the outbox, say): tried again, but not said as unreachable.
@@ -291,14 +332,18 @@ export function createOutboxSender(
     }
     const at = steps.now()
     state.lastAt = at
-    if (sent === null || sent.kind === 'unreachable' || (sent.kind === 'skipped' && sent.why === 'locked')) {
+    if (sent === null || sent.kind === 'unreachable' || (sent.kind === 'skipped' && sent.later)) {
       if (sent?.kind === 'unreachable') state.unreachableSince ??= at
       schedule(backoff)
       backoff = Math.min(backoff * 2, RETRY_MOST_MS)
       return
     }
     backoff = RETRY_FIRST_MS
-    if (sent.kind === 'sent' || sent.kind === 'idle') state.unreachableSince = null
+    // Answered, nothing to send, or nothing to send it to: the relay is not waited on
+    // (review of #305), so the dashboard does not say it is tried again, and who it would
+    // not take is what this pass found.
+    state.unreachableSince = null
+    state.stuck = sent.kind === 'sent' ? Object.fromEntries(sent.stuck.map((x) => [x.shareId, x.why])) : {}
     if (sent.kind === 'sent' && sent.waiting > 0) schedule(ASK_AGAIN_MS)
   }
 
@@ -310,7 +355,7 @@ export function createOutboxSender(
     return next
   }
 
-  return { send, now: () => ({ ...state }) }
+  return { send, now: () => ({ ...state, stuck: { ...state.stuck } }) }
 }
 
 /**
@@ -337,7 +382,13 @@ export function deliveryOf(
       if (number <= stream.acknowledged) state = 'collected'
       else if ((stream.entries.find((e) => e.stream === number)?.postedAt ?? null) !== null) state = 'sent'
     }
-    viewers.push({ name: v.name, state })
+    // Not collected, and the relay would not take it: said why, never as merely not yet.
+    const why = sending.stuck[v.shareId]
+    if (why !== undefined && (state === 'waiting' || state === 'sent')) {
+      viewers.push({ shareId: v.shareId, name: v.name, state: 'stuck', why })
+      continue
+    }
+    viewers.push({ shareId: v.shareId, name: v.name, state })
   }
   const unreachableSince = viewers.some((v) => v.state === 'waiting') ? sending.unreachableSince : null
   return { viewers, unreachableSince }

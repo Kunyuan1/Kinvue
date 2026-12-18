@@ -141,9 +141,10 @@ export interface Sharing {
    * on what posting needs — the keys and an address that is one — so a viewer already
    * approved goes on being sent to when a second person is added, or the history will not
    * open; the screen's gates are for approving someone new. Not queued: a post never waits
-   * on the screen's calls, nor they on it.
+   * on the screen's calls, nor they on it. `later` while the address or the keys are kept
+   * but cannot be read just now; null when either is not kept.
    */
-  relayToSend(): Promise<RelayClient | null>
+  relayToSend(): Promise<RelayClient | 'later' | null>
 }
 
 export type WhileNoViewers<T> = { done: true; value: T } | { done: false; holds: true | null }
@@ -722,7 +723,19 @@ export function createSharing(options: SharingOptions): Sharing {
         })
       }),
 
-    relayToSend: () => relayToAsk(),
+    relayToSend: async () => {
+      // As `relayToAsk`, but telling a store not readable yet from one that holds nothing,
+      // so the sender tries again soon after a slow start (review of #305).
+      const k = await keys.load()
+      const r = await relay.load()
+      if (r === 'locked' || r === 'unread') return 'later'
+      if (r !== 'ready') return null
+      const address = relay.address()
+      if (address === null || addressProblem(address) !== null) return null
+      const signer = keys.signer()
+      if (signer !== null) return clientFor(address, signer)
+      return k === 'unread' || k === 'not-yet' || k === 'locked' ? 'later' : null
+    },
 
     whileNoViewers: <T>(personId: string, act: () => Promise<T>) =>
       exclusive(async (): Promise<WhileNoViewers<T>> => {

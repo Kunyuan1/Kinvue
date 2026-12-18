@@ -17,11 +17,12 @@ import type { OutboxStatus, OutboxStore } from './outbox'
  *   never worked out again (review of #303). A viewer approved a moment ago and one whose
  *   stream has run for months are filled by one rule, and `toShared` decides every record
  *   of it (#37).
- * - **A check-in deleted here before its viewer had it is withdrawn** (KV-304): one given
- *   to a stream, not yet acknowledged, and no longer in the person's history takes the
- *   withdrawn message in its place (`OutboxStore.withdraw`), before anything new is given.
- *   Asked of the history the stream's person has now, read whole: one that cannot be read
- *   withdraws nothing, and a history with none of their check-ins left withdraws them all.
+ * - **A check-in deleted here before it was ever offered to the relay is taken out**
+ *   (KV-304; review of #305): one given to a stream and no longer in the person's history
+ *   goes from it, and those after it are numbered again (`OutboxStore.withdraw`), before
+ *   anything new is given. One offered already stays, since the phone may hold it: deleting
+ *   it there is #45's. Asked of the history the stream's person has now, read whole: one
+ *   that cannot be read takes out nothing.
  * - **Never waited on, and safe to run twice.** It runs after a check-in is saved, after a
  *   restore, after check-ins are deleted, after the list of who has access changes and
  *   when the app starts. The stream
@@ -40,7 +41,7 @@ export interface FillSteps {
   failed(err: unknown): void
 }
 
-/** What one pass did: how many check-ins it gave and withdrew, or why it did neither. */
+/** What one pass did: how many check-ins it gave, and took out before they were offered, or why it did neither. */
 export type Filled =
   | { given: number; withdrawn: number }
   | { skipped: 'list' | Exclude<OutboxStatus, 'ready'> }
@@ -65,7 +66,7 @@ export async function fillOnce(steps: FillSteps): Promise<Filled> {
   for (const v of sentTo) {
     try {
       const records = await steps.sessions(v.personId)
-      // Withdrawn first, so nothing deleted is waiting when a post goes out after this pass.
+      // Taken out first, so nothing deleted is waiting when a post goes out after this pass.
       const stream = streams.find((s) => s.shareId === v.shareId)
       if (stream !== undefined) {
         const here = new Set(records.map((r) => r.id))

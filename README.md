@@ -198,9 +198,10 @@ app/                     the desktop app (its package is still named `kinvue`, b
                          has ended their share (KV-300, #45)
     outbox.ts            each viewer's stream: their check-ins as messages, numbered
                          and linked, each sealed once and kept so, until the relay
-                         says it was acknowledged; a deleted one withdrawn and the
-                         rest linked again; sealed under the OS's own key, never
-                         written over a file that will not open (KV-302, KV-304)
+                         says it was acknowledged; nothing once handed to the relay
+                         changed, and a deleted one never handed over taken out;
+                         sealed under the OS's own key, never written over a file
+                         that will not open (KV-302, KV-304)
     outbox-fill.ts       who is given what: every viewer still sent to gets the
                          check-ins they are missing, from the start kept with
                          them, and loses what was deleted before they had it; one
@@ -335,8 +336,8 @@ core/                    `@kinvue/core`. Plain TypeScript, no dependencies: no E
   sync/envelope.ts       what an envelope signs, how each links to the one before,
                          and how what is sealed is laid out (KV-231)
   sync/message.ts        what an envelope's record holds: a check-in as it left for
-                         that viewer, or that one was withdrawn, and how a viewer's
-                         app reads one or holds it aside (KV-302, KV-304)
+                         that viewer, and how a viewer's app reads one or holds it
+                         aside (KV-302)
   sync/pairing.ts        what a joining viewer commits to, and the six-digit code both
                          screens show, from four keys and two values (KV-276)
   sync/vectors.ts        fixed keys, envelopes and a pairing, with the signatures,
@@ -824,18 +825,21 @@ them checkable:
   viewer's name is kept on this computer only, sealed like the history. The relay is the
   household's own (KV-35); nobody else's sees any of this.
 
-  **Deleting a check-in reaches what has not been collected** (KV-304). A check-in
-  deleted here before a phone has it is withdrawn: its place holds a message saying only
-  that something there was withdrawn — not what, nor when it was taken — and what was
-  waiting at the relay is replaced. **One a phone has already collected stays on it**
-  until deleting reaches phones too (#45). What is waiting at the relay is replaced only
-  when this computer next reaches it, so a phone that collects before then has it too.
+  **Deleting a check-in reaches only what has not left this computer** (KV-304). One
+  deleted here before it was ever handed to the relay is taken out of what waits, and the
+  ones after it are numbered again, so the phone never learns there was one. **One already
+  handed to the relay is still sent, and one a phone has stays on it**, until deleting
+  reaches phones too (#45): once handed over, the phone may hold it already, and changing
+  it here would break the order its phone checks, for good. Most check-ins are handed over
+  within seconds of being saved, so in practice this covers deleting while the relay could
+  not be reached.
 
   **What waits is kept here, sealed, until collected.** Each phone's check-ins wait in an
   outbox on this computer, sealed under the operating system's key like the history, until
   the relay says that phone has them; then they go. With the relay unreachable, nothing is
   lost and nothing waits on it: the check-in is saved as always, and sent once the relay
-  answers. Under the latest check-in, the dashboard says whether each phone has it.
+  answers. Under the latest check-in, the dashboard says whether each phone has it, and
+  why not, when the relay will not take a phone's check-ins (its mailbox full, say).
 
   Three steps are confirmed in a window the main process draws, which the page cannot
   answer (KV-296, KV-300): keeping a relay, approving a viewer, and removing one (or taking
