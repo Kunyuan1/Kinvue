@@ -44,6 +44,10 @@ const ANY_COMMITMENT = 'c'.repeat(64)
  * address read only from a seal under the operating system's own key, in
  * `app/tests/relay-address.test.ts`; `https://` or loopback by number, in
  * `app/tests/relay-client.test.ts`. A row changed without its rule is for review to catch.
+ * Likewise the rules KV-308 added to T4, T8, T12 and T13: the device's asking intervals, a
+ * deletion taken out only before it was offered, and nothing offered changed, in
+ * `app/tests/outbox-send.test.ts` and `app/tests/outbox.test.ts`; the sender given its
+ * relay client and seals in main, in `app/tests/outbox-fill.test.ts`, which pins the wiring.
  */
 
 const ROOT = join(__dirname, '..', '..')
@@ -93,9 +97,13 @@ describe('the threat model (KV-36), revisited against the relay (KV-233)', () =>
     expect(section).toMatch(
       /\*\*Revisited again\s+\d{4}-\d{2}-\d{2} \(KV-292\) against the check-in device's half as\s+built\*\*/,
     )
+    // And against #40's screen and #41's outbox, before sharing ships (KV-308).
     expect(section).toMatch(
-      /\*\*Revisit it next once #40's screen and #41's outbox are built, before\s+either ships\*\*/,
+      /\*\*Revisited a third time\s+\d{4}-\d{2}-\d{2} \(KV-308\) against #40's screen and\s+#41's outbox as built\*\*/,
     )
+    expect(section).toMatch(/\*\*Revisit\s+it next once #42's caregiver client is built, before it ships\*\*/)
+    // The trigger it replaces, met by KV-308, is not left standing beside it.
+    expect(section).not.toMatch(/Revisit it next once #40's screen/)
   })
 
   it("states the relay's own numbers", () => {
