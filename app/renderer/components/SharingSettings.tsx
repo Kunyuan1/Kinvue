@@ -69,15 +69,19 @@ export default function SharingSettings({
   onChanged,
 }: {
   people: PersonShown[]
-  /** Counts up when who has access was changed, or shown, elsewhere on the page (KV-313). */
+  /** Counts up when who has access was changed, or shown, anywhere on the page (KV-313). */
   changes: number
-  /** Once it may have changed here, for the page's other list of it. */
+  /** Once it may have changed here: the page counts it, and each list of it is read again. */
   onChanged: () => void
 }) {
   const [status, setStatus] = useState<SharingStatus | null>(null)
   const [access, setAccess] = useState<AccessNow | null>(null)
   const [pairing, setPairing] = useState<PairingShown>({ step: 'none' })
   const [failed, setFailed] = useState(false)
+  // Who has access is read by `load` and after each change, which can overlap: only the
+  // latest asked is drawn, so an answer from before a change never comes in over the one
+  // after it (review of #314).
+  const asks = useRef(0)
 
   const load = useCallback(async (): Promise<void> => {
     let next: SharingStatus
@@ -96,6 +100,7 @@ export default function SharingSettings({
     // Who has access is read whatever the step (KV-300; review of #301): removing needs
     // only the list, so someone can be removed while the relay cannot be reached, its
     // address is refused, or sharing is not offered here any more.
+    const mine = ++asks.current
     if (next.step !== 'ready') nowAccess = await readAccess()
     if (next.step === 'ready') {
       ;[nowAccess, held] = await Promise.all([
@@ -110,7 +115,7 @@ export default function SharingSettings({
     }
     setStatus(next)
     setFailed(false)
-    setAccess(nowAccess)
+    if (mine === asks.current) setAccess(nowAccess)
     if (held !== null) setPairing(held)
   }, [])
 
@@ -128,20 +133,17 @@ export default function SharingSettings({
     void load()
   }, [load])
 
-  // Stable, as `setPairing` is, so the pairing's poll is not set up again on every drawing.
-  const read = useCallback(() => {
-    void readAccess().then(setAccess)
-  }, [])
-  const onAdded = useCallback(() => {
-    read()
-    onChanged()
-  }, [read, onChanged])
+  // A change made here is counted by the page as one made elsewhere is, so both are read
+  // for once, by this (review of #314).
   const seen = useRef(changes)
   useEffect(() => {
     if (seen.current === changes) return
     seen.current = changes
-    read()
-  }, [changes, read])
+    const mine = ++asks.current
+    void readAccess().then((now) => {
+      if (mine === asks.current) setAccess(now)
+    })
+  }, [changes])
 
   return (
     <section
@@ -185,7 +187,7 @@ export default function SharingSettings({
               <button type="button" onClick={() => void load()} className={`mt-3 ${BUTTON}`}>
                 Ask the relay again
               </button>
-              <Access access={access} people={people} onChanged={onAdded} />
+              <Access access={access} people={people} onChanged={onChanged} />
               <SetUpField
                 label="Or a different relay's address"
                 hint="Only while nobody has access through this one."
@@ -199,7 +201,7 @@ export default function SharingSettings({
             status.step !== 'unreachable' &&
             access?.known === true &&
             access.viewers.length > 0 && (
-              <Access access={access} people={people} onChanged={onAdded} />
+              <Access access={access} people={people} onChanged={onChanged} />
             )}
           {status.step === 'not-enrolled' && (
             <SetUpField
@@ -212,13 +214,13 @@ export default function SharingSettings({
           )}
           {status.step === 'ready' && (
             <>
-              <Access access={access} people={people} onChanged={onAdded} />
+              <Access access={access} people={people} onChanged={onChanged} />
               <Pairing
                 pairing={pairing}
                 address={status.address}
                 people={people}
                 onPairing={setPairing}
-                onAdded={onAdded}
+                onAdded={onChanged}
               />
             </>
           )}

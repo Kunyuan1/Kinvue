@@ -3292,6 +3292,7 @@ describe('who can see the check-ins, shown after one without anyone asking (KV-3
     last: null,
     next: '2026-11-29T10:00:00.000Z',
     due,
+    show: due,
   })
   const HEADING = 'Pat, who can see your check-ins'
 
@@ -3401,6 +3402,9 @@ describe('who can see the check-ins, shown after one without anyone asking (KV-3
     await screen.findByRole('heading', { level: 1, name: 'Sam’s check-ins' })
     await gone()
     expect(accessShown).not.toHaveBeenCalled()
+    // Not closed, so it is there again for the person it is for (review of #314).
+    fireEvent.click(screen.getByRole('button', { name: 'Pat' }))
+    await list()
   })
 
   it('goes when another reading starts, and is shown again after it if it was not closed', async () => {
@@ -3439,9 +3443,29 @@ describe('who can see the check-ins, shown after one without anyone asking (KV-3
     const region = await list()
     const section = await screen.findByRole('region', { name: 'Sharing check-ins' })
     await vi.waitFor(() => expect(section.textContent).toContain('Ana:'))
+    const reads = sharingAccess.mock.calls.length
     fireEvent.click(within(region).getByRole('button', { name: 'Remove Ana…' }))
     await vi.waitFor(() => expect(region.textContent).toContain('Ana no longer has access.'))
     await vi.waitFor(() => expect(section.textContent).toContain('Nobody yet.'))
     expect(removeViewer).toHaveBeenCalledWith('share-Ana')
+    // Once for each of the two lists (review of #314).
+    expect(sharingAccess.mock.calls.length - reads).toBe(2)
+  })
+
+  it('reads who has access once for each list when it is changed in the sharing section', async () => {
+    set()
+    sharingStatus.mockResolvedValue({ step: 'ready', address: 'https://relay.example' })
+    const removeViewer = vi.fn(() => {
+      sharingAccess.mockResolvedValue({ known: true, viewers: [], offers: [] })
+      return Promise.resolve({ ok: true, ended: true })
+    })
+    Object.assign(window.kinvue, { removeViewer, pairing: () => Promise.resolve({ step: 'none' }) })
+    render(<App />)
+    const section = await screen.findByRole('region', { name: 'Sharing check-ins' })
+    const remove = await within(section).findByRole('button', { name: 'Remove Ana…' })
+    const reads = sharingAccess.mock.calls.length
+    fireEvent.click(remove)
+    await vi.waitFor(() => expect(section.textContent).toContain('Nobody yet.'))
+    expect(sharingAccess.mock.calls.length - reads).toBe(1)
   })
 })

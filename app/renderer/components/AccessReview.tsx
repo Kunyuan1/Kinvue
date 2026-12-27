@@ -8,7 +8,7 @@ type Known = Extract<AccessNow, { known: true }>
 /**
  * Who can see this person's check-ins, shown to them after one is saved, once every four
  * weeks, without anyone asking (KV-313, #40): KV-31's list "offered unprompted", which
- * #36's T1 rests on. Main says whether it is due.
+ * #36's T1 rests on. Main says whether it is to be shown.
  *
  * - **Beside the check-in, never in its way.** The check-in is saved before this is asked
  *   for, nothing waits for it, it covers nothing, and it does not take the focus: it is
@@ -46,9 +46,9 @@ export default function AccessReview({
     void readAccess().then((now) => {
       // One that cannot be told leaves the last list as it was, and is never an empty one.
       if (!live || !now.known) return
-      const due = now.offers.some((o) => o.personId === personId && o.due)
+      const show = now.offers.some((o) => o.personId === personId && o.show)
       const theirs = { ...now, viewers: now.viewers.filter((v) => v.personId === personId) }
-      setAccess((was) => (was !== null || due ? theirs : null))
+      setAccess((was) => (was !== null || show ? theirs : null))
     })
     return () => {
       live = false
@@ -128,6 +128,7 @@ export default function AccessReview({
                 />
                 <button
                   type="button"
+                  disabled={busy}
                   onClick={() => void remove(v.shareId, v.name)}
                   className={PERSON_BUTTON}
                 >
@@ -140,13 +141,19 @@ export default function AccessReview({
             {said}
           </p>
           {access.viewers.length > 0 && (
-            <FetchedNote asked={asked} button={`${PERSON_BUTTON} disabled:opacity-50`} />
+            <FetchedNote asked={asked} button={PERSON_BUTTON} />
           )}
           <p className={`mt-4 ${PERSON_NOTE}`}>
             This is shown every four weeks, after a check-in. It is always further down this page,
             under Sharing check-ins.
           </p>
-          <button type="button" onClick={close} className={`mt-4 ${PERSON_PRIMARY}`}>
+          {/* Not while someone is being removed: what that came to is said here. */}
+          <button
+            type="button"
+            disabled={busy}
+            onClick={close}
+            className={`mt-4 ${PERSON_PRIMARY}`}
+          >
             Close this list
           </button>
         </section>

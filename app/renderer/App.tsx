@@ -318,9 +318,11 @@ function Dashboard(): React.JSX.Element {
   const [readingFor, setReadingFor] = useState<string | null>(null)
   const readingName =
     readers.length > 1 ? (readers.find((p) => p.id === readingFor)?.name ?? null) : null
-  // Whose check-in was just saved, while they may be shown who can see them (KV-313).
+  // Whose check-in was just saved, while they may be shown who can see them (KV-313). Kept
+  // when the dashboard is turned to someone else, on purpose: theirs was not closed, so it
+  // is there again when the dashboard comes back to them (review of #314).
   const [justSaved, setJustSaved] = useState<string | null>(null)
-  // Counted up when either list of who has access may have changed it, so the other is read
+  // Counted up when either list of who has access may have changed it, so both are read
   // again: someone removed in one is not left listed in the other.
   const [accessChanges, setAccessChanges] = useState(0)
   const accessChanged = useCallback(() => setAccessChanges((n) => n + 1), [])

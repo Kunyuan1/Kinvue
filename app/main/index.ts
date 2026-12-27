@@ -824,8 +824,9 @@ function registerIpc(
   );
   handle("sharing:enrol", (_e, token: unknown): Promise<SetUpResult> => sharing.enrol(token));
   handle("sharing:access", (): Promise<AccessNow> => sharing.access());
-  // KV-313. The page says the list was closed, and main dates it: the page cannot name a
-  // date, so it cannot put the next showing off past four weeks from now.
+  // KV-313. The page says the list was closed, and main dates it, and only when it was due
+  // to be shown after a check-in: said at any other time, or again, it puts nothing off
+  // (review of #314).
   handle("sharing:accessShown", (_e, personId: unknown): Promise<void> =>
     sharing.accessShown(personFor("sharing:accessShown", personId)),
   );

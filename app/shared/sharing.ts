@@ -38,10 +38,6 @@ export interface ViewerShown {
 }
 
 /**
- * Who has access: the viewers, or that this computer cannot tell. Never an empty list when
- * it cannot, which would say nobody has access when nobody can say who does (KV-286).
- */
-/**
  * How long after the list was last shown it is shown again. Two days inside the 30 the
  * relay keeps each fetch for (`DELIVERY_RETENTION_MS`), so with a check-in every day none
  * goes by unseen. The list is offered after a check-in, so one taken less often can leave
@@ -60,9 +56,18 @@ export interface OfferShown {
   /** The check-in from which it is shown next. */
   next: string
   due: boolean
+  /**
+   * Due, and a check-in has been taken since it fell due: it is shown now, and closing it
+   * counts. Main goes by the same when it is told of one (review of #314).
+   */
+  show: boolean
 }
 
-/** `offers`: one for each person someone is listed for. */
+/**
+ * Who has access: the viewers, or that this computer cannot tell. Never an empty list when
+ * it cannot, which would say nobody has access when nobody can say who does (KV-286).
+ * `offers` holds one for each person someone is listed for (KV-313).
+ */
 export type AccessNow =
   | { known: true; viewers: ViewerShown[]; offers: OfferShown[] }
   | { known: false; words: string }

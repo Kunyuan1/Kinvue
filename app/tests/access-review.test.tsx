@@ -30,10 +30,10 @@ const viewer = (name: string, more: Partial<ViewerShown> = {}): ViewerShown => (
   ending: false,
   ...more,
 })
-const access = (viewers: ViewerShown[], due = true, of = PAT): AccessNow => ({
+const access = (viewers: ViewerShown[], show = true, of = PAT, due = show): AccessNow => ({
   known: true,
   viewers,
-  offers: [{ personId: of, last: null, next: '2026-11-29T10:00:00.000Z', due }],
+  offers: [{ personId: of, last: null, next: '2026-11-29T10:00:00.000Z', due, show }],
 })
 
 let api: ReturnType<typeof stand>
@@ -77,7 +77,8 @@ afterEach(() => {
 describe('when it is shown', () => {
   it.each([
     ['is not due', () => Promise.resolve(access([viewer('Ana')], false))],
-    ['is due for someone else alone', () => Promise.resolve(access([viewer('Ana')], true, SAM))],
+    ['is due, with no check-in since', () => Promise.resolve(access([viewer('Ana')], false, PAT, true))],
+    ['is to be shown to someone else alone', () => Promise.resolve(access([viewer('Ana')], true, SAM))],
     ['cannot be told', () => Promise.resolve<AccessNow>({ known: false, words: 'Cannot tell.' })],
     ['could not be asked', () => Promise.reject(new Error('gone'))],
   ])('draws and asks the relay nothing where it %s', async (_, reads) => {
@@ -175,6 +176,28 @@ describe('removing someone from it', () => {
     fireEvent.click(remove)
     fireEvent.click(remove)
     expect(api.removeViewer).toHaveBeenCalledTimes(1)
+  })
+
+  it('shows nothing that can be pressed to no effect while one is being removed (review of #314)', async () => {
+    let answer = (_: RemoveResult): void => undefined
+    api.removeViewer.mockReturnValue(new Promise((done) => (answer = done)))
+    api.sharingAccess.mockResolvedValue(access([viewer('Ana'), viewer('Ben')]))
+    render(review())
+    await region()
+    const of = (name: string) => screen.getByRole<HTMLButtonElement>('button', { name })
+    const all = () => ['Remove Ana…', 'Remove Ben…', 'Close this list'].map((n) => of(n).disabled)
+    expect(all()).toEqual([false, false, false])
+    fireEvent.click(of('Remove Ana…'))
+    expect(all()).toEqual([true, true, true])
+    // Closed now, what it came to would never be said.
+    fireEvent.click(of('Close this list'))
+    expect(onClose).not.toHaveBeenCalled()
+    await act(async () => {
+      answer({ ok: true, ended: true })
+      await Promise.resolve()
+    })
+    expect(all()).toEqual([false, false, false])
+    expect(screen.getByText('Ana no longer has access.')).toBeTruthy()
   })
 
   it('leaves the list as it was when it cannot be read again, never an empty one', async () => {

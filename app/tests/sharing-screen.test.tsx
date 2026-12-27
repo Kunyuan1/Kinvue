@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { useCallback, useState } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import type { SessionRecord } from '@kinvue/core/session/types'
@@ -99,8 +100,17 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
+/** The section as the dashboard holds it: a change it makes is counted, and handed back. */
+function Page({ people, more = 0 }: { people: PersonShown[]; more?: number }) {
+  const [changes, setChanges] = useState(0)
+  const changed = useCallback(() => {
+    onChanged()
+    setChanges((n) => n + 1)
+  }, [])
+  return <SharingSettings people={people} changes={changes + more} onChanged={changed} />
+}
 const shown = (people: PersonShown[] = [PAT]): ReturnType<typeof render> =>
-  render(<SharingSettings people={people} changes={0} onChanged={onChanged} />)
+  render(<Page people={people} />)
 
 const type = (label: string | RegExp, text: string): void => {
   fireEvent.change(screen.getByLabelText(label), { target: { value: text } })
@@ -278,7 +288,7 @@ describe('who has access', () => {
   })
 
   it('says when the list was last shown after a check-in, and when next, for each person (KV-313)', async () => {
-    const offer = { last: '2026-12-01T10:00:00.000Z', next: '2026-12-29T10:00:00.000Z', due: false }
+    const offer = { last: '2026-12-01T10:00:00.000Z', next: '2026-12-29T10:00:00.000Z', due: false, show: false }
     api.sharingAccess.mockResolvedValue({
       known: true,
       offers: [{ personId: PAT.id, ...offer }],
@@ -297,11 +307,29 @@ describe('who has access', () => {
     const { rerender } = shown()
     await screen.findByText(/^Ana:/)
     expect(onChanged).not.toHaveBeenCalled()
-    rerender(<SharingSettings people={[PAT]} changes={1} onChanged={onChanged} />)
+    rerender(<Page people={[PAT]} more={1} />)
     await vi.waitFor(() => expect(screen.queryByText(/^Ana:/)).toBeNull())
     expect(onChanged).not.toHaveBeenCalled()
     fireEvent.click(screen.getByRole('button', { name: 'Remove Ben…' }))
     await vi.waitFor(() => expect(onChanged).toHaveBeenCalledTimes(1))
+  })
+
+  it('draws the latest read of the list, whichever is answered last (review of #314)', async () => {
+    let early = (_: AccessNow): void => undefined
+    api.sharingAccess
+      .mockReturnValueOnce(new Promise((done) => (early = done)))
+      .mockResolvedValue({ known: true, offers: [], viewers: [viewer('s2', 'Ben')] })
+    const { rerender } = shown()
+    await vi.waitFor(() => expect(api.sharingAccess).toHaveBeenCalledTimes(1))
+    // Ana removed elsewhere on the page, while the first read is still out.
+    rerender(<Page people={[PAT]} more={1} />)
+    await vi.waitFor(() => expect(api.sharingAccess).toHaveBeenCalledTimes(2))
+    await act(async () => {
+      early({ known: true, offers: [], viewers: [viewer('s1', 'Ana'), viewer('s2', 'Ben')] })
+      await Promise.resolve()
+    })
+    expect(await screen.findByText(/^Ben:/)).toBeTruthy()
+    expect(screen.queryByText(/^Ana:/)).toBeNull()
   })
 
   it('removes a viewer through main, says so, asks again who has access, and keeps the focus on the list (KV-300)', async () => {
