@@ -158,7 +158,7 @@ describe('a pairing against the relay', () => {
     await pairing.poll()
     await pairing.confirm()
     const times = async (): Promise<number[] | undefined> =>
-      fetchedIn(await client.deliveries(), clock)?.get(v.who.key)
+      fetchedIn(await client.deliveries(), clock)?.get(v.who.key)?.times
     const fetchAs = () => call(base, v.who, { method: 'GET', path: ROUTES.envelopes, at: clock })
     const post = (stream: number) =>
       client.postEnvelopes([{ viewer: v.who.key, stream, sealed: sealed(`s${stream}`) }])

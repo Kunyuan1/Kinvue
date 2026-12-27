@@ -4,13 +4,14 @@ import {
   MAX_DELIVERIES_KEPT_PER_VIEWER,
   REQUEST_WINDOW_MS,
 } from '@kinvue/core/sync/protocol'
-import { fetchedIn, mayBeCut } from '../main/fetched'
+import { fetchedIn } from '../main/fetched'
 import type { RelayAnswer } from '../main/relay-client'
 import {
   FETCHED_CUT,
   FETCHED_MEANS,
   fetchedDays,
   fetchedLine,
+  fetchedNotAsked,
   fetchedTitle,
 } from '../shared/sharing'
 
@@ -35,26 +36,26 @@ const of = (fetchedAt: unknown, viewer: unknown = ANA): Record<string, unknown> 
 describe('reading the relay’s record', () => {
   it('gives each viewer’s times, in order, whatever order the relay’s clock left them in', () => {
     const read = fetchedIn(answer([of([NOW - HOUR, NOW - 3 * HOUR, NOW]), of([], BEN)]), NOW)
-    expect(read?.get(ANA)).toEqual([NOW - 3 * HOUR, NOW - HOUR, NOW])
-    expect(read?.get(BEN)).toEqual([])
+    expect(read?.get(ANA)?.times).toEqual([NOW - 3 * HOUR, NOW - HOUR, NOW])
+    expect(read?.get(BEN)?.times).toEqual([])
   })
 
   it('never reads an acknowledgement as a fetch: a phone that says nothing still shows', () => {
     const quiet = { ...of([NOW - HOUR]), ackedThrough: 0, highestWaiting: 9 }
-    expect(fetchedIn(answer([quiet]), NOW)?.get(ANA)).toEqual([NOW - HOUR])
+    expect(fetchedIn(answer([quiet]), NOW)?.get(ANA)?.times).toEqual([NOW - HOUR])
     const loud = { ...of([]), ackedThrough: 9 }
-    expect(fetchedIn(answer([loud]), NOW)?.get(ANA)).toEqual([])
+    expect(fetchedIn(answer([loud]), NOW)?.get(ANA)?.times).toEqual([])
   })
 
   it('leaves out times older than the window, so the 30 days it says are true', () => {
     const edge = NOW - DELIVERY_RETENTION_MS
-    expect(fetchedIn(answer([of([edge, edge + 1])]), NOW)?.get(ANA)).toEqual([edge + 1])
+    expect(fetchedIn(answer([of([edge, edge + 1])]), NOW)?.get(ANA)?.times).toEqual([edge + 1])
   })
 
   it('allows the two clocks the difference a signed request does, and no more', () => {
     const ahead = NOW + REQUEST_WINDOW_MS
-    expect(fetchedIn(answer([of([ahead])]), NOW)?.get(ANA)).toEqual([ahead])
-    expect(fetchedIn(answer([of([ahead + 1])]), NOW)).toBeNull()
+    expect(fetchedIn(answer([of([ahead])]), NOW)?.get(ANA)?.times).toEqual([ahead])
+    expect(fetchedIn(answer([of([ahead + 1])]), NOW)?.get(ANA)).toBeNull()
   })
 
   it.each([
@@ -62,29 +63,41 @@ describe('reading the relay’s record', () => {
     ['a refusal', answer([of([])], 401)],
     ['no viewers', { status: 200, body: {} }],
     ['no body', { status: 200, body: null }],
-    ['a viewer with no times', answer([{ viewer: ANA }])],
-    ['times that are not a list', answer([of('yesterday')])],
-    ['a time that is not a number', answer([of(['2026-12-27'])])],
-    ['a time that is no whole number', answer([of([NOW - 0.5])])],
-    ['a time before there were any', answer([of([-1])])],
-    ['a viewer who is not one', answer([of([], 'ana')])],
-    ['the same viewer twice', answer([of([NOW]), of([])])],
-    [
-      'more times than the relay keeps',
-      answer([of(Array.from({ length: MAX_DELIVERIES_KEPT_PER_VIEWER + 1 }, () => NOW))]),
-    ],
-  ] as Array<[string, RelayAnswer | null]>)('says it cannot tell from %s, never nothing fetched', (_, given) => {
+  ] as Array<[string, RelayAnswer | null]>)('says it cannot tell of anyone from %s', (_, given) => {
     expect(fetchedIn(given, NOW)).toBeNull()
   })
 
-  it('says it cannot tell for everyone when one viewer cannot be read', () => {
-    expect(fetchedIn(answer([of([NOW]), of(null, BEN)]), NOW)).toBeNull()
+  it.each([
+    ['no times', [{ viewer: ANA }]],
+    ['times that are not a list', [of('yesterday')]],
+    ['a time that is not a number', [of(['2026-12-27'])]],
+    ['a time that is no whole number', [of([NOW - 0.5])]],
+    ['a time before there were any', [of([-1])]],
+    ['one bad time among good ones', [of([NOW - HOUR, null])]],
+    ['two entries', [of([NOW]), of([])]],
+    ['three entries', [of([NOW]), of([]), of([NOW])]],
+    ['more times than the relay keeps', [of(Array.from({ length: MAX_DELIVERIES_KEPT_PER_VIEWER + 1 }, () => NOW))]],
+  ] as Array<[string, unknown[]]>)(
+    'says it cannot tell of a viewer with %s, never that they fetched nothing, and still tells of the rest (review of #312)',
+    (_, theirs) => {
+      const read = fetchedIn(answer([...theirs, of([NOW - HOUR], BEN)]), NOW)
+      expect(read?.get(ANA)).toBeNull()
+      expect(read?.get(BEN)?.times).toEqual([NOW - HOUR])
+    },
+  )
+
+  it('leaves whoever an unreadable key was as not listed, and still tells of the rest', () => {
+    const read = fetchedIn(answer([of([NOW], 'ana'), null, of([NOW], BEN)]), NOW)
+    expect([...(read?.keys() ?? [])]).toEqual([BEN])
   })
 
   it('takes a list as long as the relay keeps as one that may have been cut', () => {
     const times = Array.from({ length: MAX_DELIVERIES_KEPT_PER_VIEWER }, (_, i) => NOW - i)
-    expect(mayBeCut(times)).toBe(true)
-    expect(mayBeCut(times.slice(1))).toBe(false)
+    const cut = (t: number[]) => fetchedIn(answer([of(t)]), NOW)?.get(ANA)?.mayBeCut
+    expect(cut(times)).toBe(true)
+    expect(cut(times.slice(1))).toBe(false)
+    // Of the list as it came: one time past this computer's window hides none of that (review of #312).
+    expect(cut([...times.slice(1), NOW - DELIVERY_RETENTION_MS])).toBe(true)
   })
 })
 
@@ -113,6 +126,7 @@ describe('saying it', () => {
     const said = [
       FETCHED_MEANS,
       FETCHED_CUT,
+      fetchedNotAsked('Ana'),
       fetchedTitle('Ana', [NOW]),
       ...[null, [], [NOW]].map((times) => fetchedLine('Ana', { times })),
     ]

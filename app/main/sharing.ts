@@ -23,8 +23,8 @@ import {
 } from './device-pairing'
 import { APPROVAL_PROBLEM, type ApprovedViewer, type ViewerStore, type ViewersStatus } from './device-viewers'
 import type { DeviceSigner } from './envelope-seal'
-import { fetchedIn, mayBeCut } from './fetched'
-import { oneAtATime } from './one-at-a-time'
+import { fetchedIn } from './fetched'
+import { createCallQueue } from './call-queue'
 import type { RelayAddressStatus, RelayAddressStore } from './relay-address'
 import { addressProblem, enrolledBy, enrolWords, type RelayAnswer, type RelayClient } from './relay-client'
 import { type Answer, type Confirm, notConfirmed } from './confirmation'
@@ -94,8 +94,27 @@ export interface SharingOptions {
   now?(): number
 }
 
-/** Who a request to the relay is for: something the page asked, or the outbox's sending. */
-export type Asker = 'page' | 'outbox'
+/**
+ * What a request to the relay is for, each with a limit of its own (KV-311), so one cannot
+ * use up another's (review of #312): a removal must not wait behind what else the page asks
+ * (T1), nor a pairing, whose stall is timed (`REVEAL_WAIT_MS`), nor a check-in being sent.
+ */
+export type Asker = 'page' | 'pairing' | 'removal' | 'outbox'
+
+/** Which shares a list is of, to tell whether it has changed. */
+const sharesOf = (list: readonly ApprovedViewer[]): string => list.map((v) => v.shareId).join(' ')
+
+/**
+ * How long `status`'s read of the relay's viewers may stand in for `fetched`'s own: the time
+ * from one answer reaching the screen to its next question, with room for settling a viewer.
+ */
+const STATUS_READ_FOR_MS = 10 * 1000
+
+/**
+ * How many of the page's calls may wait at once. The screen makes one or two at a time, and
+ * shares `status` and `poll`; past this, a page is asking without end, and is refused.
+ */
+export const MOST_CALLS_WAITING = 8
 
 export interface Sharing {
   /** Where sharing stands. Asks the relay once one is set up, and settles pending viewers. */
@@ -110,10 +129,11 @@ export interface Sharing {
   /** Who has access: the confirmed viewers, or that this computer cannot tell. */
   access(): Promise<AccessNow>
   /**
-   * When each viewer's phone fetched check-ins (KV-311), read from the relay now and kept
-   * nowhere here: it is the most revealing record there is (#36). Gated as removing is, on
-   * the list, the keys and an address, since who to remove is what it is for (T1). Asked
-   * again while the relay is being asked, it is the same answer.
+   * When each viewer's phone fetched check-ins (KV-311), read from the relay and never
+   * written here: it is the most revealing record there is (#36). Gated as removing is, on
+   * the list, the keys and an address, since who to remove is what it is for (T1). The first
+   * asked after a `status` is of the answer that read. Asked again while the relay is being
+   * asked, of the same list, it is the same answer.
    */
   fetched(): Promise<FetchedNow>
   /** The pairing as it stands, asking nothing. */
@@ -279,7 +299,7 @@ export function createSharing(options: SharingOptions): Sharing {
   const { keys, viewers, relay, people, sessions, connect } = options
   const now = options.now ?? Date.now
   const pair = options.pair ?? ((client: RelayClient) => createDevicePairing({ client }))
-  const queue = oneAtATime()
+  const queue = createCallQueue(MOST_CALLS_WAITING)
   /**
    * The last call queued, when it is one a caller may share. Asked again before anything
    * else is queued, `status` and `poll` answer with the one waiting or running rather than
@@ -291,25 +311,58 @@ export function createSharing(options: SharingOptions): Sharing {
   /** One call at a time: settling the list never runs beside a confirmation. */
   const exclusive = <T>(work: () => Promise<T>): Promise<T> => {
     shareable = null
-    return queue(work)
+    return queue.add(work)
+  }
+
+  /**
+   * As `exclusive`, but run next, whatever else waits: ending someone's access, which the
+   * page must not be able to hold up with a backlog of its own (T1, T8; review of #312).
+   */
+  const next = <T>(work: () => Promise<T>): Promise<T> => {
+    shareable = null
+    return queue.next(work)
+  }
+
+  /**
+   * Removals waiting or running, by what is asked and of whom. Asked again meanwhile, one is
+   * the same call: finishing a removal asks the person nothing, so without this a page could
+   * queue it without end, ahead of the next person removed (review of #312).
+   */
+  const ending = new Map<string, Promise<unknown>>()
+  const endingOnce = <T>(what: string, work: () => Promise<T>): Promise<T> => {
+    const already = ending.get(what)
+    if (already !== undefined) return already as Promise<T>
+    const answer = next(work).finally(() => ending.delete(what))
+    ending.set(what, answer)
+    return answer
   }
 
   /** As `exclusive`, answered by the same call already queued when nothing came after it. */
   const sharedOrQueued = <T>(kind: 'status' | 'poll', work: () => Promise<T>): Promise<T> => {
     if (shareable?.kind === kind) return shareable.answer as Promise<T>
-    const answer: Promise<T> = queue(work).finally(() => {
+    const answer: Promise<T> = queue.add(work).finally(() => {
       if (shareable?.answer === answer) shareable = null
     })
     shareable = { kind, answer }
     return answer
   }
 
-  /** The client for the address kept, made once for it: the pairing it holds lives on it. */
-  let current: { address: string; client: RelayClient; pairing: DevicePairing } | null = null
+  /**
+   * The clients for the address kept, made once for it: what the page asks, and removals,
+   * each on its own limit. The pairing has a third, and lives here with them.
+   */
+  let current: {
+    address: string
+    client: RelayClient
+    removal: RelayClient
+    pairing: DevicePairing
+  } | null = null
   /** The outbox's client, apart from the page's so that each has its own limit (KV-311). */
   let sending: { address: string; client: RelayClient } | null = null
-  /** The relay being asked who fetched, for anyone who asks meanwhile. */
-  let fetching: Promise<FetchedNow> | null = null
+  /** The relay being asked who fetched, and of which shares, for anyone who asks meanwhile. */
+  let fetching: { of: string; answer: Promise<FetchedNow> } | null = null
+  /** What `status` last read of the relay's viewers, until `fetched` uses it. In memory only. */
+  let statusRead: { address: string; of: string; answer: RelayAnswer | null; at: number } | null = null
   /** The viewer kept for the pairing open now, until it is confirmed or dropped. */
   let shareId: string | null = null
   /** Who that is, as kept: shown on the code step, so the screen cannot show other fields. */
@@ -372,8 +425,12 @@ export function createSharing(options: SharingOptions): Sharing {
   /** The client for `address`, made once; a new address starts a new one. */
   const clientFor = (address: string, signer: DeviceSigner): RelayClient => {
     if (current === null || current.address !== address) {
-      const client = connect(address, signer, 'page')
-      current = { address, client, pairing: pair(client) }
+      current = {
+        address,
+        client: connect(address, signer, 'page'),
+        removal: connect(address, signer, 'removal'),
+        pairing: pair(connect(address, signer, 'pairing')),
+      }
       shareId = null
       keptAs = null
     }
@@ -469,13 +526,14 @@ export function createSharing(options: SharingOptions): Sharing {
    * viewer who might notice, the strict gate would not stop either, since presence is
    * enough wherever sharing is offered; KV-296's dialog stops the page doing it alone.
    */
-  const relayToAsk = async (): Promise<RelayClient | null> => {
+  const relayToAsk = async (asker: 'page' | 'removal'): Promise<RelayClient | null> => {
     await keys.load()
     if ((await relay.load()) !== 'ready') return null
     const address = relay.address()
     const signer = keys.signer()
     if (address === null || signer === null || addressProblem(address) !== null) return null
-    return clientFor(address, signer)
+    const client = clientFor(address, signer)
+    return asker === 'removal' ? (current?.removal ?? client) : client
   }
 
   /** A pairing's state, with the viewer kept for it confirmed or dropped to match. */
@@ -518,31 +576,47 @@ export function createSharing(options: SharingOptions): Sharing {
       return { step: 'unreachable', address: here.address, words }
     }
     if (!enrolled) return { step: 'not-enrolled', address: here.address }
+    const at = now()
     await settle(answer, client)
+    statusRead = { address: client.address, of: sharesOf(viewers.list() ?? []), answer, at }
     return { step: 'ready', address: here.address }
   }
 
-  const readFetched = async (): Promise<FetchedNow> => {
-    const v = await viewers.load()
-    const list = viewers.list()
-    if (list === null) return { known: false, words: viewersWords(v) }
-    // Nobody to say it of: the relay is not asked.
-    if (list.length === 0) return { known: true, readAt: now(), viewers: [] }
-    let fetched: Map<string, number[]> | null = null
+  /**
+   * The relay's answer for `readFetched`: the one `status` has just read, if it has, or a
+   * new one. The screen asks where sharing stands and then, once it has the list, who
+   * fetched; two reads would tell the relay twice (T4) and could disagree (review of #312).
+   * Used once, so asking again always asks the relay, and only of the list it settled: read
+   * before someone was approved, it would say the relay has no record of them.
+   */
+  const deliveriesRead = async (of: string): Promise<{ answer: RelayAnswer | null; at: number } | null> => {
+    const client = await relayToAsk('page')
+    if (client === null) return null
+    const read = statusRead
+    statusRead = null
+    const stands = read?.address === client.address && read.of === of
+    if (read !== null && stands && now() - read.at < STATUS_READ_FOR_MS) {
+      return read
+    }
+    const answer = await client.deliveries()
+    return { answer, at: now() }
+  }
+
+  const readFetched = async (list: readonly ApprovedViewer[]): Promise<FetchedNow> => {
+    let read: Awaited<ReturnType<typeof deliveriesRead>> = null
     try {
-      const client = await relayToAsk()
-      if (client !== null) fetched = fetchedIn(await client.deliveries(), now())
+      read = await deliveriesRead(sharesOf(list))
     } catch (err) {
       console.error('The relay could not be asked when each viewer fetched.', err)
     }
-    if (fetched === null) return { known: false, words: FETCHED_UNKNOWN }
-    const at = fetched
+    const fetched = read === null ? null : fetchedIn(read.answer, read.at)
+    if (read === null || fetched === null) return { known: false, words: FETCHED_UNKNOWN }
     return {
       known: true,
-      readAt: now(),
+      readAt: read.at,
       viewers: list.map(({ shareId: id, viewer }) => {
-        const times = at.get(viewer.key) ?? null
-        return { shareId: id, times, mayBeCut: times !== null && mayBeCut(times) }
+        const theirs = fetched.get(viewer.key) ?? null
+        return { shareId: id, times: theirs?.times ?? null, mayBeCut: theirs?.mayBeCut ?? false }
       }),
     }
   }
@@ -551,11 +625,25 @@ export function createSharing(options: SharingOptions): Sharing {
     status: () => sharedOrQueued('status', status),
 
     // Not queued, as `access` is not: it changes nothing, and a slow relay must not hold up
-    // a removal behind it.
-    fetched: () =>
-      (fetching ??= readFetched().finally(() => {
-        fetching = null
-      })),
+    // a removal behind it. One ask answers everyone who asks meanwhile of the same list;
+    // of a list changed since, it would leave out whoever is new, so that asks afresh
+    // (review of #312).
+    fetched: async () => {
+      const v = await viewers.load()
+      const list = viewers.list()
+      if (list === null) return { known: false, words: viewersWords(v) }
+      // Nobody to say it of: the relay is not asked.
+      if (list.length === 0) return { known: true, readAt: now(), viewers: [] }
+      const of = sharesOf(list)
+      if (fetching?.of !== of) {
+        const asking = { of, answer: readFetched(list) }
+        fetching = asking
+        void asking.answer.finally(() => {
+          if (fetching === asking) fetching = null
+        })
+      }
+      return fetching.answer
+    },
 
     setRelay: (typed, confirm) =>
       exclusive(async (): Promise<SetUpResult> => {
@@ -740,7 +828,7 @@ export function createSharing(options: SharingOptions): Sharing {
       }),
 
     remove: (asked, confirm) =>
-      exclusive(async (): Promise<RemoveResult> => {
+      endingOnce(`remove ${String(asked)}`, async (): Promise<RemoveResult> => {
         if (typeof asked !== 'string') throw new Error('sharing:remove needs a share id.')
         return await inWords(async (): Promise<RemoveResult> => {
           // Gated on the list alone, not on everything setting up needs (review of #301):
@@ -758,7 +846,7 @@ export function createSharing(options: SharingOptions): Sharing {
           // Marked from here on: whatever goes wrong next, they are being removed, and it is
           // said as that, never as nobody removed (review of #301).
           try {
-            const client = await relayToAsk()
+            const client = await relayToAsk('removal')
             return { ok: true, ended: client !== null && (await endAtRelay(client, v)) }
           } catch (err) {
             console.error('The relay could not be asked to end a share yet.', err)
@@ -768,7 +856,7 @@ export function createSharing(options: SharingOptions): Sharing {
       }),
 
     forget: (asked, confirm) =>
-      exclusive(async (): Promise<ForgetResult> => {
+      endingOnce(`forget ${String(asked)}`, async (): Promise<ForgetResult> => {
         if (typeof asked !== 'string') throw new Error('sharing:forget needs a share id.')
         return await inWords(async (): Promise<ForgetResult> => {
           const v = await listedAs(asked)
@@ -801,8 +889,9 @@ export function createSharing(options: SharingOptions): Sharing {
       return k === 'unread' || k === 'not-yet' || k === 'locked' ? 'later' : null
     },
 
+    // Next too: it asks the relay nothing, and is not refused for a backlog.
     whileNoViewers: <T>(personId: string, act: () => Promise<T>) =>
-      exclusive(async (): Promise<WhileNoViewers<T>> => {
+      next(async (): Promise<WhileNoViewers<T>> => {
         await viewers.load()
         const list = viewers.list()
         const pending = viewers.pending()

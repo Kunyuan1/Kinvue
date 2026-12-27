@@ -52,6 +52,18 @@ describe('a limit on asking', () => {
     expect(t.waited).toEqual([])
   })
 
+  it('leaves a pairing no wait inside the time its stall allows, even polled as fast as it answers', async () => {
+    // Its own limit is all that can make it wait. What one poll could wait there, with every
+    // earlier one already answered, is one interval a request.
+    const t = limited(PAGE_ASKS.burst, PAGE_ASKS.everyMs)
+    for (let i = 0; i < 100; i++) {
+      const before = t.waited.length
+      await t.turn()
+      t.clock.at += t.waited.slice(before).reduce((sum, ms) => sum + ms, 0)
+    }
+    expect(Math.max(...t.waited)).toBeLessThanOrEqual(PAGE_ASKS.everyMs)
+  })
+
   it('bounds what a page asking without end can make of the relay', async () => {
     const t = limited(PAGE_ASKS.burst, PAGE_ASKS.everyMs)
     for (let i = 0; i < 1000; i++) await t.turn()
@@ -67,10 +79,15 @@ describe('a limit on asking', () => {
 describe('main', () => {
   const main = readFileSync(new URL('../main/index.ts', import.meta.url), 'utf8')
 
-  it('holds the page and the outbox each to a limit of its own, made once', () => {
-    expect(main).toMatch(
-      /const limits = \{ page: createAskLimit\(PAGE_ASKS\), outbox: createAskLimit\(OUTBOX_ASKS\) \};/,
-    )
+  it('holds each asker to a limit of its own, made once', () => {
+    const made = /const limits: Record<Asker, AskLimit> = \{([^}]*)\};/.exec(main)?.[1] ?? ''
+    expect(made.trim().split(/,\s*/).filter(Boolean)).toEqual([
+      'page: createAskLimit(PAGE_ASKS)',
+      'pairing: createAskLimit(PAGE_ASKS)',
+      'removal: createAskLimit(PAGE_ASKS)',
+      'outbox: createAskLimit(OUTBOX_ASKS)',
+    ])
+    expect(main.match(/createAskLimit\(/g)).toHaveLength(4)
     expect(main).toMatch(/turn: \(\) => limits\[asker\]\.turn\(\)/)
     // The one transport there is: none is made without a limit.
     expect(main.match(/createRelayTransport\(/g)).toHaveLength(1)

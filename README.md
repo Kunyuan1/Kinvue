@@ -187,10 +187,13 @@ app/                     the desktop app (its package is still named `kinvue`, b
                          household's token, and what each refusal says
                          (KV-282, #40)
     ask-limit.ts         how often the relay may be asked: a burst, then one at a time,
-                         with one limit for the page and another for the outbox; no
-                         Electron (KV-311)
-    fetched.ts           when each viewer's phone fetched check-ins, read whole from the
-                         relay's answer or not at all; no Electron (KV-311, #40)
+                         with a limit each for a pairing, removals, the rest of what
+                         the page asks, and the outbox; no Electron (KV-311)
+    call-queue.ts        sharing's calls one at a time: only so many wait, and a removal
+                         goes next; no Electron (KV-311)
+    fetched.ts           when each viewer's phone fetched check-ins, from the relay's
+                         answer, each viewer known or not known apart; no Electron
+                         (KV-311, #40)
     device-pairing.ts    the device's half of a pairing: the commitment kept, the
                          reveal checked, the code derived, closed on a mismatch or a
                          stall (KV-283, #40)
@@ -810,7 +813,8 @@ them checkable:
     closed or ends;
   - **asking where things stand**: whether the relay knows this computer, which viewers it
     holds, and when it gave each phone something new. However often the page asks, main
-    lets ten requests go at once and then one a second.
+    lets ten requests go at once and then one a second, for each of a pairing, removals and
+    the rest.
   - **a viewer removed** (KV-300): their public key, so the relay ends their share, and
     then, if the relay says it holds no such viewer, its list of viewers is asked to be
     sure.

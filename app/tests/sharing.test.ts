@@ -15,7 +15,8 @@ import { createRelayAddressStore } from '../main/relay-address'
 import { enrolledBy, type Enrolment, type RelayAnswer, type RelayClient } from '../main/relay-client'
 import { notConfirmed, type Answer, type Confirm, type Confirmation } from '../main/confirmation'
 import { closedWords } from '../main/device-pairing'
-import { createSharing } from '../main/sharing'
+import { TOO_MANY_WAITING } from '../main/call-queue'
+import { createSharing, MOST_CALLS_WAITING } from '../main/sharing'
 
 /**
  * The check-in device's sharing, joined up (KV-290): the real keys, viewer and address
@@ -63,8 +64,11 @@ function relay() {
     fetches: {} as Record<string, unknown>,
     deliveriesAsked: 0,
     connected: [] as string[],
-    /** Who each client was made for: the page, or the outbox (KV-311). */
+    /** The client the pairing was given. */
+    pairedWith: null as RelayClient | null,
+    /** Who each client was made for, and what each asked of the relay (KV-311). */
     askers: [] as string[],
+    asks: [] as string[],
     /** Held until this settles, as a slow relay would be; null to answer at once. */
     slow: null as Promise<void> | null,
     /**
@@ -87,16 +91,20 @@ function relay() {
     if (r.enrolled === null || r.holds === null) return Promise.resolve(null)
     return Promise.resolve({ status: 200, body: { viewers: r.holds.map((viewer) => ({ viewer, fetchedAt: r.fetches[viewer] ?? [] })) } })
   }
-  const client = (address: string): RelayClient => ({
+  const client = (address: string, asker = 'page'): RelayClient => ({
     address,
     keys: () => Promise.resolve(phone(50)),
     // As the real client reads it: from GET /v1/deliveries, so it counts as a read.
     enrolled: async () => enrolledBy(await deliveries()),
     enrol: () => {
+      r.asks.push(`${asker} enrol`)
       if (r.enrolment.outcome === 'enrolled') r.enrolled = true
       return Promise.resolve(r.enrolment)
     },
-    deliveries,
+    deliveries: () => {
+      r.asks.push(`${asker} deliveries`)
+      return deliveries()
+    },
     openPairing: () => Promise.reject(new Error('the stand-in pairing does this')),
     pairing: () => Promise.reject(new Error('the stand-in pairing does this')),
     addPairingValue: () => Promise.reject(new Error('the stand-in pairing does this')),
@@ -104,6 +112,7 @@ function relay() {
     closePairing: () => Promise.reject(new Error('the stand-in pairing does this')),
     postEnvelopes: () => Promise.reject(new Error('sharing does not post')),
     endViewer: (key) => {
+      r.asks.push(`${asker} end`)
       r.ended.push(key)
       r.onEnd()
       if (r.ends === null) return Promise.resolve(null)
@@ -198,6 +207,7 @@ async function setUp(
   const address = createRelayAddressStore(paths.relay, os)
   const { r, client } = relay()
   const { p, pair } = pairing()
+  const clock = { at: NOW }
   const made = createSharing({
     keys,
     viewers,
@@ -207,10 +217,13 @@ async function setUp(
     connect: (to, _signer, asker) => {
       r.connected.push(to)
       r.askers.push(asker)
-      return client(to)
+      return client(to, asker)
     },
-    pair: () => pair,
-    now: () => NOW,
+    pair: (c) => {
+      r.pairedWith = c
+      return pair
+    },
+    now: () => clock.at,
   })
   // KV-296. What the dialog main draws was asked, and how the person answers: yes, unless a
   // test says otherwise. A test can still pass a `confirm` of its own.
@@ -228,7 +241,7 @@ async function setUp(
     remove: (asked: unknown, c: Confirm = confirm) => made.remove(asked, c),
     forget: (asked: unknown, c: Confirm = confirm) => made.forget(asked, c),
   }
-  return { sharing, keys, viewers, address, r, p, paths, os, counted, asked, answer }
+  return { sharing, keys, viewers, address, r, p, paths, os, counted, asked, answer, clock }
 }
 afterEach(async () => {
   await Promise.all(dirs.splice(0).map((d) => rm(d, { recursive: true, force: true })))
@@ -339,16 +352,64 @@ describe('when each viewer’s phone fetched check-ins (KV-311, T1)', () => {
   })
 
   it.each([
-    ['does not answer', (r: { enrolled: boolean | null }) => (r.enrolled = null)],
-    ['does not know this computer', (r: { enrolled: boolean | null }) => (r.enrolled = false)],
-    [
-      'gives times that cannot be read',
-      (r: { fetches: Record<string, unknown> }) => (r.fetches = { [phone(2).key]: 'never' }),
-    ],
-  ] as const)('says it is not known when the relay %s', async (_, breaks) => {
+    ['does not answer', null],
+    ['does not know this computer', false],
+  ] as const)('says it is not known when the relay %s', async (_, enrolled) => {
     const t = await withTwo()
-    breaks(t.r as never)
+    t.r.enrolled = enrolled
     expect(await t.sharing.fetched()).toMatchObject({ known: false, words: expect.stringMatching(/not known here/) })
+  })
+
+  it('says not known for a viewer whose times cannot be read, and still tells of the rest (review of #312)', async () => {
+    const t = await withTwo()
+    t.r.fetches = { [phone(1).key]: [NOW - 1000], [phone(2).key]: 'never' }
+    expect(await t.sharing.fetched()).toMatchObject({
+      known: true,
+      viewers: [{ shareId: t.ana, times: [NOW - 1000] }, { shareId: t.ben, times: null }],
+    })
+  })
+
+  it('asks afresh, and tells of whoever is new, when the list changed while it was asking (review of #312)', async () => {
+    const t = await withTwo()
+    let answer = (): void => undefined
+    t.r.slow = new Promise((done) => (answer = done))
+    const before = t.r.deliveriesAsked
+    const first = t.sharing.fetched()
+    await vi.waitFor(() => expect(t.r.deliveriesAsked).toBe(before + 1))
+    const added = await t.viewers.add({ personId: PERSON, viewer: phone(3), name: 'Cal', painNote: false }, YES)
+    if (!added.ok) throw new Error('not added')
+    const { shareId: cal } = await t.viewers.confirm(added.viewer.shareId)
+    t.r.holds = [phone(1).key, phone(2).key, phone(3).key]
+    t.r.fetches = { [phone(3).key]: [NOW - 1000] }
+    const second = t.sharing.fetched()
+    answer()
+    expect(await second).toMatchObject({ viewers: [{}, {}, { shareId: cal, times: [NOW - 1000] }] })
+    expect(await first).toMatchObject({ viewers: [{ shareId: t.ana }, { shareId: t.ben }] })
+  })
+
+  it('uses the read a status has just made, once, so drawing the screen asks the relay once (review of #312)', async () => {
+    const t = await withTwo()
+    t.r.fetches = { [phone(1).key]: [NOW - 1000] }
+    const before = t.r.deliveriesAsked
+    expect(await t.sharing.status()).toMatchObject({ step: 'ready' })
+    expect(await t.sharing.fetched()).toMatchObject({ readAt: NOW, viewers: [{ times: [NOW - 1000] }, {}] })
+    expect(t.r.deliveriesAsked).toBe(before + 1)
+    // Asked again, as the button does, is asked of the relay.
+    t.r.fetches = { [phone(1).key]: [NOW - 1000, NOW] }
+    expect(await t.sharing.fetched()).toMatchObject({ viewers: [{ times: [NOW - 1000, NOW] }, {}] })
+    expect(t.r.deliveriesAsked).toBe(before + 2)
+  })
+
+  it('does not use a status’s read once it is old, and says when the one it used was made', async () => {
+    const t = await withTwo()
+    const before = t.r.deliveriesAsked
+    await t.sharing.status()
+    t.clock.at = NOW + 9_999
+    expect(await t.sharing.fetched()).toMatchObject({ known: true, readAt: NOW })
+    await t.sharing.status()
+    t.clock.at += 10_000
+    expect(await t.sharing.fetched()).toMatchObject({ known: true, readAt: t.clock.at })
+    expect(t.r.deliveriesAsked).toBe(before + 3)
   })
 
   it('is told with a second person here, as removing is: who to remove is what it is for', async () => {
@@ -395,13 +456,71 @@ describe('when each viewer’s phone fetched check-ins (KV-311, T1)', () => {
     await asking
   })
 
-  it('asks as the page, and the outbox as itself, so neither spends the other’s limit', async () => {
+  it('asks as the page, with a pairing, a removal and the outbox each as itself, so none spends another’s limit', async () => {
     const t = await withTwo()
+    t.r.asks = []
     await t.sharing.fetched()
-    expect(new Set(t.r.askers)).toEqual(new Set(['page']))
+    expect(t.r.asks).toEqual(['page deliveries'])
+    // A 404 is checked against the relay's viewers: that read is the removal's too.
+    t.r.ends = 404
+    t.r.holds = []
+    t.r.asks = []
+    expect(await t.sharing.remove(t.ana)).toEqual({ ok: true, ended: true })
+    expect(t.r.asks).toEqual(['removal end', 'removal deliveries'])
+    t.r.asks = []
+    await t.r.pairedWith?.deliveries()
+    expect(t.r.asks).toEqual(['pairing deliveries'])
     await t.sharing.relayToSend()
     await t.sharing.relayToSend()
-    expect(t.r.askers.filter((a) => a === 'outbox')).toHaveLength(1)
+    // One client each, however often it is asked for.
+    expect([...t.r.askers].sort()).toEqual(['outbox', 'page', 'pairing', 'removal'])
+  })
+})
+
+describe('a page asking without end (review of #312)', () => {
+  /** Ana, with access, and a relay that has not answered the call now running. */
+  async function busy() {
+    const t = await enrolled()
+    const added = await t.viewers.add({ personId: PERSON, viewer: phone(1), name: 'Ana', painNote: false }, YES)
+    if (!added.ok) throw new Error('not added')
+    const ana = await t.viewers.confirm(added.viewer.shareId)
+    t.r.holds = [phone(1).key]
+    let answer = (): void => undefined
+    t.r.slow = new Promise((done) => (answer = done))
+    t.r.asks = []
+    const running = t.sharing.status()
+    await vi.waitFor(() => expect(t.r.asks).toEqual(['page deliveries']))
+    t.r.asks = []
+    return { ...t, ana, running, answer: () => answer() }
+  }
+
+  it('is refused past a few waiting, and what it queued does not hold up a removal', async () => {
+    const t = await busy()
+    const junk = Array.from({ length: 100 }, () => t.sharing.enrol('abcdefghijklmnopqrstuv'))
+    const settled = Promise.allSettled(junk)
+    const removed = t.sharing.remove(t.ana.shareId)
+    t.answer()
+    expect(await removed).toEqual({ ok: true, ended: true })
+    // Only the call already running went before it: no junk enrolment did.
+    expect(t.r.asks).toEqual(['removal end'])
+    const came = await settled
+    expect(came.filter((c) => c.status === 'fulfilled')).toHaveLength(MOST_CALLS_WAITING)
+    for (const c of came) if (c.status === 'rejected') expect(String(c.reason)).toContain(TOO_MANY_WAITING)
+    await t.running
+  })
+
+  it('cannot queue the finishing of one removal ahead of another', async () => {
+    const t = await busy()
+    await t.viewers.end(t.ana.shareId)
+    t.r.ends = null
+    const finishing = Array.from({ length: 100 }, () => t.sharing.remove(t.ana.shareId))
+    t.answer()
+    await Promise.all([...finishing, t.running])
+    // The status running settles once, and the hundred are one call.
+    expect(t.r.asks.filter((a) => a === 'removal end')).toHaveLength(1)
+    // Once it has answered, asked again is asked again.
+    t.r.ends = 'ended'
+    expect(await t.sharing.remove(t.ana.shareId)).toEqual({ ok: true, ended: true })
   })
 })
 

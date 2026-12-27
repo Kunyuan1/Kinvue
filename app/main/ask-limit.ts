@@ -5,8 +5,10 @@
  *
  * A burst goes at once, so nothing a person does here waits; past it, one goes each
  * `everyMs`, and the rest wait their turn rather than being refused, which the screen
- * would have to tell apart from the relay not answering. It is asked before a request is
- * signed, so one that waited is not signed with an old time.
+ * would have to tell apart from the relay not answering. How many can wait is bounded where
+ * the calls are made (`call-queue.ts`), not here: one call can make several requests, so a
+ * rate held on calls would not be one on requests. It is asked before a request is signed,
+ * so one that waited is not signed with an old time.
  */
 export interface AskLimit {
   /** Resolves when one more request may go. */
@@ -20,7 +22,11 @@ export interface AskRate {
   everyMs: number
 }
 
-/** What the page asks for: setting up, a pairing polled every 3 s, who fetched and removing. */
+/**
+ * What the page can have asked. A limit of this size each for a pairing, for removals, and
+ * for everything else (`Asker` in `sharing.ts`), so none waits because of another (review
+ * of #312): together at most thirty at once, and then three a second.
+ */
 export const PAGE_ASKS: AskRate = { burst: 10, everyMs: 1000 }
 
 /**

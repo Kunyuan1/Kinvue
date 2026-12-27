@@ -269,6 +269,8 @@ describe('who has access', () => {
     // Check-ins are sent since #305: the list says so, and no longer that they are not.
     expect(screen.getByText(/Each new check-in is sent, through the relay, to everyone listed/)).toBeTruthy()
     expect(screen.queryByText(/No check-in is sent/)).toBeNull()
+    // The dashboard's word for that line, and no third one (review of #312).
+    expect(screen.getByText(/it says whether each phone has collected it/)).toBeTruthy()
     expect(screen.queryByText(/cannot be done from here yet/)).toBeNull()
   })
 
@@ -438,6 +440,40 @@ describe('when each phone fetched check-ins (KV-311)', () => {
     shown()
     expect(await screen.findByRole('button', { name: 'Remove Ana…' })).toBeTruthy()
     expect(screen.getByText(/^Asking the relay when each phone/)).toBeTruthy()
+  })
+
+  it('keeps the last answer, and a list of times open, while it asks again, and says so (review of #312)', async () => {
+    let answer = (_: FetchedNow): void => undefined
+    api.sharingFetched
+      .mockResolvedValueOnce(known([{ shareId: 's1', times: [at(24)], mayBeCut: false }]))
+      .mockReturnValueOnce(new Promise((done) => (answer = done)))
+    shown()
+    const each = (await screen.findByText(/^Each time Ana's phone/)).closest('details')
+    if (each === null) throw new Error('no list of times')
+    each.open = true
+    const again = screen.getByRole<HTMLButtonElement>('button', {
+      name: 'Ask again when each phone last fetched check-ins',
+    })
+    fireEvent.click(again)
+    expect(again.disabled).toBe(true)
+    expect(screen.getByText(/^Asking the relay .* Until it answers, this is as the relay had it at/)).toBeTruthy()
+    expect(each.isConnected && each.open).toBe(true)
+    await act(async () => {
+      answer(known([{ shareId: 's1', times: [at(24), at(26)], mayBeCut: false }]))
+      await Promise.resolve()
+    })
+    expect(again.disabled).toBe(false)
+    expect(each.isConnected && each.open).toBe(true)
+    expect(each.querySelectorAll('li')).toHaveLength(2)
+    expect(screen.getByText(/^As the relay had it at/)).toBeTruthy()
+  })
+
+  it('says one listed since the last answer is not known, never nothing (review of #312)', async () => {
+    api.sharingFetched.mockResolvedValue(known([{ shareId: 's1', times: [at(26)], mayBeCut: false }]))
+    shown()
+    const ben2 = await screen.findByText(/^The relay has not said yet when Ben's phone last fetched/)
+    expect(ben2.closest('li')?.textContent).toContain('Ben:')
+    expect(screen.getByText(/^Ana's phone last fetched/)).toBeTruthy()
   })
 
   it('asks once for a list, again when who is on it changes, and drops the answer to the first', async () => {

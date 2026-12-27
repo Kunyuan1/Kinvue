@@ -10,6 +10,7 @@ import {
   FETCHED_MEANS,
   fetchedDays,
   fetchedLine,
+  fetchedNotAsked,
   type FetchedNow,
   fetchedTitle,
   type KeptViewer,
@@ -345,22 +346,24 @@ function Access({
   const [busy, setBusy] = useState(false)
   const [said, setSaid] = useState<string | null>(null)
   const heading = useRef<HTMLHeadingElement>(null)
-  // Null while it is being asked.
+  // Null until it is first answered. Kept while it is asked again, so a list of times being
+  // read is not closed for as long as the relay takes (review of #312).
   const [fetched, setFetched] = useState<FetchedNow | null>(null)
+  const [asking, setAsking] = useState(false)
   /** The last ask made: an answer to an earlier one, or after the list is gone, is dropped. */
   const asked = useRef(0)
   const askFetched = useCallback((): void => {
     const mine = (asked.current += 1)
-    setFetched(null)
-    window.kinvue.sharingFetched().then(
-      (now) => {
-        if (asked.current === mine) setFetched(now)
-      },
-      (e: unknown) => {
-        console.error('Could not ask when each phone fetched check-ins.', e)
-        if (asked.current === mine) setFetched(FETCHED_UNREAD)
-      },
-    )
+    const say = (now: FetchedNow): void => {
+      if (asked.current !== mine) return
+      setFetched(now)
+      setAsking(false)
+    }
+    setAsking(true)
+    window.kinvue.sharingFetched().then(say, (e: unknown) => {
+      console.error('Could not ask when each phone fetched check-ins.', e)
+      say(FETCHED_UNREAD)
+    })
   }, [])
   // Asked when the list is first drawn and when who is on it changes, and never for nobody.
   const listed = access?.known === true ? access.viewers.map((v) => v.shareId).join(' ') : ''
@@ -459,15 +462,16 @@ function Access({
       {access.viewers.length > 0 && (
         <>
           <p aria-live="polite" className="mt-2 text-(--color-muted)">
-            {fetched === null
+            {asking || fetched === null
               ? 'Asking the relay when each phone last fetched check-ins…'
-              : fetched.known
-                ? `As the relay had it at ${clock(fetched.readAt)}. ${FETCHED_MEANS}`
-                : fetched.words}
+              : !fetched.known && fetched.words}
+            {fetched?.known === true &&
+              `${asking ? ' Until it answers, this is as' : 'As'} the relay had it at ` +
+                `${clock(fetched.readAt)}. ${FETCHED_MEANS}`}
           </p>
           <button
             type="button"
-            disabled={fetched === null}
+            disabled={asking}
             onClick={askFetched}
             aria-label="Ask again when each phone last fetched check-ins"
             className={`mt-2 ${BUTTON}`}
@@ -476,7 +480,8 @@ function Access({
           </button>
           <p className="mt-2 text-(--color-muted)">
             Each new check-in is sent, through the relay, to everyone listed for that person,
-            except anyone being removed. Under the latest check-in it says whether it has arrived.
+            except anyone being removed. Under the latest check-in it says whether each phone has
+            collected it.
           </p>
         </>
       )}
@@ -486,7 +491,8 @@ function Access({
 
 /**
  * When one viewer's phone fetched check-ins, under their name: the last time, and each time
- * to open. Nothing while it is asked or not known, which is said once under the list.
+ * to open. Nothing while it is first asked or not known of anyone, which is said once under
+ * the list; one the answer leaves out, listed since, is said to be not known (review of #312).
  */
 function FetchedBy({
   name,
@@ -497,9 +503,11 @@ function FetchedBy({
   shareId: string
   fetched: FetchedNow | null
 }) {
-  const theirs =
-    fetched?.known === true ? fetched.viewers.find((f) => f.shareId === shareId) : undefined
-  if (theirs === undefined) return null
+  if (fetched?.known !== true) return null
+  const theirs = fetched.viewers.find((f) => f.shareId === shareId)
+  if (theirs === undefined) {
+    return <p className="basis-full text-(--color-muted)">{fetchedNotAsked(name)}</p>
+  }
   return (
     <div className="basis-full text-(--color-muted)">
       <p>{fetchedLine(name, theirs)}</p>

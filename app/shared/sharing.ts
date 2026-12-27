@@ -46,7 +46,7 @@ export type AccessNow = { known: true; viewers: ViewerShown[] } | { known: false
 /** When one viewer's phone fetched check-ins, as the relay recorded it (KV-311). */
 export interface FetchedShown {
   shareId: string
-  /** Oldest first, inside the relay's window; null when the relay did not list them. */
+  /** Oldest first, inside the relay's window; null when the relay gave none to read. */
   times: number[] | null
   /** Whether the relay may have dropped older times: it keeps only its newest. */
   mayBeCut: boolean
@@ -75,13 +75,17 @@ const timeAt = (at: number): string =>
  */
 export function fetchedLine(name: string, { times }: Pick<FetchedShown, 'times'>): string {
   if (times === null) {
-    return `The relay did not list ${name}'s phone, so when it last fetched check-ins is not known.`
+    return `The relay gave no usable record of ${name}'s phone, so when it last fetched check-ins is not known.`
   }
   const last = times.at(-1)
   return last === undefined
     ? `The relay has no record of ${name}'s phone fetching check-ins in the last ${String(WINDOW_DAYS)} days.`
     : `${name}'s phone last fetched check-ins on ${dayAt(last)} at ${timeAt(last)}.`
 }
+
+/** One listed since the relay was last asked: not known, and never left unsaid. */
+export const fetchedNotAsked = (name: string): string =>
+  `The relay has not said yet when ${name}'s phone last fetched check-ins, so it is not known.`
 
 /** Every time, newest first, one line for each day here. */
 export function fetchedDays(times: readonly number[]): string[] {
