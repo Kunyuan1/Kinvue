@@ -191,6 +191,9 @@ app/                     the desktop app (its package is still named `kinvue`, b
                          the page asks, and the outbox; no Electron (KV-311)
     call-queue.ts        sharing's calls one at a time: only so many wait, and a removal
                          goes next; no Electron (KV-311)
+    access-shown.ts      when each person was last shown who can see their check-ins,
+                         and when next, sealed like the history; no Electron
+                         (KV-313, #40)
     fetched.ts           when each viewer's phone fetched check-ins, from the relay's
                          answer, each viewer known or not known apart; no Electron
                          (KV-311, #40)
@@ -285,6 +288,10 @@ app/                     the desktop app (its package is still named `kinvue`, b
                          enrolment, a pairing from its code to the person's decision,
                          who has access, and when each phone fetched check-ins
                          (KV-298, KV-311, #40)
+      AccessReview.tsx   who can see their check-ins, shown to the person after one,
+                         every four weeks, with a way to remove each (KV-313, #40)
+      access.tsx         what those two share: when each phone fetched, and the words
+                         for a removal
       DeliveryLine.tsx   under the latest check-in: whether each viewer's phone has
                          it, from what this computer keeps (KV-304, #41)
       ForgetKey.tsx      the saved key deleted, for a key store that stays locked (KV-19)
@@ -585,6 +592,7 @@ ends of the protocol read it, or in `relay/server.ts` for what only the relay en
 | Constant | Where | Value |
 |---|---|---|
 | `ENVELOPE_RETENTION_MS` | `core/sync/protocol.ts` | 14 days — a sealed envelope not fetched by then is dropped; the check-in device is the outbox (KV-33), and seals one not yet collected again a day before (`RENEW_AFTER_MS`, KV-304) |
+| `ACCESS_SHOWN_EVERY_MS` | `app/shared/sharing.ts` | 28 days — how long after the person was last shown who can see their check-ins they are shown again, after a check-in; under the 30 days fetch times are kept (KV-313) |
 | `DELIVERY_RETENTION_MS` | `core/sync/protocol.ts` | 30 days — how long a viewer's fetch times are kept, for the person to see when check-ins reached them (KV-31, KV-311) |
 | `MAX_WAITING_PER_VIEWER` | `core/sync/protocol.ts` | 256 envelopes in one viewer's mailbox; a post past it writes nothing |
 | `MAX_DELIVERIES_KEPT_PER_VIEWER` | `core/sync/protocol.ts` | 256 fetch times per viewer, the newest kept; a fetch is recorded only when it hands over something new (KV-224) |
@@ -858,6 +866,12 @@ them checkable:
   how often anyone opened the app, which nothing here can see; a time can be for check-ins
   the phone already had, or a little off; and someone who runs the relay could change what
   it says about them. When the relay does not say, the screen says it is not known.
+
+  **And they are shown it without asking** (KV-313): every four weeks, once a check-in has
+  been saved, the person sees who can see their check-ins, when each phone last fetched
+  them, and a way to remove each one. It never holds up the check-in. Kinvue cannot tell
+  who closes it, so the sharing section says when it was last shown and when it will be
+  next. That date is kept on this computer, sealed like the history, and sent nowhere.
 
   Three steps are confirmed in a window the main process draws, which the page cannot
   answer (KV-296, KV-300): keeping a relay, approving a viewer, and removing one (or taking

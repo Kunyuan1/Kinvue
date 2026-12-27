@@ -38,10 +38,39 @@ export interface ViewerShown {
 }
 
 /**
+ * How long after the list was last shown it is shown again. Two days inside the 30 the
+ * relay keeps each fetch for (`DELIVERY_RETENTION_MS`), so with a check-in every day none
+ * goes by unseen. The list is offered after a check-in, so one taken less often can leave
+ * some that do.
+ */
+export const ACCESS_SHOWN_EVERY_MS = 28 * 24 * 60 * 60 * 1000
+
+/**
+ * Where showing one person who can see their check-ins stands (KV-313): it is shown after a
+ * check-in of theirs once it is due, without anyone asking.
+ */
+export interface OfferShown {
+  personId: string
+  /** When it was last shown, or null for not yet, or not known. */
+  last: string | null
+  /** The check-in from which it is shown next. */
+  next: string
+  due: boolean
+  /**
+   * Due, and a check-in has been taken since it fell due: it is shown now, and closing it
+   * counts. Main goes by the same when it is told of one (review of #314).
+   */
+  show: boolean
+}
+
+/**
  * Who has access: the viewers, or that this computer cannot tell. Never an empty list when
  * it cannot, which would say nobody has access when nobody can say who does (KV-286).
+ * `offers` holds one for each person someone is listed for (KV-313).
  */
-export type AccessNow = { known: true; viewers: ViewerShown[] } | { known: false; words: string }
+export type AccessNow =
+  | { known: true; viewers: ViewerShown[]; offers: OfferShown[] }
+  | { known: false; words: string }
 
 /** When one viewer's phone fetched check-ins, as the relay recorded it (KV-311). */
 export interface FetchedShown {
@@ -60,6 +89,21 @@ export interface FetchedShown {
 export type FetchedNow =
   | { known: true; readAt: number; viewers: FetchedShown[] }
   | { known: false; words: string }
+
+/**
+ * When a person is shown the list, said to whoever reads the sharing section (KV-313):
+ * after whose check-in, never to whom, since the app cannot tell who was at the computer
+ * or who closed it. `whose` is "Pat's", or "this person's".
+ */
+export function offerLine(whose: string, { last, next, due }: OfferShown): string {
+  const again = due
+    ? `after ${whose} next check-in`
+    : `after ${whose} first check-in from ${dayOf({ capturedAt: next })}`
+  return last === null
+    ? `This list is shown, without anyone asking, ${again}.`
+    : `This list was last shown, and closed, after a check-in of ${whose} on ` +
+        `${dayOf({ capturedAt: last })}. It is shown again ${again}.`
+}
 
 const WINDOW_DAYS = DELIVERY_RETENTION_MS / (24 * 60 * 60 * 1000)
 

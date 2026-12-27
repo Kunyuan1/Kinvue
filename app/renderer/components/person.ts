@@ -13,13 +13,13 @@ import { useLayoutEffect, useRef } from 'react'
  */
 
 /**
- * Any control on the path. 48px tall, 18px text. Never disabled today, so it
- * carries no disabled style (review of #196): give it one with the first that
- * is, checked as `PERSON_PRIMARY`'s is.
+ * Any control on the path. 48px tall, 18px text. Disabled while a removal is
+ * being asked about (review of #314), faded as `PERSON_PRIMARY` is and checked
+ * with it, and with no hover then to say it could be pressed.
  */
 export const PERSON_BUTTON =
   'min-h-12 rounded-lg border-2 border-(--color-control) px-5 py-2 text-lg ' +
-  'hover:border-(--color-ink)'
+  'enabled:hover:border-(--color-ink) disabled:opacity-50'
 
 /**
  * The step forward: Take a reading, Finish. Outlined in ink, not grey, so its

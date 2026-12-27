@@ -15,6 +15,7 @@ import { createRelayAddressStore } from '../main/relay-address'
 import { enrolledBy, type Enrolment, type RelayAnswer, type RelayClient } from '../main/relay-client'
 import { notConfirmed, type Answer, type Confirm, type Confirmation } from '../main/confirmation'
 import { closedWords } from '../main/device-pairing'
+import { createAccessShownStore } from '../main/access-shown'
 import { TOO_MANY_WAITING } from '../main/call-queue'
 import { createSharing, MOST_CALLS_WAITING } from '../main/sharing'
 
@@ -199,6 +200,7 @@ async function setUp(
     keys: join(dir, 'device-keys.json'),
     viewers: join(dir, 'viewers.json'),
     relay: join(dir, 'relay.json'),
+    shown: join(dir, 'access-shown.json'),
   }
   const keys = createDeviceKeyStore(paths.keys, os)
   const viewers = createViewerStore(paths.viewers, os, {
@@ -212,6 +214,7 @@ async function setUp(
     keys,
     viewers,
     relay: address,
+    shown: createAccessShownStore(paths.shown, os),
     people: peopleNow,
     sessions: options.sessions ?? (() => Promise.resolve([])),
     connect: (to, _signer, asker) => {
@@ -474,6 +477,106 @@ describe('when each viewer’s phone fetched check-ins (KV-311, T1)', () => {
     await t.sharing.relayToSend()
     // One client each, however often it is asked for.
     expect([...t.r.askers].sort()).toEqual(['outbox', 'page', 'pairing', 'removal'])
+  })
+})
+
+describe('showing the person who can see their check-ins, unasked (KV-313)', () => {
+  const FOUR_WEEKS = 28 * 24 * 60 * 60 * 1000
+
+  /** Ana, let in at `approved`, on the real clock the list dates its viewers by. */
+  async function withAna(sessions?: (id: string) => Promise<readonly SessionRecord[]>) {
+    const t = await enrolled({ sessions })
+    const added = await t.viewers.add({ personId: PERSON, viewer: phone(1), name: 'Ana', painNote: false }, YES)
+    if (!added.ok) throw new Error('not added')
+    const { approvedAt } = await t.viewers.confirm(added.viewer.shareId)
+    const approved = Date.parse(approvedAt)
+    t.clock.at = approved
+    return { ...t, approved }
+  }
+
+  /** Check-ins of the person's, taken at these times. */
+  const taken = (...at: number[]): SessionRecord[] =>
+    at.map((a, i) => ({
+      ...session({ id: `s-${String(i)}`, capturedAt: new Date(a).toISOString() }),
+      personId: PERSON,
+    }))
+
+  it('is due four weeks after someone was let in, and four weeks after it was last shown', async () => {
+    let records: SessionRecord[] = []
+    const t = await withAna(() => Promise.resolve(records))
+    const offer = async () => {
+      const access = await t.sharing.access()
+      return access.known ? access.offers : null
+    }
+    const from = t.approved + FOUR_WEEKS
+    expect(await offer()).toEqual([
+      { personId: PERSON, last: null, next: new Date(from).toISOString(), due: false, show: false },
+    ])
+    t.clock.at = from - 1
+    expect(await offer()).toMatchObject([{ due: false }])
+    t.clock.at = from
+    expect(await offer()).toMatchObject([{ due: true, show: false }])
+
+    // Told of a showing before any check-in, as a page saying it on every start would tell
+    // it, main keeps nothing (review of #314).
+    await t.sharing.accessShown(PERSON)
+    expect(await offer()).toMatchObject([{ last: null, due: true }])
+    // The latest counts, wherever it is in the list.
+    records = taken(from, from - FOUR_WEEKS)
+    expect(await offer()).toMatchObject([{ due: true, show: true }])
+
+    await t.sharing.accessShown(PERSON)
+    const at = new Date(from).toISOString()
+    expect(await offer()).toEqual([
+      { personId: PERSON, last: at, next: new Date(from + FOUR_WEEKS).toISOString(), due: false, show: false },
+    ])
+    // Nor does saying it again, with check-ins in between, put the next one off.
+    t.clock.at = from + FOUR_WEEKS - 1
+    records = taken(t.clock.at)
+    await t.sharing.accessShown(PERSON)
+    expect(await offer()).toMatchObject([{ last: at, due: false }])
+    t.clock.at = from + FOUR_WEEKS
+    expect(await offer()).toMatchObject([{ last: at, due: true }])
+  })
+
+  it('reads the history only once it is due, and answers who has access when that will not open', async () => {
+    const sessions = vi.fn(() => Promise.reject(new Error('will not open')))
+    const t = await withAna(sessions)
+    sessions.mockClear()
+    await t.sharing.access()
+    expect(sessions).not.toHaveBeenCalled()
+    t.clock.at = t.approved + FOUR_WEEKS
+    expect(await t.sharing.access()).toMatchObject({
+      known: true,
+      viewers: [{ name: 'Ana' }],
+      offers: [{ due: true, show: false }],
+    })
+    await expect(t.sharing.accessShown(PERSON)).rejects.toThrow('will not open')
+    expect(await exists(t.paths.shown)).toBe(false)
+  })
+
+  it('asks the relay nothing, so a check-in never waits for it', async () => {
+    const t = await withAna(() => Promise.resolve(taken(Date.now() + 2 * FOUR_WEEKS)))
+    t.clock.at = t.approved + FOUR_WEEKS
+    t.r.asks = []
+    await t.sharing.access()
+    await t.sharing.accessShown(PERSON)
+    expect(await exists(t.paths.shown)).toBe(true)
+    expect(t.r.asks).toEqual([])
+  })
+
+  it('keeps nothing for someone nobody is listed for', async () => {
+    const t = await withAna()
+    await t.sharing.accessShown(SECOND)
+    expect(await exists(t.paths.shown)).toBe(false)
+  })
+
+  it('throws, keeping nothing, while who is listed cannot be told', async () => {
+    const t = await withAna()
+    await writeFile(t.paths.viewers, 'nonsense')
+    const again = await setUp({ dir: join(t.paths.viewers, '..'), os: t.os })
+    await expect(again.sharing.accessShown(PERSON)).rejects.toThrow(/cannot tell who has access/)
+    expect(await exists(t.paths.shown)).toBe(false)
   })
 })
 
@@ -856,6 +959,7 @@ describe('a pairing, and the viewer it keeps (KV-286’s order)', () => {
           ending: false,
         },
       ],
+      offers: [{ personId: PERSON, last: null, next: expect.any(String), due: expect.any(Boolean), show: expect.any(Boolean) }],
     })
   })
 })
@@ -970,7 +1074,7 @@ describe('calls that wait on the relay (review of #291)', () => {
       t.sharing.access(),
       new Promise((r) => setTimeout(() => r('waited'), 200)),
     ])
-    expect(now).toEqual({ known: true, viewers: [] })
+    expect(now).toEqual({ known: true, viewers: [], offers: [] })
     expect(t.sharing.pairing()).toEqual({ step: 'none' })
     relay.release()
     await waiting
@@ -1055,7 +1159,7 @@ describe('removing a viewer (KV-300, #45)', () => {
     expect(t.asked.at(-1)).toEqual({ kind: 'removal', person: 'Pat', viewer: 'Ana' })
     expect(t.r.ended).toEqual([phone(1).key])
     expect(t.r.holds).toEqual([])
-    expect(await t.sharing.access()).toEqual({ known: true, viewers: [] })
+    expect(await t.sharing.access()).toEqual({ known: true, viewers: [], offers: [] })
   })
 
   it('keeps them as being removed, never sent to, when the relay does not answer, and finishes at the next status', async () => {
@@ -1071,7 +1175,7 @@ describe('removing a viewer (KV-300, #45)', () => {
     t.r.ends = 'ended'
     expect(await t.sharing.status()).toEqual({ step: 'ready', address: RELAY })
     expect(t.r.ended).toEqual([phone(1).key, phone(1).key])
-    expect(await t.sharing.access()).toEqual({ known: true, viewers: [] })
+    expect(await t.sharing.access()).toEqual({ known: true, viewers: [], offers: [] })
   })
 
   it('takes one being removed off the list once the relay no longer holds them, asking it nothing more', async () => {

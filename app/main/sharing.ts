@@ -5,15 +5,17 @@ import type {
   AccessNow,
   ApproveResult,
   FetchedNow,
+  ForgetResult,
   KeptViewer,
+  OfferShown,
   PairingResult,
   PairingShown,
   RemoveResult,
-  ForgetResult,
   SetUpResult,
   SharingStatus,
 } from '../shared/sharing'
 import { dayOf, PAIRING_CLOSES } from '../shared/sharing'
+import { type AccessShownStore, offersIn } from './access-shown'
 import type { DeviceKeyStore, DeviceKeysStatus } from './device-keys'
 import {
   createDevicePairing,
@@ -76,6 +78,8 @@ export interface SharingOptions {
   keys: DeviceKeyStore
   viewers: ViewerStore
   relay: RelayAddressStore
+  /** When each person was last shown who can see their check-ins (KV-313). */
+  shown: AccessShownStore
   /** The people who take readings here, never the demo: the history's `people()`. */
   people(): Promise<ReadonlyArray<{ id: string; name: string | null }>>
   /**
@@ -126,8 +130,19 @@ export interface Sharing {
   setRelay(typed: unknown, confirm: Confirm): Promise<SetUpResult>
   /** Enrols this computer with the household's one-time token. */
   enrol(token: unknown): Promise<SetUpResult>
-  /** Who has access: the confirmed viewers, or that this computer cannot tell. */
+  /**
+   * Who has access: the confirmed viewers, or that this computer cannot tell. With when each
+   * person was last shown it, and whether it is due to be shown them again (KV-313).
+   */
   access(): Promise<AccessNow>
+  /**
+   * That `personId` has been shown who can see their check-ins (KV-313), now. Kept only if
+   * it was to be shown them now, by main's own reckoning and not the page's (`show`, review
+   * of #314), and never for someone nobody is listed for. Throws when it could not be kept,
+   * or who is listed or when they last checked in cannot be told: the list is then shown
+   * again after their next check-in.
+   */
+  accessShown(personId: string): Promise<void>
   /**
    * When each viewer's phone fetched check-ins (KV-311), read from the relay and never
    * written here: it is the most revealing record there is (#36). Gated as removing is, on
@@ -296,7 +311,7 @@ type Local =
   | { ready: true; address: string; signer: DeviceSigner }
 
 export function createSharing(options: SharingOptions): Sharing {
-  const { keys, viewers, relay, people, sessions, connect } = options
+  const { keys, viewers, relay, people, sessions, connect, shown: dates } = options
   const now = options.now ?? Date.now
   const pair = options.pair ?? ((client: RelayClient) => createDevicePairing({ client }))
   const queue = createCallQueue(MOST_CALLS_WAITING)
@@ -307,6 +322,34 @@ export function createSharing(options: SharingOptions): Sharing {
    * those would otherwise pile up and then run one after another.
    */
   let shareable: { kind: 'status' | 'poll'; answer: Promise<unknown> } | null = null
+
+  /** When this person's latest check-in was taken, or null for none. Throws if it cannot be read. */
+  const latestCheckIn = async (personId: string): Promise<string | null> =>
+    (await sessions(personId)).reduce<string | null>(
+      (latest, { capturedAt: at }) =>
+        latest === null || Date.parse(at) > Date.parse(latest) ? at : latest,
+      null,
+    )
+
+  /**
+   * Where showing each person on `list` stands. The history is read only for someone the
+   * list is due for. One that cannot be read leaves them due and not yet shown, and who has
+   * access is still answered: removing someone needs only the list (KV-300).
+   */
+  const offers = async (list: readonly ApprovedViewer[]): Promise<OfferShown[]> => {
+    const last = await dates.read()
+    const at = now()
+    const latest = new Map<string, string | null>()
+    for (const { personId, due } of offersIn(list, last, () => null, at)) {
+      if (!due) continue
+      try {
+        latest.set(personId, await latestCheckIn(personId))
+      } catch (err) {
+        console.error('The history could not be read, so the list of who has access waits.', err)
+      }
+    }
+    return offersIn(list, last, (id) => latest.get(id) ?? null, at)
+  }
 
   /** One call at a time: settling the list never runs beside a confirmation. */
   const exclusive = <T>(work: () => Promise<T>): Promise<T> => {
@@ -707,8 +750,18 @@ export function createSharing(options: SharingOptions): Sharing {
             approvedAt,
             ending: ending !== null,
           })),
+          // Nobody listed, nothing to show anyone: the file is not read.
+          offers: list.length === 0 ? [] : await offers(list),
         }
       })(),
+
+    accessShown: async (personId) => {
+      const v = await viewers.load()
+      const list = viewers.list()
+      if (list === null) throw new Error(viewersWords(v))
+      if (!list.some((x) => x.personId === personId)) return
+      await dates.mark(personId, new Date(now()), list, await latestCheckIn(personId))
+    },
 
     pairing: () => (current === null ? { step: 'none' } : shown(current.pairing.state(), keptAs)),
 

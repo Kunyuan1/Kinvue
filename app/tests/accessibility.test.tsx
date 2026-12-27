@@ -7,7 +7,7 @@ import type { CaptureFailure } from '@kinvue/core/capture/failure'
 import CaptureScreen, { COUNTDOWN_ANNOUNCE_DELAY_MS } from '@renderer/components/CaptureScreen'
 import QuestionFlow from '@renderer/components/QuestionFlow'
 import WhoIsReading from '@renderer/components/WhoIsReading'
-import { PERSON_PRIMARY } from '@renderer/components/person'
+import { PERSON_BUTTON, PERSON_PRIMARY } from '@renderer/components/person'
 import { expectPersonSized } from './person-sized'
 
 /**
@@ -73,8 +73,8 @@ describe('the theme’s contrast (KV-20)', () => {
     expect(STYLES).toMatch(/:focus-visible\s*\{[^}]*outline:\s*3px solid var\(--color-focus\)/)
   })
 
-  it('keeps Finish readable while it says Saving…, at half opacity (review of #196)', () => {
-    // `disabled:opacity-50` on PERSON_PRIMARY. A hex token cannot show this:
+  it('keeps a disabled control readable, at half opacity (review of #196, #314)', () => {
+    // `disabled:opacity-50`: Finish while it says Saving…, Remove while one is asked about. A hex token cannot show this:
     // the text is drawn half-transparent over whatever surface it sits on.
     const blend = (fg: string, bg: string, alpha: number): string =>
       '#' +
@@ -86,7 +86,9 @@ describe('the theme’s contrast (KV-20)', () => {
             .padStart(2, '0')
         })
         .join('')
-    expect(PERSON_PRIMARY).toMatch(/\bdisabled:opacity-50\b/)
+    for (const control of [PERSON_PRIMARY, PERSON_BUTTON]) {
+      expect(control).toMatch(/\bdisabled:opacity-50\b/)
+    }
     for (const surface of surfaces) {
       const faded = blend(token('ink'), token(surface), 0.5)
       expect(contrast(faded, token(surface)), surface).toBeGreaterThanOrEqual(4.5)
