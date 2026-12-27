@@ -44,6 +44,11 @@ const ANY_COMMITMENT = 'c'.repeat(64)
  * address read only from a seal under the operating system's own key, in
  * `app/tests/relay-address.test.ts`; `https://` or loopback by number, in
  * `app/tests/relay-client.test.ts`. A row changed without its rule is for review to catch.
+ * Likewise the rules KV-308 added to T4, T8, T12 and T13: the device's own asking intervals,
+ * a deletion taken out only before it was offered, and nothing offered changed, in
+ * `app/tests/outbox-send.test.ts` and `app/tests/outbox.test.ts`; the screen's pairing poll
+ * (`POLL_MS`), in `app/tests/sharing-screen.test.tsx`; the sender given its relay client and
+ * seals in main, in `app/tests/outbox-fill.test.ts`, which pins the wiring.
  */
 
 const ROOT = join(__dirname, '..', '..')
@@ -88,14 +93,18 @@ describe('the threat model (KV-36), revisited against the relay (KV-233)', () =>
   })
 
   it('says when it was last revisited, and before what it is revisited next', () => {
-    expect(section).toMatch(/\*\*Revisited\s+\d{4}-\d{2}-\d{2} \(KV-233\) against the relay as built\*\*/)
+    expect(section).toMatch(/\*\*Revisited\s+\d{4}-\d{2}-\d{2}\s+\(KV-233\)\s+against\s+the\s+relay\s+as\s+built\*\*/)
     // And against the check-in device's half, before #40's screen pairs a real viewer (KV-292).
     expect(section).toMatch(
-      /\*\*Revisited again\s+\d{4}-\d{2}-\d{2} \(KV-292\) against the check-in device's half as\s+built\*\*/,
+      /\*\*Revisited\s+again\s+\d{4}-\d{2}-\d{2}\s+\(KV-292\)\s+against\s+the\s+check-in\s+device's\s+half\s+as\s+built\*\*/,
     )
+    // And against #40's screen and #41's outbox, before sharing ships (KV-308).
     expect(section).toMatch(
-      /\*\*Revisit it next once #40's screen and #41's outbox are built, before\s+either ships\*\*/,
+      /\*\*Revisited\s+a\s+third\s+time\s+\d{4}-\d{2}-\d{2}\s+\(KV-308\)\s+against\s+#40's\s+screen\s+and\s+#41's\s+outbox\s+as\s+built\*\*/,
     )
+    expect(section).toMatch(/\*\*Revisit\s+it\s+next\s+once\s+#42's\s+caregiver\s+client\s+is\s+built,\s+before\s+it\s+ships\*\*/)
+    // The trigger it replaces, met by KV-308, is not left standing beside it.
+    expect(section).not.toMatch(/Revisit\s+it\s+next\s+once\s+#40's\s+screen/)
   })
 
   it("states the relay's own numbers", () => {
@@ -114,6 +123,8 @@ describe('the threat model (KV-36), revisited against the relay (KV-233)', () =>
       `at most ${String(ENVELOPE_RETENTION_MS / DAY_MS)} days of arrivals and ` +
         `${String(DELIVERY_RETENTION_MS / DAY_MS)} of fetches`,
     )
+    // The device seals again a day before the relay would drop it (KV-304, review of #309).
+    expect(row('T13')).toContain(`One waiting ${String(ENVELOPE_RETENTION_MS / DAY_MS - 1)} days is sealed again`)
   })
 })
 
