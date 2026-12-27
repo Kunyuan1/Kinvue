@@ -16,10 +16,12 @@ import {
   listening,
   pairingValue,
   receiveKey,
+  sealed,
 } from '../../relay/tests/helpers'
 import { createDevicePairing, type DevicePairing, REVEAL_WAIT_MS } from '../main/device-pairing'
+import { fetchedIn } from '../main/fetched'
 import { type DeviceSecrets, publicKeys, signRequest } from '../main/envelope-seal'
-import { createRelayClient, createRelayTransport } from '../main/relay-client'
+import { createRelayClient, createRelayTransport, type RelayClient } from '../main/relay-client'
 
 /**
  * The device's half of a pairing (KV-283) against the real relay, with a viewer's side
@@ -51,7 +53,7 @@ async function device(
   deviceClock = { at: clock },
   /** Whether the confirmation's answer is lost on its way back, after the relay acted on it. */
   loseConfirm = false,
-): Promise<{ pairing: DevicePairing; keys: Keys }> {
+): Promise<{ pairing: DevicePairing; keys: Keys; client: RelayClient }> {
   const secrets: DeviceSecrets = {
     signSeed: new Uint8Array(randomBytes(32)),
     receiveSecret: new Uint8Array(randomBytes(32)),
@@ -74,6 +76,7 @@ async function device(
   return {
     pairing: createDevicePairing({ client, now: () => deviceClock.at }),
     keys: await publicKeys(secrets),
+    client,
   }
 }
 
@@ -141,6 +144,40 @@ describe('a pairing against the relay', () => {
     expect(await pairing.confirm()).toEqual({ step: 'confirmed', viewer: keysOf(v) })
     const mailbox = await call(base, v.who, { method: 'GET', path: ROUTES.envelopes, at: clock })
     expect(mailbox.status).toBe(200)
+  })
+
+  it('then reads when the phone fetched something new, and only that, though it never says so (KV-311)', async () => {
+    const { pairing, client } = await device()
+    await pairing.open()
+    const id = idOf(pairing)
+    const v = viewer()
+    await joinAs(v, id)
+    await pairing.poll()
+    await joinAs(v, id)
+    await revealAs(v.who, id, v.value)
+    await pairing.poll()
+    await pairing.confirm()
+    const times = async (): Promise<number[] | undefined> =>
+      fetchedIn(await client.deliveries(), clock)?.get(v.who.key)
+    const fetchAs = () => call(base, v.who, { method: 'GET', path: ROUTES.envelopes, at: clock })
+    const post = (stream: number) =>
+      client.postEnvelopes([{ viewer: v.who.key, stream, sealed: sealed(`s${stream}`) }])
+
+    // Nothing sent, then sent and not fetched: no time for either.
+    await fetchAs()
+    expect((await post(1))?.status).toBe(200)
+    expect(await times()).toEqual([])
+    const first = (clock += 60_000)
+    await fetchAs()
+    expect(await times()).toEqual([first])
+    // The same envelope again, never acknowledged, is one fetch; a new one is another.
+    clock += 60_000
+    await fetchAs()
+    expect(await times()).toEqual([first])
+    await post(2)
+    const second = (clock += 60_000)
+    await fetchAs()
+    expect(await times()).toEqual([first, second])
   })
 
   it('reads a confirmation whose answer was lost as confirmed, on the next poll (review of #285)', async () => {

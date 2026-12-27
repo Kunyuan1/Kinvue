@@ -286,6 +286,8 @@ export function createRelayTransport(options: {
   /** This computer's clock, in milliseconds. */
   now?: () => number
   timeoutMs?: number
+  /** Waited on before each request is signed and sent: how often it may ask (`ask-limit.ts`). */
+  turn?: () => Promise<void>
 }): RelayTransport {
   const problem = addressProblem(options.address)
   if (problem !== null) throw new Error(problem)
@@ -310,6 +312,8 @@ export function createRelayTransport(options: {
     const target = url.pathname + url.search
     const text = body === undefined ? '' : JSON.stringify(body)
     const bodyHash = sha256Hex(Buffer.from(text, 'utf8'))
+    // Before the time is taken, so a request that waited is not signed with an old one.
+    await options.turn?.()
     const at = now()
     const nonce = randomBytes(16).toString('base64url')
     const signature = await signer.sign({ method, path: target, at, nonce, bodyHash })

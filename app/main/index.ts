@@ -48,6 +48,7 @@ import { createOutboxStore } from "./outbox";
 import { createOutboxFiller, tellingOnChange } from "./outbox-fill";
 import { createOutboxSender, deliveryOf } from "./outbox-send";
 import { createRelayAddressStore } from "./relay-address";
+import { createAskLimit, OUTBOX_ASKS, PAGE_ASKS } from "./ask-limit";
 import { createRelayClient, createRelayTransport } from "./relay-client";
 import {
   answerFor,
@@ -72,6 +73,7 @@ import type { Protection } from "../shared/protection";
 import { namedResult, shown, type NamedResult, type PeopleNow } from "../shared/people";
 import type {
   AccessNow,
+  FetchedNow,
   ApproveResult,
   CheckInDelivery,
   RemoveResult,
@@ -821,6 +823,7 @@ function registerIpc(
   );
   handle("sharing:enrol", (_e, token: unknown): Promise<SetUpResult> => sharing.enrol(token));
   handle("sharing:access", (): Promise<AccessNow> => sharing.access());
+  handle("sharing:fetched", (): Promise<FetchedNow> => sharing.fetched());
   handle("sharing:pairing", (): PairingShown => sharing.pairing());
   handle("sharing:openPairing", (): Promise<PairingResult> => sharing.open());
   handle("sharing:pollPairing", (): Promise<PairingResult> => sharing.poll());
@@ -1020,13 +1023,17 @@ app.whenReady().then(async () => {
   const relayAddress = createRelayAddressStore(join(userData, "relay.json"), cipher);
   // Not read here (review of #291): each sharing call reads what it needs, so nothing
   // waits on a store, or on the operating system's key, before the window opens.
+  // KV-311. How often each may ask the relay, whatever the page does (#36's T4). Made
+  // once, here, so changing the relay's address does not start the allowance again.
+  const limits = { page: createAskLimit(PAGE_ASKS), outbox: createAskLimit(OUTBOX_ASKS) };
   const sharing = createSharing({
     keys: deviceKeys,
     viewers,
     relay: relayAddress,
     people: () => store.people(),
     sessions: (personId) => store.list(personId),
-    connect: (address, signer) => createRelayClient(createRelayTransport({ address, signer })),
+    connect: (address, signer, asker) =>
+      createRelayClient(createRelayTransport({ address, signer, turn: () => limits[asker].turn() })),
   });
 
   registerIpc(store, protection, keys, sharing, { changed, delivery });

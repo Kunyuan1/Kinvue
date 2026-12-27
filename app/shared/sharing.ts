@@ -1,4 +1,5 @@
 import type { NameProblem } from '@kinvue/core/session/people'
+import { DELIVERY_RETENTION_MS, MAX_DELIVERIES_KEPT_PER_VIEWER } from '@kinvue/core/sync/protocol'
 import { knownZone } from '@kinvue/core/session/time'
 
 /**
@@ -41,6 +42,73 @@ export interface ViewerShown {
  * it cannot, which would say nobody has access when nobody can say who does (KV-286).
  */
 export type AccessNow = { known: true; viewers: ViewerShown[] } | { known: false; words: string }
+
+/** When one viewer's phone fetched check-ins, as the relay recorded it (KV-311). */
+export interface FetchedShown {
+  shareId: string
+  /** Oldest first, inside the relay's window; null when the relay did not list them. */
+  times: number[] | null
+  /** Whether the relay may have dropped older times: it keeps only its newest. */
+  mayBeCut: boolean
+}
+
+/**
+ * When each viewer's phone fetched check-ins, from the relay's record and never from what
+ * a phone reports, or that it is not known. Never an empty list in place of not known,
+ * which would say nobody fetched anything (#36's T1).
+ */
+export type FetchedNow =
+  | { known: true; readAt: number; viewers: FetchedShown[] }
+  | { known: false; words: string }
+
+const WINDOW_DAYS = DELIVERY_RETENTION_MS / (24 * 60 * 60 * 1000)
+
+const dayAt = (at: number): string =>
+  new Date(at).toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' })
+const timeAt = (at: number): string =>
+  new Date(at).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })
+
+/**
+ * The line under a viewer: when their phone last fetched something. "Fetched", which is
+ * what the relay records (#224): not "looked", since it cannot see the app being opened,
+ * nor "collected", which the dashboard uses for what the phone itself acknowledges.
+ */
+export function fetchedLine(name: string, { times }: Pick<FetchedShown, 'times'>): string {
+  if (times === null) {
+    return `The relay did not list ${name}'s phone, so when it last fetched check-ins is not known.`
+  }
+  const last = times.at(-1)
+  return last === undefined
+    ? `The relay has no record of ${name}'s phone fetching check-ins in the last ${String(WINDOW_DAYS)} days.`
+    : `${name}'s phone last fetched check-ins on ${dayAt(last)} at ${timeAt(last)}.`
+}
+
+/** Every time, newest first, one line for each day here. */
+export function fetchedDays(times: readonly number[]): string[] {
+  const days: { day: string; at: string[] }[] = []
+  for (const t of [...times].reverse()) {
+    const day = dayAt(t)
+    const same = days.at(-1)
+    if (same?.day === day) same.at.push(timeAt(t))
+    else days.push({ day, at: [timeAt(t)] })
+  }
+  return days.map(({ day, at }) => `${day}: ${at.join(', ')}`)
+}
+
+/** What the list of a viewer's times is called, and how many are in it. */
+export const fetchedTitle = (name: string, times: readonly number[]): string =>
+  `Each time ${name}'s phone fetched check-ins in the last ${String(WINDOW_DAYS)} days (${String(times.length)})`
+
+export const FETCHED_CUT =
+  `The relay keeps only the latest ${String(MAX_DELIVERIES_KEPT_PER_VIEWER)} times, so there ` +
+  'may be earlier ones.'
+
+/** What the times are and are not (#224, #36's T1), said once under the list. */
+export const FETCHED_MEANS =
+  "These times are the relay's own record, not something a phone reports. Each is when a " +
+  'phone fetched something the relay had not given it before. They do not show how often ' +
+  'anyone opened the app, one can be for check-ins the phone already had, and one can be ' +
+  'a little off. If someone on this list runs the relay, they could change what it says.'
 
 /**
  * The viewer kept for a pairing, as main keeps them: the name once it has passed

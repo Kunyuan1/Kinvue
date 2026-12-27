@@ -105,6 +105,30 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
+describe('waiting its turn (KV-311)', () => {
+  it('waits before the request is timed and signed, so one held back is not signed late', async () => {
+    const keys = secrets()
+    const { fetch, sent } = standIn(empty(200))
+    let at = 1000
+    let go = (): void => undefined
+    const transport = createRelayTransport({
+      address: ADDRESS,
+      signer: signerOf(keys),
+      fetch,
+      now: () => at,
+      turn: () => new Promise((done) => (go = done)),
+    })
+    const asked = transport.request('GET', ROUTES.deliveries)
+    await new Promise((done) => setTimeout(done, 0))
+    expect(sent).toEqual([])
+    at = 900_000
+    go()
+    await asked
+    expect(sent).toHaveLength(1)
+    expect(headersOf(sent[0] as Sent)[HEADERS.at]).toBe('900000')
+  })
+})
+
 describe('the relay address', () => {
   it.each([
     'https://relay.example',

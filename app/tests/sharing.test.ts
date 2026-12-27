@@ -48,6 +48,7 @@ const phone = (n: number): Keys => ({ key: keyOf(2 * n), receiveKey: keyOf(2 * n
 const PERSON = '4f1c2a7e-9b3d-4e5f-8a6b-1c2d3e4f5a6b'
 const SECOND = '9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d'
 const RELAY = 'https://relay.example'
+const NOW = Date.UTC(2026, 11, 27, 12)
 /** The viewer store's question, answered yes, for a viewer kept directly. */
 const YES = (): Promise<Consent> => Promise.resolve({ from: null })
 
@@ -58,8 +59,12 @@ function relay() {
     enrolment: { outcome: 'enrolled' } as Enrolment,
     /** The viewers it holds, by signing key; null for no answer. */
     holds: [] as string[] | null,
+    /** When it recorded each viewer fetching, by signing key; none unless given (KV-311). */
+    fetches: {} as Record<string, unknown>,
     deliveriesAsked: 0,
     connected: [] as string[],
+    /** Who each client was made for: the page, or the outbox (KV-311). */
+    askers: [] as string[],
     /** Held until this settles, as a slow relay would be; null to answer at once. */
     slow: null as Promise<void> | null,
     /**
@@ -80,7 +85,7 @@ function relay() {
       return Promise.resolve({ status: 401, body: { error: REFUSED.notEnrolled } })
     }
     if (r.enrolled === null || r.holds === null) return Promise.resolve(null)
-    return Promise.resolve({ status: 200, body: { viewers: r.holds.map((viewer) => ({ viewer })) } })
+    return Promise.resolve({ status: 200, body: { viewers: r.holds.map((viewer) => ({ viewer, fetchedAt: r.fetches[viewer] ?? [] })) } })
   }
   const client = (address: string): RelayClient => ({
     address,
@@ -199,11 +204,13 @@ async function setUp(
     relay: address,
     people: peopleNow,
     sessions: options.sessions ?? (() => Promise.resolve([])),
-    connect: (to) => {
+    connect: (to, _signer, asker) => {
       r.connected.push(to)
+      r.askers.push(asker)
       return client(to)
     },
     pair: () => pair,
+    now: () => NOW,
   })
   // KV-296. What the dialog main draws was asked, and how the person answers: yes, unless a
   // test says otherwise. A test can still pass a `confirm` of its own.
@@ -284,6 +291,117 @@ describe('the relay the outbox posts to (KV-304)', () => {
     const t = await enrolled({ people })
     opens = false
     expect(addressOf(await t.sharing.relayToSend())).toBe(RELAY)
+  })
+})
+
+describe('when each viewer’s phone fetched check-ins (KV-311, T1)', () => {
+  /** Ana and Ben, confirmed, and held at the relay. */
+  async function withTwo(options: Parameters<typeof setUp>[0] = {}) {
+    const t = await enrolled(options)
+    const ids: string[] = []
+    for (const [n, name] of [[1, 'Ana'], [2, 'Ben']] as const) {
+      const added = await t.viewers.add({ personId: PERSON, viewer: phone(n), name, painNote: false }, YES)
+      if (!added.ok) throw new Error('not added')
+      ids.push((await t.viewers.confirm(added.viewer.shareId)).shareId)
+    }
+    t.r.holds = [phone(1).key, phone(2).key]
+    return { ...t, ana: ids[0] as string, ben: ids[1] as string }
+  }
+
+  it('gives each viewer their own times, as the relay has them, and never a key', async () => {
+    const t = await withTwo()
+    t.r.fetches = { [phone(1).key]: [NOW - 5000, NOW - 1000] }
+    const now = await t.sharing.fetched()
+    expect(now).toEqual({
+      known: true,
+      readAt: NOW,
+      viewers: [
+        { shareId: t.ana, times: [NOW - 5000, NOW - 1000], mayBeCut: false },
+        { shareId: t.ben, times: [], mayBeCut: false },
+      ],
+    })
+    expect(JSON.stringify(now)).not.toContain(phone(1).key)
+  })
+
+  it('says a list as long as the relay keeps may have been cut', async () => {
+    const t = await withTwo()
+    t.r.fetches = { [phone(1).key]: Array.from({ length: 256 }, (_, i) => NOW - i) }
+    expect(await t.sharing.fetched()).toMatchObject({ viewers: [{ mayBeCut: true }, { mayBeCut: false }] })
+  })
+
+  it('says not known for a viewer the relay does not list, never that they fetched nothing', async () => {
+    const t = await withTwo()
+    t.r.holds = [phone(1).key]
+    expect(await t.sharing.fetched()).toMatchObject({
+      known: true,
+      viewers: [{ shareId: t.ana, times: [] }, { shareId: t.ben, times: null }],
+    })
+  })
+
+  it.each([
+    ['does not answer', (r: { enrolled: boolean | null }) => (r.enrolled = null)],
+    ['does not know this computer', (r: { enrolled: boolean | null }) => (r.enrolled = false)],
+    [
+      'gives times that cannot be read',
+      (r: { fetches: Record<string, unknown> }) => (r.fetches = { [phone(2).key]: 'never' }),
+    ],
+  ] as const)('says it is not known when the relay %s', async (_, breaks) => {
+    const t = await withTwo()
+    breaks(t.r as never)
+    expect(await t.sharing.fetched()).toMatchObject({ known: false, words: expect.stringMatching(/not known here/) })
+  })
+
+  it('is told with a second person here, as removing is: who to remove is what it is for', async () => {
+    const people = [PERSON]
+    const t = await withTwo({ people })
+    people.push(SECOND)
+    expect(await t.sharing.status()).toMatchObject({ step: 'not-offered' })
+    expect(await t.sharing.fetched()).toMatchObject({ known: true, viewers: [{}, {}] })
+  })
+
+  it('says why when the list itself will not open, and asks the relay nothing', async () => {
+    const t = await withTwo()
+    await writeFile(t.paths.viewers, 'not a list')
+    const u = await setUp({ dir: dirname(t.paths.viewers) })
+    const access = await u.sharing.access()
+    expect(access.known).toBe(false)
+    expect(await u.sharing.fetched()).toEqual(access)
+    expect(u.r.deliveriesAsked).toBe(0)
+  })
+
+  it('asks the relay nothing while nobody has access', async () => {
+    const t = await enrolled()
+    const before = t.r.deliveriesAsked
+    expect(await t.sharing.fetched()).toEqual({ known: true, readAt: NOW, viewers: [] })
+    expect(t.r.deliveriesAsked).toBe(before)
+  })
+
+  it('asks once for everyone who asks meanwhile, and again after', async () => {
+    const t = await withTwo()
+    const before = t.r.deliveriesAsked
+    await Promise.all([t.sharing.fetched(), t.sharing.fetched(), t.sharing.fetched()])
+    expect(t.r.deliveriesAsked).toBe(before + 1)
+    await t.sharing.fetched()
+    expect(t.r.deliveriesAsked).toBe(before + 2)
+  })
+
+  it('does not hold up a removal while the relay is slow to say', async () => {
+    const t = await withTwo()
+    let answer = (): void => undefined
+    t.r.slow = new Promise((done) => (answer = done))
+    const asking = t.sharing.fetched()
+    expect(await t.sharing.remove(t.ana)).toEqual({ ok: true, ended: true })
+    answer()
+    await asking
+  })
+
+  it('asks as the page, and the outbox as itself, so neither spends the other’s limit', async () => {
+    const t = await withTwo()
+    await t.sharing.fetched()
+    expect(new Set(t.r.askers)).toEqual(new Set(['page']))
+    await t.sharing.relayToSend()
+    await t.sharing.relayToSend()
+    expect(t.r.askers.filter((a) => a === 'outbox')).toHaveLength(1)
   })
 })
 

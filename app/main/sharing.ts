@@ -4,6 +4,7 @@ import { isObject, type Keys } from '@kinvue/core/sync/protocol'
 import type {
   AccessNow,
   ApproveResult,
+  FetchedNow,
   KeptViewer,
   PairingResult,
   PairingShown,
@@ -22,6 +23,7 @@ import {
 } from './device-pairing'
 import { APPROVAL_PROBLEM, type ApprovedViewer, type ViewerStore, type ViewersStatus } from './device-viewers'
 import type { DeviceSigner } from './envelope-seal'
+import { fetchedIn, mayBeCut } from './fetched'
 import { oneAtATime } from './one-at-a-time'
 import type { RelayAddressStatus, RelayAddressStore } from './relay-address'
 import { addressProblem, enrolledBy, enrolWords, type RelayAnswer, type RelayClient } from './relay-client'
@@ -81,11 +83,19 @@ export interface SharingOptions {
    * viewer's history would begin, which main's dialog states (review of #299).
    */
   sessions(personId: string): Promise<readonly SessionRecord[]>
-  /** A client for the relay at `address`, signing with `signer`. */
-  connect(address: string, signer: DeviceSigner): RelayClient
+  /**
+   * A client for the relay at `address`, signing with `signer`, for what the page asks or
+   * for the outbox: each is held to its own limit on how often it asks (KV-311).
+   */
+  connect(address: string, signer: DeviceSigner, asker: Asker): RelayClient
   /** A pairing over `client`; `createDevicePairing` unless a test stands one in. */
   pair?(client: RelayClient): DevicePairing
+  /** This computer's clock, in milliseconds. */
+  now?(): number
 }
+
+/** Who a request to the relay is for: something the page asked, or the outbox's sending. */
+export type Asker = 'page' | 'outbox'
 
 export interface Sharing {
   /** Where sharing stands. Asks the relay once one is set up, and settles pending viewers. */
@@ -99,6 +109,13 @@ export interface Sharing {
   enrol(token: unknown): Promise<SetUpResult>
   /** Who has access: the confirmed viewers, or that this computer cannot tell. */
   access(): Promise<AccessNow>
+  /**
+   * When each viewer's phone fetched check-ins (KV-311), read from the relay now and kept
+   * nowhere here: it is the most revealing record there is (#36). Gated as removing is, on
+   * the list, the keys and an address, since who to remove is what it is for (T1). Asked
+   * again while the relay is being asked, it is the same answer.
+   */
+  fetched(): Promise<FetchedNow>
   /** The pairing as it stands, asking nothing. */
   pairing(): PairingShown
   /** Opens a pairing, where sharing is ready here. */
@@ -195,6 +212,11 @@ const RELAY_HELD =
   'The relay cannot be changed while anyone has access from this computer, or is being ' +
   'removed: they are viewers at the relay it has now. Remove them first, under Who has access.'
 
+/** The relay not asked, not answering, or not saying it: never told as nobody fetching. */
+const FETCHED_UNKNOWN =
+  "The relay could not say just now when each phone last fetched check-ins, so it is not " +
+  'known here.'
+
 const NO_CODE = 'There is no code to compare yet. Wait for the phone to show one.'
 
 const NOT_ENDING =
@@ -255,6 +277,7 @@ type Local =
 
 export function createSharing(options: SharingOptions): Sharing {
   const { keys, viewers, relay, people, sessions, connect } = options
+  const now = options.now ?? Date.now
   const pair = options.pair ?? ((client: RelayClient) => createDevicePairing({ client }))
   const queue = oneAtATime()
   /**
@@ -283,6 +306,10 @@ export function createSharing(options: SharingOptions): Sharing {
 
   /** The client for the address kept, made once for it: the pairing it holds lives on it. */
   let current: { address: string; client: RelayClient; pairing: DevicePairing } | null = null
+  /** The outbox's client, apart from the page's so that each has its own limit (KV-311). */
+  let sending: { address: string; client: RelayClient } | null = null
+  /** The relay being asked who fetched, for anyone who asks meanwhile. */
+  let fetching: Promise<FetchedNow> | null = null
   /** The viewer kept for the pairing open now, until it is confirmed or dropped. */
   let shareId: string | null = null
   /** Who that is, as kept: shown on the code step, so the screen cannot show other fields. */
@@ -345,7 +372,7 @@ export function createSharing(options: SharingOptions): Sharing {
   /** The client for `address`, made once; a new address starts a new one. */
   const clientFor = (address: string, signer: DeviceSigner): RelayClient => {
     if (current === null || current.address !== address) {
-      const client = connect(address, signer)
+      const client = connect(address, signer, 'page')
       current = { address, client, pairing: pair(client) }
       shareId = null
       keptAs = null
@@ -495,8 +522,40 @@ export function createSharing(options: SharingOptions): Sharing {
     return { step: 'ready', address: here.address }
   }
 
+  const readFetched = async (): Promise<FetchedNow> => {
+    const v = await viewers.load()
+    const list = viewers.list()
+    if (list === null) return { known: false, words: viewersWords(v) }
+    // Nobody to say it of: the relay is not asked.
+    if (list.length === 0) return { known: true, readAt: now(), viewers: [] }
+    let fetched: Map<string, number[]> | null = null
+    try {
+      const client = await relayToAsk()
+      if (client !== null) fetched = fetchedIn(await client.deliveries(), now())
+    } catch (err) {
+      console.error('The relay could not be asked when each viewer fetched.', err)
+    }
+    if (fetched === null) return { known: false, words: FETCHED_UNKNOWN }
+    const at = fetched
+    return {
+      known: true,
+      readAt: now(),
+      viewers: list.map(({ shareId: id, viewer }) => {
+        const times = at.get(viewer.key) ?? null
+        return { shareId: id, times, mayBeCut: times !== null && mayBeCut(times) }
+      }),
+    }
+  }
+
   return {
     status: () => sharedOrQueued('status', status),
+
+    // Not queued, as `access` is not: it changes nothing, and a slow relay must not hold up
+    // a removal behind it.
+    fetched: () =>
+      (fetching ??= readFetched().finally(() => {
+        fetching = null
+      })),
 
     setRelay: (typed, confirm) =>
       exclusive(async (): Promise<SetUpResult> => {
@@ -733,7 +792,12 @@ export function createSharing(options: SharingOptions): Sharing {
       const address = relay.address()
       if (address === null || addressProblem(address) !== null) return null
       const signer = keys.signer()
-      if (signer !== null) return clientFor(address, signer)
+      if (signer !== null) {
+        if (sending?.address !== address) {
+          sending = { address, client: connect(address, signer, 'outbox') }
+        }
+        return sending.client
+      }
       return k === 'unread' || k === 'not-yet' || k === 'locked' ? 'later' : null
     },
 
