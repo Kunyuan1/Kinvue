@@ -48,6 +48,7 @@ import { createOutboxStore } from "./outbox";
 import { createOutboxFiller, tellingOnChange } from "./outbox-fill";
 import { createOutboxSender, deliveryOf } from "./outbox-send";
 import { createRelayAddressStore } from "./relay-address";
+import { createAccessShownStore } from "./access-shown";
 import { type AskLimit, createAskLimit, OUTBOX_ASKS, PAGE_ASKS } from "./ask-limit";
 import { createRelayClient, createRelayTransport } from "./relay-client";
 import {
@@ -823,6 +824,11 @@ function registerIpc(
   );
   handle("sharing:enrol", (_e, token: unknown): Promise<SetUpResult> => sharing.enrol(token));
   handle("sharing:access", (): Promise<AccessNow> => sharing.access());
+  // KV-313. The page says the list was closed, and main dates it: the page cannot name a
+  // date, so it cannot put the next showing off past four weeks from now.
+  handle("sharing:accessShown", (_e, personId: unknown): Promise<void> =>
+    sharing.accessShown(personFor("sharing:accessShown", personId)),
+  );
   handle("sharing:fetched", (): Promise<FetchedNow> => sharing.fetched());
   handle("sharing:pairing", (): PairingShown => sharing.pairing());
   handle("sharing:openPairing", (): Promise<PairingResult> => sharing.open());
@@ -1036,6 +1042,7 @@ app.whenReady().then(async () => {
     keys: deviceKeys,
     viewers,
     relay: relayAddress,
+    shown: createAccessShownStore(join(userData, "access-shown.json"), cipher),
     people: () => store.people(),
     sessions: (personId) => store.list(personId),
     connect: (address, signer, asker) =>

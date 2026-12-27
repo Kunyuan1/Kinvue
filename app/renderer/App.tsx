@@ -26,6 +26,7 @@ import QuestionFlow from './components/QuestionFlow'
 import SectionBoundary from './components/SectionBoundary'
 import SetupScreen, { setupNeeded } from './components/SetupScreen'
 import KeySettings from './components/KeySettings'
+import AccessReview from './components/AccessReview'
 import SharingSettings from './components/SharingSettings'
 import NameField from './components/NameField'
 import WhoIsReading from './components/WhoIsReading'
@@ -317,6 +318,12 @@ function Dashboard(): React.JSX.Element {
   const [readingFor, setReadingFor] = useState<string | null>(null)
   const readingName =
     readers.length > 1 ? (readers.find((p) => p.id === readingFor)?.name ?? null) : null
+  // Whose check-in was just saved, while they may be shown who can see them (KV-313).
+  const [justSaved, setJustSaved] = useState<string | null>(null)
+  // Counted up when either list of who has access may have changed it, so the other is read
+  // again: someone removed in one is not left listed in the other.
+  const [accessChanges, setAccessChanges] = useState(0)
+  const accessChanged = useCallback(() => setAccessChanges((n) => n + 1), [])
   // Adding someone, renaming them, or deleting them, from the dashboard
   // (KV-18). A rename or a deletion holds whom it is about from the moment it
   // opens, and closes when another person is shown: read from `viewedId` as it
@@ -707,6 +714,7 @@ function Dashboard(): React.JSX.Element {
   const startCaptureUnchecked = useCallback((personId: string): void => {
     setReadingFor(personId)
     setReading(null)
+    setJustSaved(null)
     setCaptureFailure(null)
     setCapturing(true)
 
@@ -785,6 +793,9 @@ function Dashboard(): React.JSX.Element {
           setAnswering(null)
           setReading(null)
           setSubmitting(false)
+          // Only names whose it was: whether to show it is asked once the dashboard is drawn,
+          // so the check-in never waits for it.
+          setJustSaved(personId)
         })
         .catch((e: unknown) => {
           setSubmitting(false)
@@ -1128,6 +1139,26 @@ function Dashboard(): React.JSX.Element {
         )}
       </div>
 
+      {/* KV-313. Shown to the person whose check-in this was, so never over someone else's. */}
+      {justSaved !== null && justSaved === viewedId && (
+        <SectionBoundary
+          fallback="Who can see these check-ins could not be shown here. It is under Sharing check-ins, below."
+          className="mb-6"
+        >
+          <AccessReview
+            personId={justSaved}
+            name={viewedName}
+            changes={accessChanges}
+            onChanged={accessChanged}
+            onClose={() => {
+              setJustSaved(null)
+              // The button pressed goes with the list.
+              dashboardHeading.current?.focus()
+            }}
+          />
+        </SectionBoundary>
+      )}
+
       {sessions !== null && sessions.length === 0 && (
         <div className="rounded-xl border border-dashed border-(--color-line) p-8 text-center">
           <p className="text-sm text-(--color-muted)">
@@ -1393,7 +1424,11 @@ function Dashboard(): React.JSX.Element {
           fallback="Sharing could not be shown here. Nothing about it has been changed."
           className="mt-10"
         >
-          <SharingSettings people={people.people} />
+          <SharingSettings
+            people={people.people}
+            changes={accessChanges}
+            onChanged={accessChanged}
+          />
         </SectionBoundary>
       )}
 

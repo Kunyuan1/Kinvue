@@ -2,23 +2,17 @@ import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from
 import { MAX_NAME_LENGTH, normalName } from '@kinvue/core/session/people'
 import { shareSetStart } from '@kinvue/core/share'
 import type { PersonShown } from '../../shared/people'
+import { clock, FetchedBy, FetchedNote, readAccess, removedWords, UNREACHABLE, useFetched } from './access'
 import {
   type AccessNow,
   type ApproveResult,
   dayOf,
-  FETCHED_CUT,
-  FETCHED_MEANS,
-  fetchedDays,
-  fetchedLine,
-  fetchedNotAsked,
-  type FetchedNow,
-  fetchedTitle,
   type KeptViewer,
+  offerLine,
   type PairingCloses,
   type PairingResult,
   type PairingShown,
   type ForgetResult,
-  type RemoveResult,
   type SetUpResult,
   type SharingStatus,
 } from '../../shared/sharing'
@@ -30,28 +24,6 @@ const FIELD = 'min-w-64 rounded-lg border border-(--color-line) bg-transparent p
 
 /** How often a pairing that is open is asked about (#40). */
 export const POLL_MS = 3000
-
-/** What a call to the main process that threw comes to: it never reached a decision. */
-export const UNREACHABLE = 'Sharing could not be reached just now. Nothing has changed.'
-
-/** Who has access, when asking threw: never shown as nobody (KV-286). */
-const ACCESS_UNREAD: AccessNow = {
-  known: false,
-  words: 'Who has access could not be asked just now. Nothing has changed.',
-}
-
-/** Who has access, as main says; that it could not be asked, if the call threw. */
-const readAccess = (): Promise<AccessNow> =>
-  window.kinvue.sharingAccess().catch((e: unknown) => {
-    console.error('Could not ask who has access.', e)
-    return ACCESS_UNREAD
-  })
-
-/** When each phone fetched check-ins, when asking threw: never shown as nobody fetching. */
-const FETCHED_UNREAD: FetchedNow = {
-  known: false,
-  words: 'When each phone last fetched check-ins could not be asked just now.',
-}
 
 /** What the dashboard calls someone kept from before names (KV-18). */
 const whose = (person: PersonShown): string =>
@@ -77,10 +49,6 @@ const STATUS: { [K in SharingStatus['step']]: (s: Extract<SharingStatus, { step:
 /** A pairing's id, as two groups of five, to read off one screen and type into another. */
 export const grouped = (pairing: string): string => `${pairing.slice(0, 5)} ${pairing.slice(5)}`
 
-/** A time of day, for when a pairing ends. */
-const clock = (at: number): string =>
-  new Date(at).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })
-
 /**
  * Sharing, at the foot of the dashboard (KV-298, #40): where it stands, setting it up,
  * pairing someone's phone, and who has access.
@@ -95,7 +63,17 @@ const clock = (at: number): string =>
  * decision, made at this computer, so that one step is worded to them, with what KV-31
  * says each approval must show on one screen.
  */
-export default function SharingSettings({ people }: { people: PersonShown[] }) {
+export default function SharingSettings({
+  people,
+  changes,
+  onChanged,
+}: {
+  people: PersonShown[]
+  /** Counts up when who has access was changed, or shown, elsewhere on the page (KV-313). */
+  changes: number
+  /** Once it may have changed here, for the page's other list of it. */
+  onChanged: () => void
+}) {
   const [status, setStatus] = useState<SharingStatus | null>(null)
   const [access, setAccess] = useState<AccessNow | null>(null)
   const [pairing, setPairing] = useState<PairingShown>({ step: 'none' })
@@ -151,9 +129,19 @@ export default function SharingSettings({ people }: { people: PersonShown[] }) {
   }, [load])
 
   // Stable, as `setPairing` is, so the pairing's poll is not set up again on every drawing.
-  const onAdded = useCallback(() => {
+  const read = useCallback(() => {
     void readAccess().then(setAccess)
   }, [])
+  const onAdded = useCallback(() => {
+    read()
+    onChanged()
+  }, [read, onChanged])
+  const seen = useRef(changes)
+  useEffect(() => {
+    if (seen.current === changes) return
+    seen.current = changes
+    read()
+  }, [changes, read])
 
   return (
     <section
@@ -305,18 +293,6 @@ function SetUpField({
   )
 }
 
-/** What a removal came to, said under the list (KV-300). */
-const removedWords = (name: string, result: RemoveResult): string =>
-  !result.ok
-    ? result.words
-    : result.ended
-      ? `${name} no longer has access.`
-      : // "Has not ended", not "has not answered": it may have answered with a refusal
-        // (review of #301).
-        `Nothing more will be sent to ${name}. The relay has not ended their share yet, so ` +
-        `${name} is listed as being removed until it does; this computer asks it again each ` +
-        'time sharing is opened.'
-
 /** What taking someone off without the relay came to (review of #301). */
 const forgottenWords = (name: string, result: ForgetResult): string =>
   result.ok ? `${name} is off this list. The relay did not confirm that their share ended.` : result.words
@@ -346,33 +322,7 @@ function Access({
   const [busy, setBusy] = useState(false)
   const [said, setSaid] = useState<string | null>(null)
   const heading = useRef<HTMLHeadingElement>(null)
-  // Null until it is first answered. Kept while it is asked again, so a list of times being
-  // read is not closed for as long as the relay takes (review of #312).
-  const [fetched, setFetched] = useState<FetchedNow | null>(null)
-  const [asking, setAsking] = useState(false)
-  /** The last ask made: an answer to an earlier one, or after the list is gone, is dropped. */
-  const asked = useRef(0)
-  const askFetched = useCallback((): void => {
-    const mine = (asked.current += 1)
-    const say = (now: FetchedNow): void => {
-      if (asked.current !== mine) return
-      setFetched(now)
-      setAsking(false)
-    }
-    setAsking(true)
-    window.kinvue.sharingFetched().then(say, (e: unknown) => {
-      console.error('Could not ask when each phone fetched check-ins.', e)
-      say(FETCHED_UNREAD)
-    })
-  }, [])
-  // Asked when the list is first drawn and when who is on it changes, and never for nobody.
-  const listed = access?.known === true ? access.viewers.map((v) => v.shareId).join(' ') : ''
-  useEffect(() => {
-    if (listed !== '') askFetched()
-    return () => {
-      asked.current += 1
-    }
-  }, [listed, askFetched])
+  const asked = useFetched(access)
   if (access === null) return null
   if (!access.known) return <p className="mt-3 text-(--color-elevated)">{access.words}</p>
   const named = (personId: string): string => {
@@ -451,7 +401,7 @@ function Access({
                   Take off this list…
                 </button>
               )}
-              <FetchedBy name={v.name} shareId={v.shareId} fetched={fetched} />
+              <FetchedBy name={v.name} shareId={v.shareId} fetched={asked.fetched} />
             </li>
           ))}
         </ul>
@@ -461,66 +411,18 @@ function Access({
       </p>
       {access.viewers.length > 0 && (
         <>
-          <p aria-live="polite" className="mt-2 text-(--color-muted)">
-            {asking || fetched === null
-              ? 'Asking the relay when each phone last fetched check-ins…'
-              : !fetched.known && fetched.words}
-            {fetched?.known === true &&
-              `${asking ? ' Until it answers, this is as' : 'As'} the relay had it at ` +
-                `${clock(fetched.readAt)}. ${FETCHED_MEANS}`}
-          </p>
-          <button
-            type="button"
-            disabled={asking}
-            onClick={askFetched}
-            aria-label="Ask again when each phone last fetched check-ins"
-            className={`mt-2 ${BUTTON}`}
-          >
-            Ask again
-          </button>
+          <FetchedNote asked={asked} button={BUTTON} />
           <p className="mt-2 text-(--color-muted)">
             Each new check-in is sent, through the relay, to everyone listed for that person,
             except anyone being removed. Under the latest check-in it says whether each phone has
             collected it.
           </p>
+          {access.offers.map((offer) => (
+            <p key={offer.personId} className="mt-2 text-(--color-muted)">
+              {offerLine(named(offer.personId), offer)}
+            </p>
+          ))}
         </>
-      )}
-    </div>
-  )
-}
-
-/**
- * When one viewer's phone fetched check-ins, under their name: the last time, and each time
- * to open. Nothing while it is first asked or not known of anyone, which is said once under
- * the list; one the answer leaves out, listed since, is said to be not known (review of #312).
- */
-function FetchedBy({
-  name,
-  shareId,
-  fetched,
-}: {
-  name: string
-  shareId: string
-  fetched: FetchedNow | null
-}) {
-  if (fetched?.known !== true) return null
-  const theirs = fetched.viewers.find((f) => f.shareId === shareId)
-  if (theirs === undefined) {
-    return <p className="basis-full text-(--color-muted)">{fetchedNotAsked(name)}</p>
-  }
-  return (
-    <div className="basis-full text-(--color-muted)">
-      <p>{fetchedLine(name, theirs)}</p>
-      {theirs.times !== null && theirs.times.length > 0 && (
-        <details className="mt-1">
-          <summary>{fetchedTitle(name, theirs.times)}</summary>
-          <ul className="mt-1 space-y-1 pl-4">
-            {fetchedDays(theirs.times).map((day) => (
-              <li key={day}>{day}</li>
-            ))}
-          </ul>
-          {theirs.mayBeCut && <p className="mt-1 pl-4">{FETCHED_CUT}</p>}
-        </details>
       )}
     </div>
   )

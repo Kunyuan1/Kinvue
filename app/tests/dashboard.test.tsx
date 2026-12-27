@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import App from '@renderer/App'
 import SectionBoundary from '@renderer/components/SectionBoundary'
 import { deviceDay, replacing } from '@renderer/components/HistoryPanel'
@@ -16,7 +16,7 @@ import type { SessionRecord } from '@kinvue/core/session/types'
 import { scoreSession } from '@kinvue/core/scoring'
 import { history, session } from '../../core/tests/helpers'
 import { expectPersonSized } from './person-sized'
-import type { PeopleNow } from '../shared/people'
+import type { PeopleNow, PersonShown } from '../shared/people'
 import { DEMO_PERSON_ID as THE_DEMO } from '@kinvue/core/session/people'
 
 /**
@@ -36,7 +36,7 @@ const SETUP_HEADING = /^Before the (first|next) reading$/
 import { failureTag } from '@kinvue/core/capture/failure'
 import type { CameraAccess } from '../shared/camera-access'
 import type { KeyStatus, SetKeyResult } from '../shared/api-key'
-import type { CheckInDelivery, SharingStatus } from '../shared/sharing'
+import type { AccessNow, CheckInDelivery, SharingStatus } from '../shared/sharing'
 
 /**
  * A card, or the chart, that can be made to throw while drawing (KV-163).
@@ -77,12 +77,15 @@ vi.mock('@renderer/components/CaptureScreen', () => ({
 }))
 
 vi.mock('@renderer/components/QuestionFlow', () => ({
-  default: ({ name }: { name?: string | null }) => {
+  default: ({ name, onDone }: { name?: string | null; onDone: (answers: never) => void }) => {
     if (drawControl.questionsThrow) throw new Error('questions failed to draw')
     return (
       <>
         <p>the questions</p>
         <p>questions for {name ?? 'nobody named'}</p>
+        <button type="button" onClick={() => onDone({} as never)}>
+          Finish the questions
+        </button>
       </>
     )
   },
@@ -219,7 +222,7 @@ beforeEach(() => {
     value: {
       sharingStatus,
       // Read whatever the step since KV-300's review: someone can be removed in any.
-      sharingAccess: () => Promise.resolve({ known: true, viewers: [] }),
+      sharingAccess: () => Promise.resolve({ known: true, viewers: [], offers: [] }),
       sharingFetched: () => Promise.resolve({ known: true, readAt: 0, viewers: [] }),
       checkInDelivery,
       listSessions,
@@ -3266,5 +3269,179 @@ describe('whether the latest check-in was sent (KV-304)', () => {
     await screen.findByRole('heading', { level: 1 })
     await vi.waitFor(() => expect(listSessions).toHaveBeenCalled())
     expect(checkInDelivery).not.toHaveBeenCalled()
+  })
+})
+
+describe('who can see the check-ins, shown after one without anyone asking (KV-313)', () => {
+  const PAT = { id: 'p-pat', name: 'Pat' }
+  const SAM = { id: 'p-sam', name: 'Sam' }
+  const measured = {
+    captureId: 'c-1',
+    vitals: { pulseRateBpm: 70, breathingRateBrpm: 14, hrvRmssdMs: 40 },
+  }
+  const viewer = (personId: string, name: string) => ({
+    shareId: `share-${name}`,
+    personId,
+    name,
+    painNote: false,
+    approvedAt: '2026-11-01T10:00:00.000Z',
+    ending: false,
+  })
+  const offer = (personId: string, due: boolean) => ({
+    personId,
+    last: null,
+    next: '2026-11-29T10:00:00.000Z',
+    due,
+  })
+  const HEADING = 'Pat, who can see your check-ins'
+
+  let sharingAccess: ReturnType<typeof vi.fn<() => Promise<AccessNow>>>
+  let accessShown: ReturnType<typeof vi.fn<(personId: string) => Promise<void>>>
+  let submit: ReturnType<typeof vi.fn<() => Promise<unknown>>>
+  const set = (people: PersonShown[] = [PAT]): void => {
+    listPeople.mockResolvedValue({ people, demo: false, checkedIn: true })
+    listSessions.mockImplementation((id: string) =>
+      Promise.resolve(history(3).map((r) => ({ ...r, id: `${id}-${r.id}`, personId: id }))),
+    )
+    sharingAccess = vi.fn<() => Promise<AccessNow>>(() =>
+      Promise.resolve({ known: true, viewers: [viewer(PAT.id, 'Ana')], offers: [offer(PAT.id, true)] }),
+    )
+    accessShown = vi.fn<(personId: string) => Promise<void>>(() => Promise.resolve())
+    submit = vi.fn<() => Promise<unknown>>(() => Promise.resolve({}))
+    Object.assign(window.kinvue, {
+      capture: vi.fn(() => Promise.resolve(measured)),
+      submit,
+      sharingAccess,
+      accessShown,
+    })
+  }
+  const checkIn = async (): Promise<void> => {
+    fireEvent.click(await screen.findByRole('button', { name: 'Take a reading' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Finish the questions' }))
+    await screen.findByRole('button', { name: 'Take a reading' })
+  }
+  const list = (): Promise<HTMLElement> => screen.findByRole('region', { name: HEADING })
+  /** Not there under any name: drawn over someone else's check-ins it would have theirs. */
+  const gone = async (): Promise<void> => {
+    await act(async () => {
+      await new Promise((done) => setTimeout(done, 20))
+    })
+    expect(screen.queryByRole('region', { name: /who can see your check-ins/i })).toBeNull()
+  }
+
+  it('is not shown until a check-in has been saved, however overdue', async () => {
+    set()
+    render(<App />)
+    await screen.findByRole('heading', { level: 1, name: 'Pat’s check-ins' })
+    await vi.waitFor(() => expect(sharingAccess).toHaveBeenCalled())
+    await gone()
+  })
+
+  it('is shown after it, above the check-ins, without taking the focus, and said', async () => {
+    set()
+    render(<App />)
+    await checkIn()
+    const region = await list()
+    expect(submit).toHaveBeenCalledTimes(1)
+    expect(document.activeElement).toBe(screen.getByRole('heading', { level: 1 }))
+    const card = document.querySelector('article')!
+    expect((region.compareDocumentPosition(card) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0).toBe(true)
+    expect(screen.getByText(/^Who can see your check-ins is shown here/).getAttribute('role')).toBe('status')
+    // Only shown is not yet closed: nothing is kept.
+    expect(accessShown).not.toHaveBeenCalled()
+  })
+
+  it('keeps nobody from the check-in while main is slow to say, or cannot', async () => {
+    set()
+    sharingAccess.mockReturnValue(new Promise(() => undefined))
+    render(<App />)
+    await checkIn()
+    expect(document.querySelectorAll('article').length).toBeGreaterThan(0)
+    await gone()
+  })
+
+  it('counts as shown when it is closed, and the focus goes back to the top', async () => {
+    set()
+    render(<App />)
+    await checkIn()
+    await list()
+    const reads = sharingAccess.mock.calls.length
+    const close = screen.getByRole('button', { name: 'Close this list' })
+    close.focus()
+    fireEvent.click(close)
+    expect(accessShown.mock.calls).toEqual([[PAT.id]])
+    await gone()
+    expect(document.activeElement).toBe(screen.getByRole('heading', { level: 1 }))
+    // The sharing section reads the new date.
+    await vi.waitFor(() => expect(sharingAccess.mock.calls.length).toBeGreaterThan(reads))
+  })
+
+  it('is never shown to, or counted for, someone else', async () => {
+    set([PAT, SAM])
+    render(<App />)
+    await screen.findByRole('heading', { level: 1, name: 'Pat’s check-ins' })
+    fireEvent.click(screen.getByRole('button', { name: 'Take a reading' }))
+    await screen.findByRole('heading', { name: 'Who is taking the reading?' })
+    fireEvent.click(screen.getByRole('button', { name: 'Sam' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Finish the questions' }))
+    await screen.findByRole('heading', { level: 1, name: 'Sam’s check-ins' })
+    await gone()
+  })
+
+  it('goes, not counted as shown, when the dashboard is turned to someone else', async () => {
+    set([PAT, SAM])
+    render(<App />)
+    await screen.findByRole('heading', { level: 1, name: 'Pat’s check-ins' })
+    fireEvent.click(screen.getByRole('button', { name: 'Take a reading' }))
+    await screen.findByRole('heading', { name: 'Who is taking the reading?' })
+    fireEvent.click(screen.getByRole('button', { name: 'Pat' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Finish the questions' }))
+    await list()
+    fireEvent.click(screen.getByRole('button', { name: 'Sam' }))
+    await screen.findByRole('heading', { level: 1, name: 'Sam’s check-ins' })
+    await gone()
+    expect(accessShown).not.toHaveBeenCalled()
+  })
+
+  it('goes when another reading starts, and is shown again after it if it was not closed', async () => {
+    set()
+    render(<App />)
+    await checkIn()
+    await list()
+    const nothing = vi.fn(() =>
+      Promise.resolve({
+        captureId: 'c-2',
+        vitals: { pulseRateBpm: null, breathingRateBrpm: null, hrvRmssdMs: null },
+      }),
+    )
+    Object.assign(window.kinvue, { capture: nothing })
+    fireEvent.click(screen.getByRole('button', { name: 'Take a reading' }))
+    // A capture that measured nothing: back on the dashboard, and no check-in saved.
+    await vi.waitFor(() => expect(nothing).toHaveBeenCalled())
+    await screen.findByRole('heading', { level: 1, name: 'Pat’s check-ins' })
+    await gone()
+    expect(accessShown).not.toHaveBeenCalled()
+    Object.assign(window.kinvue, { capture: vi.fn(() => Promise.resolve(measured)) })
+    await checkIn()
+    await list()
+  })
+
+  it('takes someone removed in it off the sharing section too', async () => {
+    set()
+    sharingStatus.mockResolvedValue({ step: 'ready', address: 'https://relay.example' })
+    const removeViewer = vi.fn(() => {
+      sharingAccess.mockResolvedValue({ known: true, viewers: [], offers: [] })
+      return Promise.resolve({ ok: true, ended: true })
+    })
+    Object.assign(window.kinvue, { removeViewer, pairing: () => Promise.resolve({ step: 'none' }) })
+    render(<App />)
+    await checkIn()
+    const region = await list()
+    const section = await screen.findByRole('region', { name: 'Sharing check-ins' })
+    await vi.waitFor(() => expect(section.textContent).toContain('Ana:'))
+    fireEvent.click(within(region).getByRole('button', { name: 'Remove Ana…' }))
+    await vi.waitFor(() => expect(region.textContent).toContain('Ana no longer has access.'))
+    await vi.waitFor(() => expect(section.textContent).toContain('Nobody yet.'))
+    expect(removeViewer).toHaveBeenCalledWith('share-Ana')
   })
 })

@@ -161,6 +161,12 @@ const api = {
   sharingAccess: (): Promise<AccessNow> => ipcRenderer.invoke('sharing:access'),
 
   /**
+   * That this person was shown who can see their check-ins, after a check-in (KV-313): it
+   * is not shown again for four weeks. Rejects if that could not be kept.
+   */
+  accessShown: (personId: string): Promise<void> => ipcRenderer.invoke('sharing:accessShown', personId),
+
+  /**
    * When each viewer's phone fetched check-ins, asked of the relay now (KV-311), or that it
    * is not known. The relay's record, never what a phone reports.
    */
