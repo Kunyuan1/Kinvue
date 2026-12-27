@@ -11,6 +11,7 @@ import type {
   ApprovalAsked,
   ApproveResult,
   CheckInDelivery,
+  FetchedNow,
   RemoveResult,
   ForgetResult,
   PairingCloses,
@@ -158,6 +159,12 @@ const api = {
 
   /** Who has access, or that this computer cannot tell. Never a key. */
   sharingAccess: (): Promise<AccessNow> => ipcRenderer.invoke('sharing:access'),
+
+  /**
+   * When each viewer's phone fetched check-ins, asked of the relay now (KV-311), or that it
+   * is not known. The relay's record, never what a phone reports.
+   */
+  sharingFetched: (): Promise<FetchedNow> => ipcRenderer.invoke('sharing:fetched'),
 
   /** The pairing as it stands, asking nothing. */
   pairing: (): Promise<PairingShown> => ipcRenderer.invoke('sharing:pairing'),

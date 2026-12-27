@@ -186,6 +186,14 @@ app/                     the desktop app (its package is still named `kinvue`, b
                          store, HTTPS off this computer; enrolment with the
                          household's token, and what each refusal says
                          (KV-282, #40)
+    ask-limit.ts         how often the relay may be asked: a burst, then one at a time,
+                         with a limit each for a pairing, removals, the rest of what
+                         the page asks, and the outbox; no Electron (KV-311)
+    call-queue.ts        sharing's calls one at a time: only so many wait, and a removal
+                         goes next; no Electron (KV-311)
+    fetched.ts           when each viewer's phone fetched check-ins, from the relay's
+                         answer, each viewer known or not known apart; no Electron
+                         (KV-311, #40)
     device-pairing.ts    the device's half of a pairing: the commitment kept, the
                          reveal checked, the code derived, closed on a mismatch or a
                          stall (KV-283, #40)
@@ -275,7 +283,8 @@ app/                     the desktop app (its package is still named `kinvue`, b
       SharingSettings.tsx
                          sharing, from the dashboard: where it stands, the relay and
                          enrolment, a pairing from its code to the person's decision,
-                         and who has access (KV-298, #40)
+                         who has access, and when each phone fetched check-ins
+                         (KV-298, KV-311, #40)
       DeliveryLine.tsx   under the latest check-in: whether each viewer's phone has
                          it, from what this computer keeps (KV-304, #41)
       ForgetKey.tsx      the saved key deleted, for a key store that stays locked (KV-19)
@@ -576,7 +585,7 @@ ends of the protocol read it, or in `relay/server.ts` for what only the relay en
 | Constant | Where | Value |
 |---|---|---|
 | `ENVELOPE_RETENTION_MS` | `core/sync/protocol.ts` | 14 days — a sealed envelope not fetched by then is dropped; the check-in device is the outbox (KV-33), and seals one not yet collected again a day before (`RENEW_AFTER_MS`, KV-304) |
-| `DELIVERY_RETENTION_MS` | `core/sync/protocol.ts` | 30 days — how long a viewer's fetch times are kept, for the person's *who looked and when* (KV-31) |
+| `DELIVERY_RETENTION_MS` | `core/sync/protocol.ts` | 30 days — how long a viewer's fetch times are kept, for the person to see when check-ins reached them (KV-31, KV-311) |
 | `MAX_WAITING_PER_VIEWER` | `core/sync/protocol.ts` | 256 envelopes in one viewer's mailbox; a post past it writes nothing |
 | `MAX_DELIVERIES_KEPT_PER_VIEWER` | `core/sync/protocol.ts` | 256 fetch times per viewer, the newest kept; a fetch is recorded only when it hands over something new (KV-224) |
 | `ENROL_TOKEN_TTL_MS` · `PAIRING_TTL_MS` | `core/sync/protocol.ts` | 15 min for the device's token · 10 min for an open pairing |
@@ -802,8 +811,10 @@ them checkable:
     Back come the phone's public keys and its half of the code.
   - **the pairing asked about every 3 seconds** while it is open, until it is confirmed,
     closed or ends;
-  - **asking where things stand**: whether the relay knows this computer, and which
-    viewers it holds.
+  - **asking where things stand**: whether the relay knows this computer, which viewers it
+    holds, and when it gave each phone something new. However often the page asks, main
+    lets ten requests go at once and then one a second, for each of a pairing, removals and
+    the rest.
   - **a viewer removed** (KV-300): their public key, so the relay ends their share, and
     then, if the relay says it holds no such viewer, its list of viewers is asked to be
     sure.
@@ -841,6 +852,13 @@ them checkable:
   answers. Under the latest check-in, the dashboard says whether each phone has it, and
   why not, when the relay will not take a phone's check-ins (its mailbox full, say).
 
+  **When each phone fetched check-ins is shown to the person** (KV-311), under each name in
+  *Who has access*: the last time, and each time in the last 30 days. It comes from the
+  relay's own record, not from the phone, so a phone cannot leave itself out. It is not
+  how often anyone opened the app, which nothing here can see; a time can be for check-ins
+  the phone already had, or a little off; and someone who runs the relay could change what
+  it says about them. When the relay does not say, the screen says it is not known.
+
   Three steps are confirmed in a window the main process draws, which the page cannot
   answer (KV-296, KV-300): keeping a relay, approving a viewer, and removing one (or taking
   one off the list without the relay). Approving is the cared-for person's decision, made
@@ -871,8 +889,8 @@ them checkable:
 These describe the app **as it is today**. Since KV-304 check-ins leave this computer for
 the phones the person approved; the decisions behind what leaves, and how, are in
 *Planning for remote access* in `ARCHITECTURE.md`. A phone lost and never removed goes on
-being sent to: what waits for it grows here until it is removed, and the dashboard names
-it as not having collected the latest.
+being sent to: what waits for it grows here until it is removed. The dashboard names it as
+not having collected the latest, and *Who has access* says when it last fetched anything.
 
 ---
 

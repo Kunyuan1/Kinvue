@@ -6,6 +6,13 @@ import {
   type AccessNow,
   type ApproveResult,
   dayOf,
+  FETCHED_CUT,
+  FETCHED_MEANS,
+  fetchedDays,
+  fetchedLine,
+  fetchedNotAsked,
+  type FetchedNow,
+  fetchedTitle,
   type KeptViewer,
   type PairingCloses,
   type PairingResult,
@@ -39,6 +46,12 @@ const readAccess = (): Promise<AccessNow> =>
     console.error('Could not ask who has access.', e)
     return ACCESS_UNREAD
   })
+
+/** When each phone fetched check-ins, when asking threw: never shown as nobody fetching. */
+const FETCHED_UNREAD: FetchedNow = {
+  known: false,
+  words: 'When each phone last fetched check-ins could not be asked just now.',
+}
 
 /** What the dashboard calls someone kept from before names (KV-18). */
 const whose = (person: PersonShown): string =>
@@ -310,8 +323,9 @@ const forgottenWords = (name: string, result: ForgetResult): string =>
 
 /**
  * Who has access, or that this computer cannot tell: never an empty list in its place
- * (KV-286). Nothing is sent to anyone on it yet, which is said, so the list is not read as
- * more than it is.
+ * (KV-286). With each, when their phone last fetched something, as the relay recorded it
+ * (KV-311, #36's T1): asked of the relay on its own, so the list and its Remove buttons
+ * never wait for it, and said as not known when it is not.
  *
  * Each viewer can be removed (KV-300, #45). Main asks the person first, in a window of its
  * own, then the relay; one the relay has not ended is listed as being removed, never as
@@ -332,6 +346,33 @@ function Access({
   const [busy, setBusy] = useState(false)
   const [said, setSaid] = useState<string | null>(null)
   const heading = useRef<HTMLHeadingElement>(null)
+  // Null until it is first answered. Kept while it is asked again, so a list of times being
+  // read is not closed for as long as the relay takes (review of #312).
+  const [fetched, setFetched] = useState<FetchedNow | null>(null)
+  const [asking, setAsking] = useState(false)
+  /** The last ask made: an answer to an earlier one, or after the list is gone, is dropped. */
+  const asked = useRef(0)
+  const askFetched = useCallback((): void => {
+    const mine = (asked.current += 1)
+    const say = (now: FetchedNow): void => {
+      if (asked.current !== mine) return
+      setFetched(now)
+      setAsking(false)
+    }
+    setAsking(true)
+    window.kinvue.sharingFetched().then(say, (e: unknown) => {
+      console.error('Could not ask when each phone fetched check-ins.', e)
+      say(FETCHED_UNREAD)
+    })
+  }, [])
+  // Asked when the list is first drawn and when who is on it changes, and never for nobody.
+  const listed = access?.known === true ? access.viewers.map((v) => v.shareId).join(' ') : ''
+  useEffect(() => {
+    if (listed !== '') askFetched()
+    return () => {
+      asked.current += 1
+    }
+  }, [listed, askFetched])
   if (access === null) return null
   if (!access.known) return <p className="mt-3 text-(--color-elevated)">{access.words}</p>
   const named = (personId: string): string => {
@@ -410,6 +451,7 @@ function Access({
                   Take off this list…
                 </button>
               )}
+              <FetchedBy name={v.name} shareId={v.shareId} fetched={fetched} />
             </li>
           ))}
         </ul>
@@ -417,9 +459,69 @@ function Access({
       <p aria-live="polite" className="mt-2 min-h-5">
         {said}
       </p>
-      <p className="mt-2 text-(--color-muted)">
-        No check-in is sent to anyone yet: this computer does not send them yet.
-      </p>
+      {access.viewers.length > 0 && (
+        <>
+          <p aria-live="polite" className="mt-2 text-(--color-muted)">
+            {asking || fetched === null
+              ? 'Asking the relay when each phone last fetched check-ins…'
+              : !fetched.known && fetched.words}
+            {fetched?.known === true &&
+              `${asking ? ' Until it answers, this is as' : 'As'} the relay had it at ` +
+                `${clock(fetched.readAt)}. ${FETCHED_MEANS}`}
+          </p>
+          <button
+            type="button"
+            disabled={asking}
+            onClick={askFetched}
+            aria-label="Ask again when each phone last fetched check-ins"
+            className={`mt-2 ${BUTTON}`}
+          >
+            Ask again
+          </button>
+          <p className="mt-2 text-(--color-muted)">
+            Each new check-in is sent, through the relay, to everyone listed for that person,
+            except anyone being removed. Under the latest check-in it says whether each phone has
+            collected it.
+          </p>
+        </>
+      )}
+    </div>
+  )
+}
+
+/**
+ * When one viewer's phone fetched check-ins, under their name: the last time, and each time
+ * to open. Nothing while it is first asked or not known of anyone, which is said once under
+ * the list; one the answer leaves out, listed since, is said to be not known (review of #312).
+ */
+function FetchedBy({
+  name,
+  shareId,
+  fetched,
+}: {
+  name: string
+  shareId: string
+  fetched: FetchedNow | null
+}) {
+  if (fetched?.known !== true) return null
+  const theirs = fetched.viewers.find((f) => f.shareId === shareId)
+  if (theirs === undefined) {
+    return <p className="basis-full text-(--color-muted)">{fetchedNotAsked(name)}</p>
+  }
+  return (
+    <div className="basis-full text-(--color-muted)">
+      <p>{fetchedLine(name, theirs)}</p>
+      {theirs.times !== null && theirs.times.length > 0 && (
+        <details className="mt-1">
+          <summary>{fetchedTitle(name, theirs.times)}</summary>
+          <ul className="mt-1 space-y-1 pl-4">
+            {fetchedDays(theirs.times).map((day) => (
+              <li key={day}>{day}</li>
+            ))}
+          </ul>
+          {theirs.mayBeCut && <p className="mt-1 pl-4">{FETCHED_CUT}</p>}
+        </details>
+      )}
     </div>
   )
 }

@@ -15,6 +15,9 @@ import {
   type ApprovalAsked,
   type ApproveResult,
   dayOf,
+  FETCHED_CUT,
+  FETCHED_MEANS,
+  type FetchedNow,
   type KeptViewer,
   type PairingCloses,
   type PairingResult,
@@ -58,6 +61,9 @@ function stand() {
     enrolDevice: vi.fn<(typed: string) => Promise<SetUpResult>>(),
     sharingAccess: vi.fn<() => Promise<AccessNow>>(() =>
       Promise.resolve({ known: true, viewers: [] }),
+    ),
+    sharingFetched: vi.fn<() => Promise<FetchedNow>>(() =>
+      Promise.resolve({ known: true, readAt: 0, viewers: [] }),
     ),
     pairing: vi.fn<() => Promise<PairingShown>>(() => Promise.resolve({ step: 'none' })),
     openPairing: vi.fn<() => Promise<PairingResult>>(() =>
@@ -260,8 +266,11 @@ describe('who has access', () => {
     const ana = await screen.findByText(/^Ana:/)
     expect(ana.textContent).toContain("Pat's check-ins, with the pain note, since")
     expect(screen.getByText(/^Ben:/).textContent).toContain('without the pain note')
-    // Until the outbox (#41), the list is no more than a list.
-    expect(screen.getByText(/No check-in is sent to anyone yet/)).toBeTruthy()
+    // Check-ins are sent since #305: the list says so, and no longer that they are not.
+    expect(screen.getByText(/Each new check-in is sent, through the relay, to everyone listed/)).toBeTruthy()
+    expect(screen.queryByText(/No check-in is sent/)).toBeNull()
+    // The dashboard's word for that line, and no third one (review of #312).
+    expect(screen.getByText(/it says whether each phone has collected it/)).toBeTruthy()
     expect(screen.queryByText(/cannot be done from here yet/)).toBeNull()
   })
 
@@ -367,6 +376,130 @@ describe('who has access', () => {
     shown()
     expect(await screen.findByText('Who has access cannot be told.')).toBeTruthy()
     expect(screen.queryByText('Nobody yet.')).toBeNull()
+  })
+})
+
+describe('when each phone fetched check-ins (KV-311)', () => {
+  const ana = {
+    shareId: 's1',
+    personId: PAT.id,
+    name: 'Ana',
+    painNote: false,
+    approvedAt: '2026-12-01T10:00:00.000Z',
+    ending: false,
+  }
+  const ben = { ...ana, shareId: 's2', name: 'Ben' }
+  const at = (day: number): number => new Date(2026, 11, day, 9, 5).getTime()
+  const known = (viewers: Extract<FetchedNow, { known: true }>['viewers']): FetchedNow => ({
+    known: true,
+    readAt: at(27),
+    viewers,
+  })
+  beforeEach(() => {
+    api.sharingAccess.mockResolvedValue({ known: true, viewers: [ana, ben] })
+  })
+
+  it('says it under each viewer, each time to open, and what the times are not', async () => {
+    api.sharingFetched.mockResolvedValue(
+      known([
+        { shareId: 's2', times: [], mayBeCut: false },
+        { shareId: 's1', times: [at(24), at(26)], mayBeCut: false },
+      ]),
+    )
+    shown()
+    const last = await screen.findByText(/^Ana's phone last fetched check-ins on .*26/)
+    expect(last.closest('li')?.textContent).toContain('Ana:')
+    const none = screen.getByText(/^The relay has no record of Ben's phone/)
+    expect(none.closest('li')?.textContent).toContain('Ben:')
+    const each = screen.getByText(/^Each time Ana's phone fetched check-ins in the last 30 days \(2\)$/)
+    expect(each.closest('details')?.querySelectorAll('li')).toHaveLength(2)
+    expect(screen.queryByText(/^Each time Ben's phone/)).toBeNull()
+    expect(screen.getByText(FETCHED_MEANS, { exact: false })).toBeTruthy()
+    expect(screen.queryByText(FETCHED_CUT)).toBeNull()
+  })
+
+  it('says when earlier times may be missing', async () => {
+    api.sharingFetched.mockResolvedValue(known([{ shareId: 's1', times: [at(26)], mayBeCut: true }]))
+    shown()
+    expect(await screen.findByText(FETCHED_CUT)).toBeTruthy()
+  })
+
+  it('says it is not known, in main’s words or its own, and never that nobody fetched', async () => {
+    api.sharingFetched.mockResolvedValueOnce({ known: false, words: 'The relay could not say.' })
+    shown()
+    expect(await screen.findByText('The relay could not say.')).toBeTruthy()
+    expect(screen.queryByText(/has no record/)).toBeNull()
+    api.sharingFetched.mockRejectedValueOnce(new Error('no handler'))
+    fireEvent.click(screen.getByRole('button', { name: 'Ask again when each phone last fetched check-ins' }))
+    expect(await screen.findByText(/could not be asked just now/)).toBeTruthy()
+    expect(screen.queryByText(/has no record/)).toBeNull()
+  })
+
+  it('lists who has access, with Remove, while the relay has yet to answer', async () => {
+    api.sharingFetched.mockReturnValue(new Promise(() => undefined))
+    shown()
+    expect(await screen.findByRole('button', { name: 'Remove Ana…' })).toBeTruthy()
+    expect(screen.getByText(/^Asking the relay when each phone/)).toBeTruthy()
+  })
+
+  it('keeps the last answer, and a list of times open, while it asks again, and says so (review of #312)', async () => {
+    let answer = (_: FetchedNow): void => undefined
+    api.sharingFetched
+      .mockResolvedValueOnce(known([{ shareId: 's1', times: [at(24)], mayBeCut: false }]))
+      .mockReturnValueOnce(new Promise((done) => (answer = done)))
+    shown()
+    const each = (await screen.findByText(/^Each time Ana's phone/)).closest('details')
+    if (each === null) throw new Error('no list of times')
+    each.open = true
+    const again = screen.getByRole<HTMLButtonElement>('button', {
+      name: 'Ask again when each phone last fetched check-ins',
+    })
+    fireEvent.click(again)
+    expect(again.disabled).toBe(true)
+    expect(screen.getByText(/^Asking the relay .* Until it answers, this is as the relay had it at/)).toBeTruthy()
+    expect(each.isConnected && each.open).toBe(true)
+    await act(async () => {
+      answer(known([{ shareId: 's1', times: [at(24), at(26)], mayBeCut: false }]))
+      await Promise.resolve()
+    })
+    expect(again.disabled).toBe(false)
+    expect(each.isConnected && each.open).toBe(true)
+    expect(each.querySelectorAll('li')).toHaveLength(2)
+    expect(screen.getByText(/^As the relay had it at/)).toBeTruthy()
+  })
+
+  it('says one listed since the last answer is not known, never nothing (review of #312)', async () => {
+    api.sharingFetched.mockResolvedValue(known([{ shareId: 's1', times: [at(26)], mayBeCut: false }]))
+    shown()
+    const ben2 = await screen.findByText(/^The relay has not said yet when Ben's phone last fetched/)
+    expect(ben2.closest('li')?.textContent).toContain('Ben:')
+    expect(screen.getByText(/^Ana's phone last fetched/)).toBeTruthy()
+  })
+
+  it('asks once for a list, again when who is on it changes, and drops the answer to the first', async () => {
+    let first = (_: FetchedNow): void => undefined
+    api.sharingFetched
+      .mockReturnValueOnce(new Promise((done) => (first = done)))
+      .mockResolvedValueOnce(known([{ shareId: 's2', times: [at(26)], mayBeCut: false }]))
+    api.sharingAccess
+      .mockResolvedValueOnce({ known: true, viewers: [ana, ben] })
+      .mockResolvedValue({ known: true, viewers: [ben] })
+    shown()
+    fireEvent.click(await screen.findByRole('button', { name: 'Remove Ana…' }))
+    expect(await screen.findByText(/^Ben's phone last fetched/)).toBeTruthy()
+    expect(api.sharingFetched).toHaveBeenCalledTimes(2)
+    await act(async () => {
+      first(known([{ shareId: 's2', times: [], mayBeCut: false }]))
+      await Promise.resolve()
+    })
+    expect(screen.getByText(/^Ben's phone last fetched/)).toBeTruthy()
+  })
+
+  it('asks the relay nothing while nobody has access', async () => {
+    api.sharingAccess.mockResolvedValue({ known: true, viewers: [] })
+    shown()
+    expect(await screen.findByText('Nobody yet.')).toBeTruthy()
+    expect(api.sharingFetched).not.toHaveBeenCalled()
   })
 })
 
