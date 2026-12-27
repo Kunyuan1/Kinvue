@@ -2694,7 +2694,9 @@ open.
   have a limit of their own, ten at once and then one a second, and the outbox another,
   forty at once and then one a second. So none uses up another's: a pairing's stall
   (`REVEAL_WAIT_MS`) allows for answers, not for waiting here, and its own polling, two
-  requests every 3 seconds, stays inside its own limit. A request past a limit waits; it is
+  requests every 3 seconds, stays inside its own limit. The cost is that code in the page
+  using all three can make thirty requests at once and then three a second, not ten and
+  one. A request past a limit waits; it is
   not refused, which the screen would have to tell apart from a relay not answering. The
   rate is on requests, not on calls over IPC, because one call can make several. The outbox
   is limited too because the page can start a pass, by changing who is sent to. The clock
