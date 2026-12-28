@@ -47,11 +47,14 @@ public class KeepingTest {
         places().secrets.write("pairing", "a secret");
         byte[] onDisk = Files.readAllBytes(new File(apart, "secrets/pairing").toPath());
         assertFalse(new String(onDisk, StandardCharsets.ISO_8859_1).contains("secret"));
+        // Under the one key, or each secret kept would lose the last.
+        places().secrets.write("shares", "another");
         assertEquals("a secret", places().secrets.read("pairing"));
         SecretKey key = new PhoneKey().key(false);
         assertNull(key.getEncoded());
         assertNull(key.getFormat());
         places().secrets.remove("pairing");
+        places().secrets.remove("shares");
     }
 
     @Test
