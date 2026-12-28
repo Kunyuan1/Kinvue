@@ -64,6 +64,8 @@ const IN_CORE_TSX = 'core/ui/__lint_probe__.tsx'
 const OUTSIDE_CORE = MAIN_PROBE
 /** relay/ has an import guard of its own, with the same groups and its own reasons (KV-39). */
 const IN_RELAY = 'relay/__lint_probe__.ts'
+/** So has the caregiver's client (KV-315). */
+const IN_CAREGIVER = 'caregiver/__lint_probe__.ts'
 
 /** What it is, the source, and a fragment of the message it must produce. */
 type Probe = [what: string, source: string, says: string]
@@ -233,10 +235,68 @@ describe('the relay/ import guard (KV-39)', () => {
   })
 })
 
+/** What only the caregiver's client is refused: a webview has no Node, and the relay is the other end. */
+const CAREGIVER_ONLY: Probe[] = [
+  ...RELAY_ONLY,
+  ['a Node module', "import { createHash } from 'node:crypto'", 'must not import a Node module'],
+  ['a Node type', "import type { Server } from 'node:http'", 'must not import a Node module'],
+  ['a Node subpath', "import { readFile } from 'node:fs/promises'", 'must not import a Node module'],
+  ['a Node module by its bare name', "import { randomBytes } from 'crypto'", 'must not import a Node module'],
+  ['a bare Node subpath', "import { readFile } from 'fs/promises'", 'must not import a Node module'],
+  ['relay/ by a relative path', "import { hashOf } from '../relay/keys'", 'must not import from relay/'],
+  ['the relay by its package', "import { hashOf } from '@kinvue/relay/keys'", 'must not import from relay/'],
+]
+
+describe('the caregiver/ import guard (KV-315)', () => {
+  // React is left to it: the screens will be written in it.
+  const probes = [...STATIC.filter(([, , says]) => says !== REACT), ...DYNAMIC, ...CAREGIVER_ONLY]
+
+  it.each(probes)('reports %s', async (_what, source, says) => {
+    const reports = await guard(source, IN_CAREGIVER)
+    expect(reports.some((m) => m.includes(says)), reports.join(' | ')).toBe(true)
+    expect(reports.every((m) => m.includes('caregiver/ ')), reports.join(' | ')).toBe(true)
+  })
+
+  it('allows what it shares with the other two, its own library, and its own files', async () => {
+    for (const source of [
+      "import { ROUTES } from '@kinvue/core/sync/protocol'",
+      "import sodium from 'libsodium-wrappers'",
+      "import { publicKeys } from './crypto'",
+      "import { x } from './screens/events'",
+      "import { useState } from 'react'",
+    ]) {
+      expect(await guard(source, IN_CAREGIVER), source).toEqual([])
+    }
+  })
+
+  it('leaves its tests to run on Node beside the real other ends', async () => {
+    for (const [, source] of CAREGIVER_ONLY) {
+      expect(await guard(source, 'caregiver/tests/__lint_probe__.ts'), source).toEqual([])
+    }
+  })
+
+  it('has a probe for every group and every banned syntax the config holds', async () => {
+    const config = (await eslint.calculateConfigForFile(IN_CAREGIVER)) as {
+      rules: Record<string, [unknown, ...unknown[]]>
+    }
+    const [, importOptions] = config.rules[IMPORTS] ?? []
+    const patterns = (importOptions as { patterns?: { message: string }[] } | undefined)?.patterns
+    const [, ...syntaxOptions] = config.rules[SYNTAX] ?? []
+    // A shape this cannot read is a loud failure, not an empty list that passes.
+    expect(patterns?.length, `${IMPORTS} patterns`).toBeGreaterThan(0)
+    expect(syntaxOptions.length, `${SYNTAX} selectors`).toBeGreaterThan(0)
+    const unprobed = [
+      ...(patterns ?? []).map((p) => p.message),
+      ...(syntaxOptions as { message: string }[]).map((s) => s.message),
+    ].filter((message) => !probes.some(([, , says]) => message.includes(says)))
+    expect(unprobed, 'configured with no probe in this file').toEqual([])
+  })
+})
+
 /**
  * The test vectors stay in the tests (review of #277). Their private keys are published,
  * so code that signs with them makes check-ins anyone can forge, and only lint stops a
- * fallback importing them: core exports the module, for the tests of three workspaces.
+ * fallback importing them: core exports the module, for the tests of four workspaces.
  */
 describe('the test vectors guard', () => {
   const SAYS = 'Only tests import the test vectors'
@@ -247,6 +307,7 @@ describe('the test vectors guard', () => {
     ['by name from app/main', BY_NAME, MAIN_PROBE],
     ['by name from the renderer', BY_NAME, 'app/renderer/__lint_probe__.tsx'],
     ['by name from the relay', BY_NAME, IN_RELAY],
+    ['by name from the caregiver’s client', BY_NAME, IN_CAREGIVER],
     ['by name from core', BY_NAME, IN_CORE],
     ['by a sibling path in core/sync', "import { DEVICE } from './vectors'", IN_SYNC],
     ['by a path with the extension', "import { DEVICE } from '../sync/vectors.ts'", IN_CORE],
@@ -272,6 +333,7 @@ describe('the test vectors guard', () => {
     ['app/tests/__lint_probe__.ts'],
     ['core/tests/__lint_probe__.ts'],
     ['relay/tests/__lint_probe__.ts'],
+    ['caregiver/tests/__lint_probe__.ts'],
   ])('does not report them in %s', async (filePath) => {
     expect(await guard(BY_NAME, filePath)).toEqual([])
   })

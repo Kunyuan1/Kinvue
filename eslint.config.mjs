@@ -2,6 +2,7 @@
 // version numbers do not match and should not be made to: asking for
 // `@eslint/js` at `eslint`'s version fails to install when that release does
 // not exist (KV-134).
+import { builtinModules } from 'node:module'
 import { dirname, resolve } from 'node:path'
 import js from '@eslint/js'
 import tseslint from 'typescript-eslint'
@@ -333,6 +334,102 @@ export default tseslint.config(
   },
   {
     /**
+     * caregiver/ is an app in a phone's webview (KV-34, KV-315): no Node, no Electron, and
+     * neither of the other two ends' code. What it holds the relay and the check-in device
+     * to is only worth something while it shares nothing with them but core/. Type-only
+     * imports too, for core/'s reason above.
+     *
+     * What core/ itself reaches is not seen from here: `caregiver/tests/bundle.test.ts`
+     * bundles the client as a webview loads it and fails on any Node module, whoever asked
+     * for it. Its tests run on Node beside the real other ends, so they are left out. React
+     * is not refused, because the screens will be written in it. `tests/lint-boundary.test.ts`
+     * checks every group fires.
+     */
+    files: ['caregiver/**/*.ts', 'caregiver/**/*.tsx'],
+    ignores: ['caregiver/tests/**'],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          patterns: [
+            {
+              group: ['electron', 'electron/*'],
+              message:
+                'caregiver/ must not import Electron, including its subpaths: it runs in a phone’s webview, ' +
+                'which has none.',
+            },
+            {
+              group: ['@renderer', '@renderer/*'],
+              message:
+                'caregiver/ must not reach into the renderer. What the two apps share lives in ' +
+                '@kinvue/core.',
+            },
+            {
+              group: ['@smartspectra/node-sdk', '@smartspectra/node-sdk/*'],
+              message:
+                'caregiver/ must not import the SDK: it never sees a capture, and the package loads a ' +
+                'native runtime no phone has.',
+            },
+            {
+              group: ['**/app/**', '../app/**', '../../app/**'],
+              message:
+                'caregiver/ must not import from app/, in any spelling: the check-in device is the ' +
+                'other end of the wire, and what the two share is @kinvue/core/sync.',
+            },
+            {
+              group: ['**/relay/**', '../relay/**', '../../relay/**', '@kinvue/relay', '@kinvue/relay/*'],
+              message:
+                'caregiver/ must not import from relay/: the relay is the party its checks are ' +
+                'against, and what the two share is @kinvue/core/sync.',
+            },
+            {
+              group: ['../core', '../core/**', '../../core', '../../core/**'],
+              message:
+                'caregiver/ must not import core/ by a relative path. Import it as @kinvue/core, the ' +
+                'dependency its package.json declares.',
+            },
+            {
+              // By either spelling: `crypto` is `node:crypto` too (review of #316). Anchored,
+              // since an unanchored `events` would also refuse a file of that name here.
+              regex: `^(node:.*|(${builtinModules.join('|')})(/.*)?)$`,
+              message:
+                'caregiver/ must not import a Node module: it runs in a phone’s webview, where there ' +
+                'is none. Take it from the web platform, or through the shell (#179).',
+            },
+          ],
+        },
+      ],
+      'no-restricted-syntax': [
+        'error',
+        {
+          selector: 'ImportExpression',
+          message:
+            'caregiver/ does not use dynamic import(). Import statically, so the caregiver/ import ' +
+            'guard can see what is loaded.',
+        },
+        {
+          selector: "CallExpression[callee.name='require']",
+          message:
+            'caregiver/ does not use require(). Import statically, so the caregiver/ import ' +
+            'guard can see what is loaded.',
+        },
+        {
+          selector: "CallExpression[callee.name='createRequire']",
+          message:
+            'caregiver/ does not use createRequire(). Import statically, so the caregiver/ import ' +
+            'guard can see what is loaded.',
+        },
+        {
+          selector: 'TSImportEqualsDeclaration',
+          message:
+            'caregiver/ does not use `import x = require()`. Import statically, so the caregiver/ import ' +
+            'guard can see what is loaded.',
+        },
+      ],
+    },
+  },
+  {
+    /**
      * The preload and the renderer never import from `app/main` (review of
      * #187), type-only imports included, for the reason core/'s are banned
      * above: `import type` is erased today, and the next value import is a
@@ -448,7 +545,7 @@ export default tseslint.config(
      * The test vectors stay in the tests (review of #277).
      *
      * `core/sync/vectors.ts` holds private keys that are published, so a check-in signed
-     * with them can be forged by anyone. Core exports it, because the tests of three
+     * with them can be forged by anyone. Core exports it, because the tests of four
      * workspaces import it by package name, so nothing but this keeps a fallback in #40
      * from importing `DEVICE.signSeed`: it would typecheck, build and pass.
      *

@@ -1,0 +1,490 @@
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import sodium from 'libsodium-wrappers'
+import { FIRST_LINK } from '@kinvue/core/sync/envelope'
+import type { DeviceSealer } from '../../app/main/envelope-seal'
+import { createCheckInStore, type Held, whoseOf } from '../check-ins'
+import {
+  newSecrets,
+  openFromStorage,
+  publicKeys,
+  random32,
+  sealForStorage,
+  sha256Hex,
+} from '../crypto'
+import { UnreadableKeptError } from '../keeping'
+import { type CaregiverClient, createCaregiverClient } from '../phone'
+import { createShareStore, type LiveShare } from '../shares'
+import { deviceKeys, type Household, household, phone, sealAll } from './helpers'
+
+/**
+ * What the phone takes from the relay and what it refuses (KV-315, T13), through the real
+ * relay's store and the check-in device's own sealing.
+ */
+
+const SHARE = '11111111-2222-4333-8444-555555555555'
+/** Records no version reads as a check-in: held aside, which is enough to count them by. */
+const RECORDS = ['one', 'two', 'three', 'four'].map((n) => JSON.stringify({ kind: 'test', n }))
+
+let home: Household
+let kept: ReturnType<typeof phone>
+let share: LiveShare
+let me: { key: string; receiveKey: string }
+let client: CaregiverClient
+let paths: string[]
+/** What becomes of a request; undefined lets it through. */
+let meddle: (path: string, through: () => Promise<Response>) => Promise<Response> | undefined
+
+const lost = async (): Promise<Response> => {
+  throw new TypeError('network')
+}
+const answering = (status: number, body: unknown) => async (): Promise<Response> =>
+  new Response(JSON.stringify(body), { status })
+
+const open = (): CaregiverClient =>
+  createCaregiverClient({
+    phone: kept,
+    now: () => home.clock.at,
+    fetch: (input, init) => {
+      const { pathname } = new URL(String(input))
+      paths.push(pathname)
+      const through = () => fetch(input, init)
+      return meddle(pathname, through) ?? through()
+    },
+  })
+
+beforeEach(async () => {
+  home = await household()
+  kept = phone()
+  paths = []
+  meddle = () => undefined
+  const secrets = await newSecrets()
+  const filesKey = await random32()
+  share = { id: SHARE, ended: false, address: home.base, device: home.keys, secrets, filesKey }
+  me = await publicKeys(secrets)
+  await createShareStore(kept.secrets).add(share)
+  await home.relay.enrolViewer(me.key, me.receiveKey, home.clock.at)
+  client = open()
+})
+afterEach(() => home.close())
+
+const post = async (envelopes: { stream: number; sealed: string }[]) => {
+  const posted = envelopes.map(({ stream, sealed }) => ({ viewer: me.key, stream, sealed }))
+  const answer = await home.client.postEnvelopes(posted)
+  expect(answer?.status).toBe(200)
+}
+const held = async (): Promise<Held> =>
+  createCheckInStore(kept.files).load(await whoseOf(share))
+const acked = async (): Promise<number | undefined> =>
+  (await home.relay.deliveries(home.clock.at)).viewers[0]?.ackedThrough
+const received = (added: number, trouble: unknown = null, ack = 'done') => ({
+  kind: 'received',
+  added,
+  trouble,
+  ack,
+})
+/** The relay as it chooses to answer the mailbox: these, whatever it holds. */
+const serving = (...envelopes: { stream: number; sealed: string }[]) => {
+  meddle = (path) =>
+    path === '/v1/envelopes'
+      ? answering(200, { envelopes: envelopes.map(({ stream, sealed }) => ({ stream, sealed })) })()
+      : undefined
+}
+
+describe('a delivery', () => {
+  it('is kept whole and in order, then acknowledged', async () => {
+    const stream = await sealAll(home.sealer, me, RECORDS)
+    await post(stream)
+    expect(await client.receive(SHARE)).toEqual(received(4))
+    expect((await held()).envelopes).toHaveLength(4)
+    expect((await held()).link).toBe(stream[3]?.link)
+    expect(await acked()).toBe(4)
+    expect(await client.receive(SHARE)).toEqual(received(0))
+  })
+
+  it('goes on from the last one held, after the app was killed', async () => {
+    const stream = await sealAll(home.sealer, me, RECORDS)
+    await post(stream.slice(0, 2))
+    await client.receive(SHARE)
+    client = open()
+    await post(stream.slice(2))
+    expect(await client.receive(SHARE)).toEqual(received(2))
+    expect(await acked()).toBe(4)
+  })
+
+  it('is not acknowledged unless it was kept', async () => {
+    await post(await sealAll(home.sealer, me, RECORDS))
+    kept.files.before = () => {
+      throw new Error('disk full')
+    }
+    await expect(client.receive(SHARE)).rejects.toThrow('disk full')
+    expect(await acked()).toBe(0)
+    kept.files.before = () => undefined
+    expect(await client.receive(SHARE)).toEqual(received(4))
+    expect(await acked()).toBe(4)
+  })
+
+  it('is acknowledged again when the acknowledgement was lost, and kept once', async () => {
+    await post(await sealAll(home.sealer, me, RECORDS))
+    meddle = (path) => (path === '/v1/ack' ? lost() : undefined)
+    expect(await client.receive(SHARE)).toEqual(received(4, null, 'owed'))
+    const writes = kept.files.writes.length
+    meddle = () => undefined
+    expect(await client.receive(SHARE)).toEqual(received(0))
+    expect(await acked()).toBe(4)
+    expect(kept.files.writes).toHaveLength(writes)
+  })
+
+  it('is read by number, whatever order the relay lists it in', async () => {
+    await post(await sealAll(home.sealer, me, RECORDS))
+    meddle = (path, through) =>
+      path === '/v1/envelopes'
+        ? through().then(async (res) => {
+            const body = (await res.json()) as { envelopes: unknown[] }
+            return new Response(JSON.stringify({ envelopes: body.envelopes.reverse() }))
+          })
+        : undefined
+    expect(await client.receive(SHARE)).toEqual(received(4))
+  })
+})
+
+describe('a second delivery at a number already held (T13)', () => {
+  it('is the same one when only the box is new', async () => {
+    const [first] = await sealAll(home.sealer, me, RECORDS.slice(0, 1))
+    const [again] = await sealAll(home.sealer, me, RECORDS.slice(0, 1))
+    expect(again?.sealed).not.toBe(first?.sealed)
+    await post([first!])
+    // Taken, and never acknowledged: so the device seals it again and the relay takes it.
+    meddle = (path) => (path === '/v1/ack' ? lost() : undefined)
+    await client.receive(SHARE)
+    await post([again!])
+    meddle = () => undefined
+    expect(await client.receive(SHARE)).toEqual(received(0))
+    expect(await acked()).toBe(1)
+  })
+
+  it('is refused when it says anything else, even signed by the device, and not acknowledged', async () => {
+    const [first] = await sealAll(home.sealer, me, ['{"kind":"test","n":1}'])
+    // The same fields to a parser, and other bytes: not the same envelope.
+    const [other] = await sealAll(home.sealer, me, ['{"n":1,"kind":"test"}'])
+    await post([first!])
+    meddle = (path) => (path === '/v1/ack' ? lost() : undefined)
+    await client.receive(SHARE)
+    await post([other!])
+    meddle = () => undefined
+    const trouble = { stream: 1, what: 'changed' }
+    expect(await client.receive(SHARE)).toEqual(received(0, trouble, 'owed'))
+    expect(await acked()).toBe(0)
+    expect((await held()).envelopes[0]?.signed).toContain('{"kind":"test","n":1}')
+    // Said again after a restart, from what is kept.
+    expect(await open().read(SHARE)).toMatchObject({ trouble })
+  })
+})
+
+describe('an envelope already held, handed over again at another number', () => {
+  it('is misplaced, not a changed copy of the one held there', async () => {
+    const stream = await sealAll(home.sealer, me, RECORDS.slice(0, 2))
+    await post(stream)
+    meddle = (path) => (path === '/v1/ack' ? lost() : undefined)
+    await client.receive(SHARE)
+    await post([{ stream: 2, sealed: stream[0]!.sealed }])
+    meddle = () => undefined
+    expect(await client.receive(SHARE)).toEqual(received(0, { stream: 2, what: 'misplaced' }, 'owed'))
+    expect(await acked()).toBe(1)
+  })
+})
+
+describe('a stream that was dropped from, reordered or forged (T13)', () => {
+  it('stops at a missing one, keeps those before it, and mends when it comes', async () => {
+    const stream = await sealAll(home.sealer, me, RECORDS)
+    await post([stream[0]!, stream[2]!, stream[3]!])
+    const trouble = { stream: 2, what: 'missing' }
+    expect(await client.receive(SHARE)).toEqual(received(1, trouble))
+    expect(await acked()).toBe(1)
+    await post([stream[1]!])
+    expect(await client.receive(SHARE)).toEqual(received(3))
+    expect(await acked()).toBe(4)
+  })
+
+  it('refuses the relay’s renumbering of one', async () => {
+    const stream = await sealAll(home.sealer, me, RECORDS)
+    await post([{ stream: 1, sealed: stream[1]!.sealed }])
+    expect(await client.receive(SHARE)).toEqual(received(0, { stream: 1, what: 'misplaced' }))
+    expect(await acked()).toBe(0)
+  })
+
+  it('refuses one that links to another history', async () => {
+    const [first] = await sealAll(home.sealer, me, RECORDS.slice(0, 1))
+    const other = await sealAll(home.sealer, me, ['another', RECORDS[1]!])
+    await post([first!, other[1]!])
+    expect(await client.receive(SHARE)).toEqual(received(1, { stream: 2, what: 'misplaced' }))
+    expect(await acked()).toBe(1)
+  })
+
+  it('refuses one signed for another viewer, though sealed to this phone', async () => {
+    // Another viewer's envelope, opened by someone who holds their phone and sealed on.
+    await sodium.ready
+    const box = sodium.crypto_box_keypair()
+    const other = await publicKeys(await newSecrets())
+    const theirs = { ...other, receiveKey: Buffer.from(box.publicKey).toString('base64url') }
+    const [envelope] = await sealAll(home.sealer, theirs, RECORDS.slice(0, 1))
+    const plain = sodium.crypto_box_seal_open(
+      Buffer.from(envelope!.sealed, 'base64url'),
+      box.publicKey,
+      box.privateKey,
+    )
+    const sealed = sodium.crypto_box_seal(plain, Buffer.from(me.receiveKey, 'base64url'))
+    await post([{ stream: 1, sealed: Buffer.from(sealed).toString('base64url') }])
+    expect(await client.receive(SHARE)).toEqual(received(0, { stream: 1, what: 'misplaced' }))
+  })
+
+  it('refuses one another device made', async () => {
+    const impostor: DeviceSealer = (await deviceKeys()).sealer
+    await post(await sealAll(impostor, me, RECORDS))
+    expect(await client.receive(SHARE)).toEqual(received(0, { stream: 1, what: 'unsigned' }))
+    expect(kept.files.kept.size).toBe(1)
+    expect((await held()).envelopes).toEqual([])
+  })
+
+  it('refuses what does not open, and takes the real one when it comes', async () => {
+    const [first] = await sealAll(home.sealer, me, RECORDS.slice(0, 1))
+    await post([{ stream: 1, sealed: 'AAAA' }])
+    const trouble = { stream: 1, what: 'unopened' }
+    expect(await client.receive(SHARE)).toEqual(received(0, trouble))
+    // An empty mailbox says nothing about it, so it is still said.
+    meddle = (path) => (path === '/v1/envelopes' ? answering(200, { envelopes: [] })() : undefined)
+    expect(await client.receive(SHARE)).toEqual(received(0, trouble))
+    meddle = () => undefined
+    await post([first!])
+    expect(await client.receive(SHARE)).toEqual(received(1))
+    expect(await client.read(SHARE)).toMatchObject({ trouble: null })
+  })
+})
+
+describe('what stopped a delivery, once recorded (review of #316)', () => {
+  it('is not cleared by copies of what is already held, which say nothing about it', async () => {
+    const stream = await sealAll(home.sealer, me, RECORDS)
+    const forged = await sealAll((await deviceKeys()).sealer, me, RECORDS)
+    await post(stream)
+    serving(stream[0]!, stream[1]!)
+    expect(await client.receive(SHARE)).toMatchObject({ added: 2, trouble: null })
+    serving(forged[2]!)
+    const trouble = { stream: 3, what: 'unsigned' }
+    expect(await client.receive(SHARE)).toMatchObject({ added: 0, trouble })
+    serving(stream[0]!, stream[1]!)
+    expect(await client.receive(SHARE)).toMatchObject({ added: 0, trouble })
+    expect(await open().read(SHARE)).toMatchObject({ trouble })
+    // Only the real third one clears it.
+    serving(stream[2]!)
+    expect(await client.receive(SHARE)).toMatchObject({ added: 1, trouble: null })
+  })
+
+  it('is cleared when the genuine copy of a changed one comes', async () => {
+    const [first] = await sealAll(home.sealer, me, RECORDS.slice(0, 1))
+    const [other] = await sealAll(home.sealer, me, RECORDS.slice(1, 2))
+    serving(first!)
+    await client.receive(SHARE)
+    serving(other!)
+    expect(await client.receive(SHARE)).toMatchObject({ trouble: { stream: 1, what: 'changed' } })
+    serving(first!)
+    expect(await client.receive(SHARE)).toMatchObject({ added: 0, trouble: null })
+  })
+})
+
+describe('an acknowledgement the relay refuses', () => {
+  it('is told apart from one that was lost', async () => {
+    // The relay let the first go by its own retention while the phone held it unacknowledged.
+    const stream = await sealAll(home.sealer, me, RECORDS.slice(0, 2))
+    await post([stream[1]!])
+    serving(stream[0]!, stream[1]!)
+    expect(await client.receive(SHARE)).toEqual(received(2, null, 'refused'))
+    meddle = (path) => (path === '/v1/ack' ? lost() : undefined)
+    expect(await client.receive(SHARE)).toEqual(received(0, null, 'owed'))
+  })
+})
+
+describe('sharing that has ended (T5, T12)', () => {
+  const give = async () => {
+    await post(await sealAll(home.sealer, me, RECORDS))
+    await client.receive(SHARE)
+    expect(kept.files.kept.size).toBe(1)
+  }
+
+  it('deletes the check-ins and the keys, and says only that', async () => {
+    await give()
+    await home.client.endViewer(me.key)
+    expect(await client.receive(SHARE)).toEqual({ kind: 'ended' })
+    expect(kept.files.kept.size).toBe(0)
+    expect(kept.secrets.kept.get('shares')).toBe(
+      JSON.stringify({ version: 1, shares: [{ id: SHARE, ended: true }] }),
+    )
+    expect(await client.shares()).toEqual([{ id: SHARE, ended: true }])
+    expect(await client.read(SHARE)).toEqual({ ended: true })
+    const asked = paths.length
+    expect(await client.receive(SHARE)).toEqual({ kind: 'ended' })
+    expect(paths).toHaveLength(asked)
+    await client.forget(SHARE)
+    expect(await client.shares()).toEqual([])
+  })
+
+  it('deletes them when it ends between the delivery and its acknowledgement', async () => {
+    await post(await sealAll(home.sealer, me, RECORDS))
+    meddle = (path) => {
+      if (path !== '/v1/ack') return undefined
+      return answering(410, { status: 'ended' })()
+    }
+    expect(await client.receive(SHARE)).toEqual({ kind: 'ended' })
+    expect(kept.files.kept.size).toBe(0)
+  })
+
+  it('shows none of them when killed before they were gone, and deletes them next time', async () => {
+    await give()
+    await home.client.endViewer(me.key)
+    kept.files.before = () => {
+      throw new Error('killed')
+    }
+    await expect(client.receive(SHARE)).rejects.toThrow('killed')
+    kept.files.before = () => undefined
+    client = open()
+    expect(kept.files.kept.size).toBe(1)
+    // Reading it is asking about it, and a screen may never ask to receive it again.
+    expect(await client.read(SHARE)).toEqual({ ended: true })
+    expect(kept.files.kept.size).toBe(0)
+  })
+
+  it('says it ended though the check-ins cannot be deleted yet, and tries again', async () => {
+    await give()
+    await home.client.endViewer(me.key)
+    kept.files.before = () => {
+      throw new Error('busy')
+    }
+    await expect(client.receive(SHARE)).rejects.toThrow('busy')
+    expect(await client.read(SHARE)).toEqual({ ended: true })
+    kept.files.before = () => undefined
+    expect(await client.receive(SHARE)).toEqual({ kind: 'ended' })
+    expect(kept.files.kept.size).toBe(0)
+  })
+
+  it('deletes a copy this app cannot read, without fetching anything for it', async () => {
+    await give()
+    kept.files.kept.set(`check-ins-${SHARE}`, '{"version":2}')
+    paths.length = 0
+    await expect(client.receive(SHARE)).rejects.toThrow('newer version')
+    expect(paths).toEqual(['/v1/standing'])
+    expect(kept.files.kept.size).toBe(1)
+    await home.client.endViewer(me.key)
+    expect(await client.receive(SHARE)).toEqual({ kind: 'ended' })
+    expect(kept.files.kept.size).toBe(0)
+  })
+
+  it.each([
+    ['a 410 with no such body', 410, null, 'refused'],
+    ['a proxy’s 410', 410, { error: 'gone' }, 'refused'],
+    ['a 404', 404, { status: 'ended' }, 'refused'],
+    ['a phone the relay does not know (T21)', 401, { error: 'not enrolled' }, 'not-known'],
+    ['a clock that has drifted', 401, { error: 'outside the time window' }, 'clock'],
+    ['a server that failed', 500, { status: 'ended' }, 'unreachable'],
+  ])('is not what %s says: nothing is deleted', async (_what, status, body, kind) => {
+    await give()
+    meddle = answering(status, body)
+    expect(await client.receive(SHARE)).toMatchObject({ kind })
+    expect((await held()).envelopes).toHaveLength(4)
+    expect(await client.shares()).toEqual([{ id: SHARE, ended: false }])
+  })
+
+  it('does not let a share still live be taken off the list', async () => {
+    await expect(client.forget(SHARE)).rejects.toThrow('has ended')
+    expect(await client.shares()).toHaveLength(1)
+  })
+})
+
+describe('an answer that is not a mailbox', () => {
+  it.each([
+    ['no list', { envelopes: 'none' }],
+    ['a number that is not one', { envelopes: [{ stream: 0, sealed: 'AAAA' }] }],
+    ['a box that is not base64url', { envelopes: [{ stream: 1, sealed: '!' }] }],
+  ])('is refused whole: %s', async (_what, body) => {
+    meddle = answering(200, body)
+    expect(await client.receive(SHARE)).toEqual({ kind: 'refused', status: 200 })
+    expect(kept.files.kept.size).toBe(0)
+  })
+
+  it('is unreachable when nothing came', async () => {
+    meddle = lost
+    expect(await client.receive(SHARE)).toEqual({ kind: 'unreachable' })
+  })
+})
+
+describe('what is kept, read back', () => {
+  const NAME = `check-ins-${SHARE}`
+  interface Inside {
+    envelopes: { signed: string; signature: string }[]
+    trouble: unknown
+  }
+  const sealedIn = (): string =>
+    (JSON.parse(kept.files.kept.get(NAME) ?? '') as { sealed: string }).sealed
+  const file = async (): Promise<Inside> =>
+    JSON.parse((await openFromStorage(share.filesKey, sealedIn())) ?? '') as Inside
+  beforeEach(async () => {
+    await post(await sealAll(home.sealer, me, RECORDS))
+    await client.receive(SHARE)
+  })
+
+  it.each<[string, (f: Inside) => void]>([
+    ['one changed', (f) => (f.envelopes[1]!.signed = f.envelopes[1]!.signed.replace('two', 'ten'))],
+    ['the last one changed', (f) => (f.envelopes[3]!.signed += ' ')],
+    ['one missing', (f) => f.envelopes.splice(1, 1)],
+    ['the last signature another’s', (f) => (f.envelopes[3]!.signature = f.envelopes[0]!.signature)],
+    ['a signature that is not one', (f) => (f.envelopes[0]!.signature = 'x')],
+    ['trouble that is not one', (f) => (f.trouble = { stream: 1, what: 'odd' })],
+  ])('is refused with %s, and left as it is', async (_what, change) => {
+    const f = await file()
+    change(f)
+    const sealed = await sealForStorage(share.filesKey, JSON.stringify(f))
+    const text = JSON.stringify({ version: 1, sealed })
+    kept.files.kept.set(NAME, text)
+    await expect(client.read(SHARE)).rejects.toThrow(UnreadableKeptError)
+    await expect(client.receive(SHARE)).rejects.toThrow(UnreadableKeptError)
+    expect(kept.files.kept.get(NAME)).toBe(text)
+  })
+
+  it('holds nothing readable, and nothing opens it once the share has ended (T12)', async () => {
+    const { filesKey } = share
+    const backup = kept.files.kept.get(NAME) ?? ''
+    expect(Object.keys(JSON.parse(backup) as object).sort()).toEqual(['sealed', 'version'])
+    expect(Buffer.from(sealedIn(), 'base64url').toString('latin1')).not.toContain('kinvue-envelope')
+    await home.client.endViewer(me.key)
+    await client.receive(SHARE)
+    // Whatever kept a copy of the files: the key to it was only ever in secure storage.
+    expect(backup).not.toContain(filesKey)
+    expect(JSON.stringify([...kept.secrets.kept])).not.toContain(filesKey)
+    expect(await openFromStorage(await random32(), (JSON.parse(backup) as { sealed: string }).sealed)).toBeNull()
+  })
+
+  it('is sealed afresh each time, never twice with the same nonce', async () => {
+    const [one, two] = [await sealForStorage(share.filesKey, 'x'), await sealForStorage(share.filesKey, 'x')]
+    expect(one.slice(0, 32)).not.toBe(two.slice(0, 32))
+  })
+
+  it('is refused for one byte changed, an earlier signature’s included', async () => {
+    // Taken as it was, the genuine envelope arriving again would read as `changed`: the
+    // relay blamed for damage on this phone, and the share stopped for good.
+    const bytes = Buffer.from(sealedIn(), 'base64url')
+    bytes[60] = (bytes[60] ?? 0) ^ 1
+    kept.files.kept.set(NAME, JSON.stringify({ version: 1, sealed: bytes.toString('base64url') }))
+    await expect(client.receive(SHARE)).rejects.toThrow('do not open')
+  })
+
+  it('is refused under another device’s key', async () => {
+    const store = createCheckInStore(kept.files)
+    const { keys } = await deviceKeys()
+    await expect(store.load({ ...(await whoseOf(share)), device: keys.key })).rejects.toThrow('not signed')
+  })
+
+  it('names what each link rests on: the exact text', async () => {
+    const { envelopes } = await file()
+    expect(envelopes[0]?.signed.split('\n')[3]).toBe(FIRST_LINK)
+    for (const [i, { signed }] of envelopes.slice(1).entries()) {
+      expect(signed.split('\n')[3]).toBe(await sha256Hex(envelopes[i]!.signed))
+    }
+  })
+})

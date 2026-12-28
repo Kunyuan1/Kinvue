@@ -29,6 +29,7 @@ import {
   REFUSED,
   REQUEST_WINDOW_MS,
   ROUTES,
+  STANDING,
   type Ack,
   type DeviceValue,
   type Enrol,
@@ -413,7 +414,7 @@ const BAD_SIGNATURE = 'bad signature'
  * 404, as an unknown one is, but worded apart and never counted, since only an id that
  * existed is remembered and whoever asks at one is not guessing.
  */
-const CLOSED = 'that pairing has closed'
+const CLOSED = REFUSED.pairingClosed
 
 /**
  * A request that ended before it was whole: the caller hung up, or lost its network, or
@@ -759,7 +760,7 @@ export function createRelayServer({
       // Not counted (review of #279): a viewer polling its join, or its device, when the
       // pairing closed is not guessing at an id. The relay remembers only ids that existed.
       if (result.kind === 'closed') throw new Refusal(404, CLOSED)
-      if (result.kind === 'taken') throw new Refusal(409, 'someone joined it already')
+      if (result.kind === 'taken') throw new Refusal(409, REFUSED.joinedAlready)
       if (result.kind === 'recommitted') {
         throw new Refusal(409, 'joined already, with another commitment')
       }
@@ -819,6 +820,11 @@ export function createRelayServer({
       const acked = await store.ack(key, (value as Ack).through, at)
       if (acked.kind === 'gap') throw new Refusal(422, `stream ${acked.missing} not held here`)
       send(res, 204)
+      return
+    }
+    if (path === ROUTES.standing && req.method === 'GET') {
+      only(role, 'viewer')
+      send(res, 200, STANDING)
       return
     }
     if (path === ROUTES.deliveries && req.method === 'GET') {

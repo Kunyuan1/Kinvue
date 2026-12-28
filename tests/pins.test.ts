@@ -4,6 +4,7 @@ import semver from 'semver'
 import { describe, expect, it } from 'vitest'
 import pkg from '../package.json'
 import desktop from '../app/package.json'
+import caregiver from '../caregiver/package.json'
 import lock from '../package-lock.json'
 
 /**
@@ -134,6 +135,12 @@ describe('exact version pins (KV-131)', () => {
     expect(deps.libsodium).toBe(deps['libsodium-wrappers'])
     const yml = readFileSync(join(__dirname, '../.github/dependabot.yml'), 'utf8')
     expect(ownGroups(yml).get('libsodium')).toEqual(['"libsodium"', '"libsodium-wrappers"'])
+    // The caregiver's client opens what the app seals (KV-315), at the same release: one
+    // copy in the tree, and one PR, since a group moves every workspace that declares it.
+    expect(caregiver.dependencies).toEqual({
+      libsodium: deps.libsodium,
+      'libsodium-wrappers': deps['libsodium-wrappers'],
+    })
     expect(yml.indexOf('\n      libsodium:\n')).toBeLessThan(yml.indexOf('\n      minor-and-patch:\n'))
   })
 })

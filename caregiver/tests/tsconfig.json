@@ -1,0 +1,5 @@
+{
+  // The tests run on Node, beside the real relay and the check-in device's own code.
+  "extends": "../../tsconfig.base.json",
+  "include": ["**/*.ts"]
+}

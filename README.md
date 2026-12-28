@@ -24,8 +24,9 @@ It should be enough to understand how the system fits together and where to make
 > one takes readings, asked before each reading who is taking it. Remote access (Phase 5)
 > has begun with the household's own relay (KV-39): a phone can be paired through it and
 > removed again (#40), and each approved phone is sent its check-ins through it, sealed so
-> only it can open them (#41, KV-304). The caregiver's app that reads them (#42) is not
-> built yet. Nothing here has been used by anyone it was built for.
+> only it can open them (#41, KV-304). Of the caregiver's app that reads them (#42), the
+> part that receives and checks them is built (KV-315); its screens are not, and there is
+> nothing to install. Nothing here has been used by anyone it was built for.
 
 ---
 
@@ -37,7 +38,8 @@ It should be enough to understand how the system fits together and where to make
 | **app/preload** | `contextBridge` · a named-call IPC surface, no generic passthrough |
 | **app/renderer** | React 19 · Tailwind CSS v4 · TypeScript — the caregiver dashboard |
 | **core/** | Framework-free TypeScript: baseline, rules, scoring, session types, demo seed, the share set, the sync protocol |
-| **relay/** | Node 22+ · `node:http(s)` and `node:crypto` only, bundled with core into one file by esbuild — the household's own relay (KV-39); nothing connects to it yet |
+| **relay/** | Node 22+ · `node:http(s)` and `node:crypto` only, bundled with core into one file by esbuild — the household's own relay (KV-39), which the desktop app sends through (KV-304) |
+| **caregiver/** | TypeScript for a phone's webview, with no Node: libsodium and WebCrypto — what receives, checks and keeps the check-ins sent to a caregiver (KV-315); no screens yet |
 | **Vitals** | [Presage SmartSpectra](https://smartspectra.presagetech.com/) `@smartspectra/node-sdk` v3 — camera-based pulse, breathing and HRV |
 | **Data** | A single JSON file under Electron's `userData`. No server and no database of ours; the SDK itself calls out during a capture (KV-65) |
 | **Build** | electron-vite 5 on Vite 7 · TypeScript 5.9 · Vitest · ESLint 10 |
@@ -133,10 +135,10 @@ The session being scored is **never** part of the baseline it is compared agains
 
 ## Repository Layout
 
-Three npm workspaces (KV-38): `core/` is the `@kinvue/core` package, `app/` is the
-desktop app, which imports it by that name, and `relay/` is the household's relay
-(KV-39), which nothing connects to yet. The caregiver's app (#42) arrives as a workspace
-of its own. Every check is run once, from the root, over all of them.
+Four npm workspaces (KV-38): `core/` is the `@kinvue/core` package, `app/` is the
+desktop app, which imports it by that name, `relay/` is the household's relay (KV-39),
+and `caregiver/` is the caregiver's client, so far without its screens (KV-315). Every
+check is run once, from the root, over all of them.
 
 ```
 package.json             the workspace root: which workspaces there are, and the checks
@@ -371,11 +373,11 @@ relay/                   `@kinvue/relay`: the household's relay (KV-39), on Node
                          one-time token at start, and its log on standard output
   server.ts              the routes: envelopes in from the check-in device, out to the
                          viewer they were sealed to; acknowledgements; when each viewer
-                         fetched; a viewer's sharing ended. Who gets in: the device by
-                         the household's one-time token, a viewer by a pairing the
-                         device opened, which commits before it reveals (KV-276), and
-                         confirmed. Failed attempts limited per address; logs with no
-                         key, id or body
+                         fetched; a viewer told they are one; a viewer's sharing ended.
+                         Who gets in: the device by the household's one-time token, a
+                         viewer by a pairing the device opened, which commits before it
+                         reveals (KV-276), and confirmed. Failed attempts limited per
+                         address; logs with no key, id or body
   store.ts               what it holds, in one file: keys, sealed envelopes, fetch times,
                          and briefly a token's hash, an open pairing, or an ended
                          pairing's id; a version 2 file is upgraded, its open pairings
@@ -383,6 +385,23 @@ relay/                   `@kinvue/relay`: the household's relay (KV-39), on Node
   keys.ts                checking a request's Ed25519 signature, with node:crypto
   tests/                 over real HTTP, with real signatures
   dist/main.js           the bundle `npm run build` makes and `npm run relay` runs
+
+caregiver/               `@kinvue/caregiver`: the caregiver's client (#42), for a phone's
+                         webview. The receiving half, with no screens (KV-315); it shares
+                         core with the other two ends and none of their code
+  phone.ts               the whole of it, over the storage and `fetch` the shell hands it:
+                         pair, receive, read back, and forget a share that ended
+  pairing.ts             joins a pairing, commits before it reveals, and is paired only once
+                         both people say the codes match
+  receive.ts             one delivery: opened, checked, kept, and only then acknowledged
+  check-ins.ts           what a share has brought, as it was signed, sealed under the
+                         share's own key; and what a screen shows of it
+  shares.ts              who this phone receives from, with the keys for each
+  crypto.ts              signing, opening and hashing, over libsodium and WebCrypto
+  relay-client.ts        its signed requests, and what the relay's answers mean
+  keeping.ts             the two places the shell keeps things for it
+  tests/                 against the real relay and the check-in device's own code, and
+                         bundled as a webview loads it
 
 tests/                   the repo's: the lint guards, the lockfile, the pins, and the
                          workspaces themselves (KV-38)
@@ -498,7 +517,7 @@ check-in that quietly invented vitals would be worse than no check-in at all.
 
 The household's own relay, for remote access (Phase 5). The desktop app pairs phones
 through it (#40) and posts each one its check-ins, sealed so only that phone can open them
-(#41). The caregiver's app that collects them (#42) is not built yet, so running one now is
+(#41). There is no caregiver's app to collect them with yet (#42), so running one now is
 for trying it; what it is sent is under *Privacy*.
 
 To try it in a checkout, which builds it and then runs it:
@@ -1139,3 +1158,5 @@ a push to it (KV-54).
   send from. Read *Planning for remote access* in `ARCHITECTURE.md` first.
 - **Change the relay or its protocol** → `core/sync/protocol.ts` for what both ends agree
   on, `relay/server.ts` for the routes.
+- **Change what a caregiver's phone does with a check-in** → `caregiver/receive.ts`. Read
+  threat T13 in `ARCHITECTURE.md` first.
