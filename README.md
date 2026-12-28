@@ -25,9 +25,9 @@ It should be enough to understand how the system fits together and where to make
 > has begun with the household's own relay (KV-39): a phone can be paired through it and
 > removed again (#40), and each approved phone is sent its check-ins through it, sealed so
 > only it can open them (#41, KV-304). Of the caregiver's app that reads them (#42), the
-> part that receives and checks them is built (KV-315), and its first screens, to pair and to
-> read the latest check-ins (KV-318); there is no phone app around them, so nothing to
-> install. Nothing here has been used by anyone it was built for.
+> part that receives and checks them is built (KV-315), and its screens, to pair and to read
+> the latest check-ins (KV-318), their history and trends (KV-321); there is no phone app
+> around them, so nothing to install. Nothing here has been used by anyone it was built for.
 
 ---
 
@@ -41,7 +41,7 @@ It should be enough to understand how the system fits together and where to make
 | **core/** | Framework-free TypeScript: baseline, rules, scoring, session types, demo seed, the share set, the sync protocol |
 | **ui/** | React components and theme colours that both of the caregiver's screens draw with: a check-in, the trend (KV-318) |
 | **relay/** | Node 22+ · `node:http(s)` and `node:crypto` only, bundled with core into one file by esbuild — the household's own relay (KV-39), which the desktop app sends through (KV-304) |
-| **caregiver/** | TypeScript and React 19 for a phone's webview, with no Node: libsodium and WebCrypto — what receives, checks and keeps the check-ins sent to a caregiver (KV-315), and its screens for pairing and the latest check-ins (KV-318); no phone app around it yet |
+| **caregiver/** | TypeScript and React 19 for a phone's webview, with no Node: libsodium and WebCrypto — what receives, checks and keeps the check-ins sent to a caregiver (KV-315), and its screens for pairing, the latest check-ins (KV-318), and history and trends (KV-321); no phone app around it yet |
 | **Vitals** | [Presage SmartSpectra](https://smartspectra.presagetech.com/) `@smartspectra/node-sdk` v3 — camera-based pulse, breathing and HRV |
 | **Data** | A single JSON file under Electron's `userData`. No server and no database of ours; the SDK itself calls out during a capture (KV-65) |
 | **Build** | electron-vite 5 on Vite 7 · TypeScript 5.9 · Vitest · ESLint 10 |
@@ -391,8 +391,8 @@ ui/                      `@kinvue/ui`: what the desktop app and the phone both d
   theme.css              the colours and the focus marks; their contrast is tested (KV-20)
 
 caregiver/               `@kinvue/caregiver`: the caregiver's client (#42), for a phone's
-                         webview: what receives check-ins (KV-315) and its first screens
-                         (KV-318). It shares core and ui, and none of the other ends' code
+                         webview: what receives check-ins (KV-315) and its screens (KV-318,
+                         KV-321). It shares core and ui, and none of the other ends' code
   phone.ts               the whole of it, over the storage and `fetch` the shell hands it:
                          pair, receive, read back, and forget a share that ended
   pairing.ts             joins a pairing, commits before it reveals, and is paired only once
@@ -405,9 +405,16 @@ caregiver/               `@kinvue/caregiver`: the caregiver's client (#42), for 
   relay-client.ts        its signed requests, and what the relay's answers mean
   keeping.ts             the two places the shell keeps things for it
   screens/
-    App.tsx              everyone this phone follows, and the way to follow someone
-    Followed.tsx         one person's latest day, asked for as it is shown, with whatever
-                         went wrong said beside it
+    App.tsx              everyone this phone follows, a line for each when there are
+                         several, and the way to follow someone
+    Followed.tsx         one person's latest day
+    History.tsx          one person's trend, and every check-in this phone holds, by day
+    CheckIn.tsx          one check-in on the dashboard's card, saying what was sent
+    share-states.ts      what is held of each share and what asking came to, kept while
+                         the screens over it come and go
+    useShare.ts          one share while it is on a screen: asked after when it is due
+    Delivery.tsx         whatever went wrong with that, said beside the check-ins
+    Ended.tsx            sharing that has ended, and taking it off the list
     Pair.tsx             a pairing, from what was read out to both people's yes
     NameForm.tsx         what the caregiver calls them, kept on the phone alone
     words.ts             what is said when it is not simply a check-in

@@ -9,7 +9,8 @@ import type { PairingState } from '../pairing'
 import type { CaregiverClient, ShareListed, ShareShown } from '../phone'
 import type { Received } from '../receive'
 import App from '../screens/App'
-import { ASK_EVERY_MS } from '../screens/Followed'
+import { DAYS_AT_ONCE } from '../screens/History'
+import { ASK_EVERY_MS } from '../screens/share-states'
 
 /**
  * The phone's screens (KV-318), with the client stood in for: that each draws what it is
@@ -34,6 +35,8 @@ const holding = (...checkIns: SharedRecord[]): ShareShown => ({
   aside: [],
 })
 const TODAY = checkIn('today', '2026-09-20T09:00:00.000Z')
+
+const HELD = holding(TODAY) as Extract<ShareShown, { ended: false }>
 
 let shares: ShareListed[]
 let client: ReturnType<typeof stand>
@@ -463,5 +466,315 @@ describe('for the hand and the eye that use it', () => {
   it('says it is not a diagnosis or an alert where the check-ins are', async () => {
     await open()
     expect(screen.getByText('Not a diagnosis, and not an emergency alert.')).toBeTruthy()
+  })
+})
+
+const daily = (n: number, over: Parameters<typeof session>[0] = {}): SharedRecord[] =>
+  Array.from({ length: n }, (_, i) =>
+    checkIn(`d${i}`, new Date(Date.UTC(2026, 8, 20 - (n - 1 - i), 9)).toISOString(), over),
+  )
+const LOOKS_DIFFERENT = { vitals: { pulseRateBpm: 110 }, answers: { sleep: 'poorly', skippedMeal: true } } as const
+
+describe('one person’s history (KV-321)', () => {
+  const openHistory = async () => {
+    await open()
+    await press('History and trends')
+  }
+
+  it('has every check-in by day, newest first, each with its rules in full', async () => {
+    const all = [checkIn('worse', '2026-09-14T09:00:00.000Z', LOOKS_DIFFERENT), ...daily(3)]
+    client.read.mockResolvedValue(holding(...all))
+    await openHistory()
+    expect(document.activeElement?.textContent).toBe('Mum')
+    expect(document.querySelectorAll('article')).toHaveLength(4)
+    const days = screen.getAllByRole('heading', { level: 2 }).map((h) => h.textContent)
+    expect(days.filter((d) => /September/.test(d ?? '')).map((d) => /\d+/.exec(d ?? '')?.[0])).toEqual(['20', '19', '18', '14'])
+    for (const rule of all[0]!.assessment!.firedRules) expect(document.body.textContent).toContain(rule.explanation)
+    expect(screen.getByText('No check-in is shown here for the 3 days between.')).toBeTruthy()
+    expect(screen.getAllByText(/earliest check-in shown here .*14.*may hold earlier ones/)).toHaveLength(1)
+    expect(document.body.textContent).not.toMatch(/severity|score/i)
+  })
+
+  it('draws a fortnight of days at once, and goes on from where it stopped', async () => {
+    client.read.mockResolvedValue(holding(...daily(DAYS_AT_ONCE + 3)))
+    await openHistory()
+    expect(document.querySelectorAll('article')).toHaveLength(DAYS_AT_ONCE)
+    await press('Show earlier check-ins')
+    expect(document.querySelectorAll('article')).toHaveLength(DAYS_AT_ONCE + 3)
+    // On the first day it added, which is the 15th newest.
+    expect(document.activeElement?.textContent).toMatch(/September 6|6 September/)
+    expect(screen.queryByRole('button', { name: 'Show earlier check-ins' })).toBeNull()
+    expect(screen.getAllByText(/earliest check-in shown here/)).toHaveLength(2)
+  })
+
+  it('draws the chart from what was sent, and no usual the cards were not compared with', async () => {
+    client.read.mockResolvedValue(holding(...daily(6)))
+    await openHistory()
+    expect(screen.getByRole('img', { name: /^Pulse, bpm/ })).toBeTruthy()
+    // Each here was scored against twelve days this phone does not hold.
+    expect(document.body.textContent).toContain('this phone may not have every check-in')
+    expect(document.body.textContent).not.toContain('their usual 7')
+    await press('HRV')
+    expect(screen.getByRole('img', { name: /^HRV, ms/ })).toBeTruthy()
+  })
+
+  /** The chart, 300 wide, and a finger on it. */
+  const plot = () => {
+    const svg = screen.getByRole('img', { name: /^Pulse/ })
+    vi.spyOn(svg, 'getBoundingClientRect').mockReturnValue({ left: 0, width: 300 } as DOMRect)
+    const area = svg.querySelector('[data-pointer-area]')!
+    const at = (clientX: number) => ({ clientX, pointerType: 'touch' })
+    return {
+      svg,
+      area,
+      tap: (x: number) => {
+        fireEvent.pointerDown(area, at(x))
+        fireEvent.pointerUp(area, at(x))
+        fireEvent.pointerLeave(area, at(x))
+      },
+      scroll: (x: number) => {
+        fireEvent.pointerDown(area, at(x))
+        fireEvent.pointerMove(area, at(x))
+        fireEvent.pointerCancel(area, at(x))
+        fireEvent.pointerLeave(area, at(x))
+      },
+    }
+  }
+
+  it('is drawn for a phone, and shows a day tapped until it is tapped again', async () => {
+    client.read.mockResolvedValue(holding(...daily(6)))
+    await openHistory()
+    const { svg, tap, area } = plot()
+    // Near a phone's own width, or the text is drawn at half its size.
+    expect(svg.getAttribute('viewBox')).toBe('0 0 300 200')
+    tap(226)
+    expect(screen.getByRole('tooltip').textContent).toContain('latest')
+    tap(32)
+    expect(screen.getByRole('tooltip').textContent).toContain('15')
+    tap(32)
+    expect(screen.queryByRole('tooltip')).toBeNull()
+    fireEvent.pointerMove(area, { clientX: 32, pointerType: 'mouse' })
+    expect(screen.getByRole('tooltip')).toBeTruthy()
+    fireEvent.pointerLeave(area, { pointerType: 'mouse' })
+    expect(screen.queryByRole('tooltip')).toBeNull()
+  })
+
+  it('picks no day for a finger that came down on the chart to scroll (review of #322)', async () => {
+    client.read.mockResolvedValue(holding(...daily(6)))
+    await openHistory()
+    const { scroll, tap, area } = plot()
+    scroll(100)
+    expect(screen.queryByRole('tooltip')).toBeNull()
+    // Nor for one that slides and lifts without being cancelled, as Chromium can send it.
+    fireEvent.pointerDown(area, { clientX: 100, clientY: 20, pointerType: 'touch' })
+    fireEvent.pointerUp(area, { clientX: 100, clientY: 80, pointerType: 'touch' })
+    expect(screen.queryByRole('tooltip')).toBeNull()
+    tap(32)
+    scroll(226)
+    expect(screen.getByRole('tooltip').textContent).toContain('15')
+  })
+
+  it('keeps to the day tapped when a new check-in moves every day along (review of #322)', async () => {
+    // Fifteen on the chart. The day before the first goes as the next arrives.
+    const all = daily(16)
+    client.read.mockResolvedValue(holding(...all.slice(0, 15)))
+    await openHistory()
+    const { tap } = plot()
+    tap(32 + (194 * 5) / 14)
+    const before = screen.getByRole('tooltip').textContent
+    expect(before).toContain('10')
+    client.read.mockResolvedValue(holding(...all))
+    await press('Ask for new check-ins')
+    expect(screen.getByRole('tooltip').textContent).toBe(before)
+    // And it goes with its day, never to another.
+    client.read.mockResolvedValue(holding(...all.slice(-3)))
+    await press('Ask for new check-ins')
+    expect(screen.queryByRole('tooltip')).toBeNull()
+  })
+
+  it('charts them all, whatever id each came under', async () => {
+    const [a, b, c] = daily(3) as [SharedRecord, SharedRecord, SharedRecord]
+    client.read.mockResolvedValue(holding({ ...a, personId: 'earlier-id' }, b, c))
+    await openHistory()
+    expect(screen.getByRole('img', { name: /over the last 3 check-ins/ })).toBeTruthy()
+  })
+
+  it('says what is wrong beside it, and goes on asking', async () => {
+    client.receive.mockResolvedValue({ kind: 'unreachable' })
+    client.read.mockResolvedValue({
+      ...(holding(TODAY) as Extract<ShareShown, { ended: false }>),
+      trouble: { stream: 4, what: 'missing' },
+    })
+    await openHistory()
+    expect(screen.getByRole('status').textContent).toContain('has not arrived')
+    expect(screen.getByRole('status').textContent).toContain('could not be reached')
+    const asked = client.receive.mock.calls.length
+    await pass(ASK_EVERY_MS)
+    expect(client.receive).toHaveBeenCalledTimes(asked + 1)
+  })
+
+  it('shows nothing of a share that ends while it is open', async () => {
+    await openHistory()
+    client.receive.mockResolvedValue({ kind: 'ended' })
+    client.read.mockResolvedValue({ ended: true })
+    await press('Ask for new check-ins')
+    expect(screen.getByText('Mum: sharing with this phone has ended.')).toBeTruthy()
+    expect(document.querySelector('article, svg')).toBeNull()
+    expect(document.body.textContent).not.toMatch(/September|earliest check-in/)
+    client.forget.mockImplementation(async () => void (shares = []))
+    await press('Take this off the list')
+    expect(screen.getByRole('heading', { name: 'Latest check-ins' })).toBeTruthy()
+  })
+
+  it('has a way back even when it cannot be drawn', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    await openHistory()
+    client.read.mockResolvedValue({ ...HELD, aside: null as never })
+    await press('Ask for new check-ins')
+    expect(screen.getByText(/This history could not be shown/)).toBeTruthy()
+    await press('Back to the latest check-ins')
+    expect(screen.getByRole('heading', { name: 'Latest check-ins' })).toBeTruthy()
+  })
+
+  it('is not offered before there is anything in it', async () => {
+    client.read.mockResolvedValue(holding())
+    await open()
+    expect(screen.queryByRole('button', { name: 'History and trends' })).toBeNull()
+  })
+})
+
+describe('several people (KV-321)', () => {
+  const DAD: ShareListed = { id: 'b', name: 'Dad', pairedAt: null, ended: false }
+  const held = (a: ShareShown, b: ShareShown) => client.read.mockImplementation(async (id) => (id === 'a' ? a : b))
+  const lines = () =>
+    within(screen.getByRole('navigation', { name: 'Everyone you follow' }))
+      .getAllByRole('button')
+      .map((b) => b.textContent)
+
+  it('has a line for each, in the order they were paired and never by how they are', async () => {
+    shares = [MUM, DAD]
+    held(holding(TODAY), holding(checkIn('w', '2026-09-20T09:00:00.000Z', LOOKS_DIFFERENT)))
+    await open()
+    expect(lines()).toEqual(['MumLooks normal', 'DadLooks different'])
+    fireEvent.click(within(screen.getByRole('navigation')).getByRole('button', { name: /Dad/ }))
+    expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Dad' }))
+  })
+
+  it('has none for one person, whose check-ins are right there', async () => {
+    shares = [MUM, { ...DAD, ended: true }]
+    await open()
+    expect(screen.queryByRole('navigation')).toBeNull()
+  })
+
+  it('never lets the line reassure more than the cards do', async () => {
+    shares = [MUM, DAD]
+    held(
+      // A morning that looked different, and an evening that did not.
+      holding(checkIn('am', '2026-09-20T07:00:00.000Z', LOOKS_DIFFERENT), TODAY),
+      holding(checkIn('old', '2026-09-18T09:00:00.000Z')),
+    )
+    await open()
+    expect(lines()[0]).toBe('MumLooks different, then Looks normal')
+    // An old verdict is not news of today.
+    expect(lines()[1]).toMatch(/^DadLast check-in .*18/)
+    expect(lines()[1]).not.toContain('normal')
+  })
+
+  it.each<[string, () => void]>([
+    ['the relay did not answer', () => void client.receive.mockResolvedValue({ kind: 'unreachable' })],
+    ['one has not arrived', () => held({ ...HELD, trouble: { stream: 2, what: 'missing' } }, holding())],
+    ['one needs a newer app', () => held({ ...HELD, aside: [{ stream: 2, why: 'x', kind: 'newer' }] }, holding())],
+  ])('says there may be newer when %s', async (_, wrong) => {
+    shares = [MUM, DAD]
+    held(HELD, holding())
+    wrong()
+    await open()
+    expect(lines()[0]).toBe('MumLooks normal. There may be newer')
+  })
+
+  it('says of each that nothing has come, that it could not be read, or that sharing ended', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    shares = [MUM, DAD, { ...DAD, id: 'c', name: 'Gran' }]
+    client.read.mockImplementation(async (id) => {
+      if (id === 'a') return holding()
+      if (id === 'b') throw new Error('disk')
+      return { ended: true }
+    })
+    await open()
+    expect(lines()).toEqual(['MumNo check-in yet', 'DadCould not be read', 'GranSharing has ended'])
+    fireEvent.click(within(screen.getByRole('navigation')).getByRole('button', { name: /Gran/ }))
+    expect(document.activeElement?.textContent).toBe('Gran: sharing with this phone has ended.')
+  })
+
+  it('goes from one person’s history to another’s, leaving nothing of the first', async () => {
+    shares = [MUM, DAD]
+    held(holding(...daily(DAYS_AT_ONCE + 2)), holding(...daily(DAYS_AT_ONCE + 1, LOOKS_DIFFERENT)))
+    await open()
+    fireEvent.click(screen.getAllByRole('button', { name: 'History and trends' })[0]!)
+    await settle()
+    await press('Show earlier check-ins')
+    expect(document.querySelectorAll('article')).toHaveLength(DAYS_AT_ONCE + 2)
+    await press('Go to Dad')
+    expect(document.activeElement?.textContent).toBe('Dad')
+    // From his latest fortnight, however far back the last one was read.
+    expect(document.querySelectorAll('article')).toHaveLength(DAYS_AT_ONCE)
+    expect(screen.getAllByText('Looks different')).toHaveLength(DAYS_AT_ONCE)
+    expect(screen.queryByText('Looks normal')).toBeNull()
+  })
+
+  it('comes back to the person whose history was open, with nothing to wait for (review of #322)', async () => {
+    shares = [MUM, DAD]
+    held(HELD, holding(checkIn('w', '2026-09-20T09:00:00.000Z', LOOKS_DIFFERENT)))
+    await open()
+    const asked = client.receive.mock.calls.length
+    fireEvent.click(screen.getAllByRole('button', { name: 'History and trends' })[1]!)
+    // Drawn from what the list had, before anything is read or asked.
+    expect(document.querySelectorAll('article')).toHaveLength(1)
+    await settle()
+    fireEvent.click(screen.getByRole('button', { name: 'Back to the latest check-ins' }))
+    expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Dad' }))
+    expect(lines()).toEqual(['MumLooks normal', 'DadLooks different'])
+    expect(screen.queryByText('Asking…')).toBeNull()
+    await settle()
+    expect(client.receive).toHaveBeenCalledTimes(asked)
+    // And each is asked after when it would have been, not that long after coming back.
+    await pass(ASK_EVERY_MS)
+    expect(client.receive).toHaveBeenCalledTimes(asked + 2)
+  })
+
+  it('is due when it was, however the screens were gone between (review of #322)', async () => {
+    await open()
+    await pass(ASK_EVERY_MS - 1000)
+    await press('History and trends')
+    expect(client.receive).toHaveBeenCalledTimes(1)
+    await pass(1000)
+    expect(client.receive).toHaveBeenCalledTimes(2)
+  })
+
+  it.each<[string, unknown]>([
+    ['nor its line worked out', null],
+    ['though its line could be', { some: () => false }],
+  ])('goes to the box that says so when a section cannot be drawn, %s (review of #322)', async (_, aside) => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    shares = [MUM, DAD]
+    held(HELD, { ...HELD, aside: aside as never })
+    await open()
+    expect(lines()).toEqual(['MumLooks normal', 'DadCould not be shown'])
+    fireEvent.click(within(screen.getByRole('navigation')).getByRole('button', { name: /Dad/ }))
+    expect(document.activeElement?.textContent).toMatch(/^Dad: these check-ins could not be shown/)
+  })
+
+  it('tells two unnamed people paired on one day apart, wherever one is named (review of #322)', async () => {
+    shares = [
+      { ...MUM, name: null, pairedAt: '2026-09-18T12:00:00.000Z' },
+      { ...DAD, name: null, pairedAt: '2026-09-18T12:07:00.000Z' },
+    ]
+    held(HELD, HELD)
+    await open()
+    expect(new Set(lines()).size).toBe(2)
+    fireEvent.click(screen.getAllByRole('button', { name: 'History and trends' })[0]!)
+    await settle()
+    const title = screen.getByRole('heading', { level: 1 }).textContent
+    expect(screen.getByRole('button', { name: /^Go to/ }).textContent).not.toBe(`Go to ${title}`)
   })
 })

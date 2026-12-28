@@ -1,7 +1,11 @@
-import { knownZone, localDateOf } from '@kinvue/core/session/time'
+import { presentAsSent } from '@kinvue/core/scoring'
+import { IN_YOUR_ZONE, knownZone, localDateOf, zoneUnreadable } from '@kinvue/core/session/time'
+import { asRecord, type SharedRecord } from '@kinvue/core/share'
 import type { Aside, Trouble } from '../check-ins'
 import { NewerKeptError } from '../keeping'
+import type { ShareListed } from '../phone'
 import type { Received } from '../receive'
+import type { ShareState } from './share-states'
 
 /**
  * What the screens say when it is not simply a check-in (KV-318), written to the caregiver.
@@ -25,6 +29,21 @@ export const pairedWords = (pairedAt: string): string =>
     hour: 'numeric',
     minute: '2-digit',
   })}.`
+
+/**
+ * Whose a share is, where there is only a line to say it in. With the time, as above: two
+ * paired on one day are the same without it (review of #322).
+ */
+export const called = ({ name, pairedAt }: ShareListed): string =>
+  name ??
+  (pairedAt === null
+    ? SOMEONE
+    : `${SOMEONE}, paired ${new Date(pairedAt).toLocaleString(undefined, {
+        day: 'numeric',
+        month: 'long',
+        hour: 'numeric',
+        minute: '2-digit',
+      })}`)
 
 /** What stopped the last delivery. The cards already held stand in every case. */
 export function troubleWords({ what }: Trouble): string {
@@ -140,12 +159,105 @@ export function notToday(latest: Taken, now: number): string | null {
   const day = dayIn(latest.capturedAt, latest.timeZone)
   const today = dayIn(new Date(now).toISOString(), latest.timeZone)
   if (day === null || today === null || day >= today) return null
-  const zone = knownZone(latest.timeZone)
-  const named = new Date(latest.capturedAt).toLocaleDateString(undefined, {
-    ...(zone === undefined ? {} : { timeZone: zone }),
+  return `No check-in from today has reached this phone. The latest is from ${dayWords(latest, now)}.`
+}
+
+/**
+ * The day a check-in was taken, where it was; with its year when that is not this one, and
+ * marked as the chart marks it when it is this phone's for want of a zone it can read (KV-166).
+ */
+export function dayWords({ capturedAt, timeZone }: Taken, now: number): string {
+  const zone = knownZone(timeZone)
+  const at = new Date(capturedAt)
+  const inZone = zone === undefined ? {} : { timeZone: zone }
+  const year = (d: Date): string => d.toLocaleDateString('en-US', { ...inZone, year: 'numeric' })
+  const day = at.toLocaleDateString(undefined, {
+    ...inZone,
     weekday: 'long',
     day: 'numeric',
     month: 'long',
+    ...(year(at) === year(new Date(now)) ? {} : { year: 'numeric' }),
   })
-  return `No check-in from today has reached this phone. The latest is from ${named}.`
+  return zoneUnreadable(timeZone) ? `${day} (${IN_YOUR_ZONE})` : day
+}
+
+/** A day's check-ins, newest first: never none. */
+export interface Day<T> {
+  checkIns: [T, ...T[]]
+}
+
+/**
+ * The days check-ins were taken on, newest first; `all` is oldest first. A day is a run of the
+ * same date where each was taken, as the chart's is (KV-170): someone who has travelled can
+ * be on one date twice. And as there, one whose day is not known is never put in another's
+ * (review of #322).
+ */
+export function byDay<T extends Taken>(all: readonly T[]): Day<T>[] {
+  const days: Day<T>[] = []
+  for (const checkIn of [...all].reverse()) {
+    const day = days.at(-1)
+    const date = localDateOf(checkIn)
+    if (day !== undefined && date !== null && localDateOf(day.checkIns[0]) === date) {
+      day.checkIns.push(checkIn)
+    } else days.push({ checkIns: [checkIn] })
+  }
+  return days
+}
+
+/**
+ * That none is shown between a day and the one before it, or null when they adjoin or a date is
+ * not known. A count and nothing more: some people check in twice a week, and whether one was
+ * *missed*, and what that means, is #44's.
+ */
+export function betweenWords<T extends Taken>(day: Day<T>, before: Day<T> | undefined): string | null {
+  if (before === undefined) return null
+  const [later, earlier] = [localDateOf(day.checkIns[0]), localDateOf(before.checkIns[0])]
+  if (later === null || earlier === null) return null
+  const n = Math.round((Date.parse(later) - Date.parse(earlier)) / 86_400_000) - 1
+  if (n < 1) return null
+  return n === 1
+    ? 'No check-in is shown here for the day between.'
+    : `No check-in is shown here for the ${String(n)} days between.`
+}
+
+/**
+ * Where what is shown begins, which is about where sharing did (KV-32) and not where their
+ * check-ins did. The earliest *shown*: one held aside may be earlier (review of #322).
+ */
+export const startWords = (first: Taken, now: number): string =>
+  `The earliest check-in shown here is from ${dayWords(first, now)}. Their check-in computer may ` +
+  'hold earlier ones.'
+
+/**
+ * One line for one person, where several are followed (KV-321). Every verdict of the day, in
+ * the order they were given, since the latest alone would hide a morning that looked
+ * different. None from an earlier day, which is not news of today, and never a verdict alone
+ * when there may be a later one that has not come.
+ */
+export function atAGlance(
+  { held, answer, failed }: Pick<ShareState, 'held' | 'answer' | 'failed'>,
+  now: number,
+): string {
+  if (held === null) return failed === null ? 'Being read' : 'Could not be read'
+  if (held.ended) return 'Sharing has ended'
+  const day = latestDay(held.checkIns)
+  const latest = day[0]
+  const unsure =
+    failed !== null ||
+    held.trouble !== null ||
+    held.aside.some(({ kind }) => kind !== 'differs') ||
+    (answer !== null && answer.was.kind !== 'received')
+  const maybe = unsure ? '. There may be newer' : ''
+  if (latest === undefined) return `No check-in yet${maybe}`
+  if (notToday(latest, now) !== null) return `Last check-in ${dayWords(latest, now)}${maybe}`
+  return `${day.reverse().map(labelOf).join(', then ')}${maybe}`
+}
+
+/** A card's own first words. One that cannot be composed says so here as it does below. */
+function labelOf(record: SharedRecord): string {
+  try {
+    return presentAsSent(asRecord(record))?.label ?? 'Not scored'
+  } catch {
+    return 'A check-in that could not be shown'
+  }
 }
