@@ -214,17 +214,20 @@ app/                     the desktop app (its package is still named `kinvue`, b
     outbox.ts            each viewer's stream: their check-ins as messages, numbered
                          and linked, each sealed once and kept so, until the relay
                          says it was acknowledged; nothing once handed to the relay
-                         changed, and a deleted one never handed over taken out;
+                         changed, a deleted one never handed over taken out, and
+                         one handed over followed by its deletion;
                          sealed under the OS's own key, never written over a file
-                         that will not open (KV-302, KV-304)
+                         that will not open (KV-302, KV-304, KV-325)
     outbox-fill.ts       who is given what: every viewer still sent to gets the
                          check-ins they are missing, from the start kept with
-                         them, and loses what was deleted before they had it; one
-                         pass at a time, never waited on; no Electron (KV-302)
+                         them, loses what was deleted before they had it, and is
+                         told of what was deleted since; one pass at a time, never
+                         waited on; no Electron (KV-302, KV-325)
     outbox-send.ts       each viewer's entries posted to the relay apart, sealed to
                          them, and let go once acknowledged; retried with backoff;
-                         whether a check-in reached each viewer; no Electron
-                         (KV-304, #41)
+                         whether a check-in reached each viewer, and whether their
+                         phone has deleted those deleted here; no Electron
+                         (KV-304, KV-325, #41)
     device-keys.ts       the check-in device's own keys: made when asked, sealed under
                          the OS's own key and read only then, written once and never
                          replaced; signs for the relay client and seals for the
@@ -294,6 +297,8 @@ app/                     the desktop app (its package is still named `kinvue`, b
                          for a removal
       DeliveryLine.tsx   under the latest check-in: whether each viewer's phone has
                          it, from what this computer keeps (KV-304, #41)
+      DeletedThereLines.tsx  under the controls that delete: whose phones have deleted
+                         the check-ins deleted here (KV-325, #45)
       ForgetKey.tsx      the saved key deleted, for a key store that stays locked (KV-19)
       NameField.tsx      a person's name, typed in: on the setup screen, and to add or
                          rename someone from the dashboard (KV-18)
@@ -350,8 +355,8 @@ core/                    `@kinvue/core`. Plain TypeScript, no dependencies: no E
   sync/ending.ts         what the check-in device signs when a viewer's sharing ends,
                          which their phone checks before it deletes (KV-317)
   sync/message.ts        what an envelope's record holds: a check-in as it left for
-                         that viewer, and how a viewer's app reads one or holds it
-                         aside (KV-302)
+                         that viewer, or that one was deleted, and how a viewer's app
+                         reads one or holds it aside (KV-302, KV-325)
   sync/pairing.ts        what a joining viewer commits to, and the six-digit code both
                          screens show, from four keys and two values (KV-276)
   sync/vectors.ts        fixed keys, envelopes and a pairing, with the signatures,
@@ -403,7 +408,8 @@ caregiver/               `@kinvue/caregiver`: the caregiver's client (#42), for 
                          both people say the codes match
   receive.ts             one delivery: opened, checked, kept, and only then acknowledged
   check-ins.ts           what a share has brought, as it was signed, sealed under the
-                         share's own key; and what a screen shows of it
+                         share's own key; what a deletion removes of it, and what a
+                         screen shows
   shares.ts              who this phone receives from, with the keys for each
   crypto.ts              signing, opening and hashing, over libsodium and WebCrypto
   relay-client.ts        its signed requests, and what the relay's answers mean
@@ -874,7 +880,9 @@ them checkable:
   - **each check-in, for each phone it is sent to** (KV-304), once it is saved: one
     envelope per phone, signed by this computer and sealed to that phone's key, which the
     relay cannot open. What the relay sees is which phone it is for, its number in that
-    phone's stream, its size and when it came. Every few minutes while a phone has not
+    phone's stream, its size and when it came. Check-ins and deletions are padded to the
+    same size, so the size does not say which it is; a message sent when no check-in was
+    taken may. Every few minutes while a phone has not
     collected something, the relay is asked what each phone has; an envelope a phone has
     not collected in thirteen days is sealed again and sent again, so it does not expire
     at the relay, and that shows in the phone's access history as a new delivery.
@@ -889,14 +897,15 @@ them checkable:
   viewer's name is kept on this computer only, sealed like the history. The relay is the
   household's own (KV-35); nobody else's sees any of this.
 
-  **Deleting a check-in reaches only what has not left this computer** (KV-304). One
-  deleted here before it was ever handed to the relay is taken out of what waits, and the
-  ones after it are numbered again, so the phone never learns there was one. **One already
-  handed to the relay is still sent, and one a phone has stays on it**, until deleting
-  reaches phones too (#45): once handed over, the phone may hold it already, and changing
-  it here would break the order its phone checks, for good. Most check-ins are handed over
-  within seconds of being saved, so in practice this covers deleting while the relay could
-  not be reached.
+  **Deleting a check-in deletes it on the phones too** (KV-304, KV-325). One deleted here
+  before it was ever handed to the relay is taken out of what waits, so no phone learns
+  there was one. One handed over already is followed by a signed message saying it was
+  deleted, and the phone removes it when it next collects. The relay cannot read that
+  message, but whoever runs it may infer a deletion from when it was sent. The caregiver is told that a
+  check-in was deleted, not which, when or why. **Until a phone collects, it keeps what it
+  had, and one that never does keeps it for good**; what has been seen cannot be unseen.
+  The confirmation says so and names the phones, and the history section says which have
+  said they deleted it. Starting a new history deletes nothing on a phone.
 
   **What waits is kept here, sealed, until collected.** Each phone's check-ins wait in an
   outbox on this computer, sealed under the operating system's key like the history, until

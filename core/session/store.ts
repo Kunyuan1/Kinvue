@@ -51,6 +51,12 @@ export interface SessionStore {
    */
   list(personId: string): Promise<SessionRecord[]>
   /**
+   * The ids of `personId`'s check-ins deleted here (KV-21), for the phones they were sent to
+   * (KV-325). Never one merely missing: a history set aside or not yet restored deletes
+   * nothing anywhere else.
+   */
+  deleted(personId: string): Promise<string[]>
+  /**
    * Append one session. Sessions are never edited in place.
    *
    * **Idempotent** (KV-30): a record already stored, arriving again, is one
@@ -1082,6 +1088,10 @@ export function createJsonSessionStore(
           .map((s) => (s.seeded === true ? { ...s, personId: DEMO_PERSON_ID } : s))
           .map(asAskedNow)
       )
+    },
+    async deleted(personId) {
+      const { removed } = await reading()
+      return (removed ?? []).filter((t) => t.personId === personId).map((t) => t.id)
     },
     /**
      * Read-modify-write, one at a time within this process (`exclusive`).

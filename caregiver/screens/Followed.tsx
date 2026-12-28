@@ -8,7 +8,7 @@ import type { ShareStates } from './share-states'
 import { BUTTON } from './sizes'
 import StopFollowing from './StopFollowing'
 import { useShare } from './useShare'
-import { latestDay, notToday, pairedWords, SOMEONE } from './words'
+import { deletedWords, latestDay, noneWords, notToday, pairedWords, SOMEONE } from './words'
 
 /** The heading of a followed person's section, which their line at the top goes to. */
 export const headingOf = (share: string): string => `followed-${share}`
@@ -45,6 +45,7 @@ export default function Followed({
 
   const cards = held === null || held.ended ? null : latestDay(held.checkIns)
   const latest = cards?.[0]
+  const deleted = held === null || held.ended ? { count: 0, latest: false } : held.deleted
   const older = latest === undefined ? null : notToday(latest, now())
 
   return (
@@ -73,10 +74,11 @@ export default function Followed({
 
       <WhatIsWrong on={on}>
         {older !== null && <p>{older}</p>}
+        {/* Here only while what is drawn is not the last that came: the history says it always. */}
+        {latest !== undefined && deleted.latest && <p>{deletedWords(deleted.count)}</p>}
         {cards?.length === 0 && !on.saidEnded && (
           <p>
-            No check-in has reached this phone yet. Their check-in computer sends them when it is
-            on and online.
+            {noneWords(deleted.count)} Their check-in computer sends them when it is on and online.
           </p>
         )}
       </WhatIsWrong>

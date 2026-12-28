@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, within, waitFor } from '@testing-library/react'
 import App from '@renderer/App'
 import SectionBoundary from '@kinvue/ui/SectionBoundary'
 import { deviceDay, replacing } from '@renderer/components/HistoryPanel'
@@ -36,7 +36,7 @@ const SETUP_HEADING = /^Before the (first|next) reading$/
 import { failureTag } from '@kinvue/core/capture/failure'
 import type { CameraAccess } from '../shared/camera-access'
 import type { KeyStatus, SetKeyResult } from '../shared/api-key'
-import type { AccessNow, CheckInDelivery, SharingStatus } from '../shared/sharing'
+import type { AccessNow, CheckInDelivery, DeletedThere, OnPhones, SharingStatus } from '../shared/sharing'
 
 /**
  * A card, or the chart, that can be made to throw while drawing (KV-163).
@@ -182,7 +182,15 @@ let openKeyRegistration: ReturnType<typeof vi.fn<() => Promise<void>>>
 let forgetApiKey: ReturnType<typeof vi.fn<() => Promise<KeyStatus>>>
 let listPeople: ReturnType<typeof vi.fn<() => Promise<PeopleNow>>>
 let sharingStatus: ReturnType<typeof vi.fn<() => Promise<SharingStatus>>>
+let deletedThere: ReturnType<typeof vi.fn<(personId: string) => Promise<DeletedThere>>>
+let onPhones: ReturnType<typeof vi.fn<(personId: string, which: Removal) => Promise<OnPhones>>>
 let checkInDelivery: ReturnType<typeof vi.fn<(personId: string, id: string) => Promise<CheckInDelivery>>>
+
+/** Presses the confirmation's Delete once it can be: it waits to say whose phones it reaches (KV-325). */
+const pressDelete = async (): Promise<void> => {
+  await waitFor(() => expect(screen.getByText<HTMLButtonElement>('Delete').disabled).toBe(false))
+  fireEvent.click(screen.getByText('Delete'))
+}
 
 beforeEach(() => {
   listSessions = vi.fn<(personId: string) => Promise<SessionRecord[]>>()
@@ -214,6 +222,8 @@ beforeEach(() => {
     Promise.resolve({ step: 'not-offered', why: 'not-yet', words: 'Sharing is not offered yet.' }),
   )
   // Sent to nobody unless a test says otherwise (KV-304).
+  deletedThere = vi.fn(() => Promise.resolve({ known: true, deletions: 0, viewers: [] }))
+  onPhones = vi.fn(() => Promise.resolve({ known: true, names: [] }))
   checkInDelivery = vi.fn<(personId: string, id: string) => Promise<CheckInDelivery>>(() =>
     Promise.resolve({ viewers: [], unreachableSince: null }),
   )
@@ -225,6 +235,8 @@ beforeEach(() => {
       sharingAccess: () => Promise.resolve({ known: true, viewers: [], offers: [] }),
       sharingFetched: () => Promise.resolve({ known: true, readAt: 0, viewers: [] }),
       checkInDelivery,
+      deletedThere,
+      onPhones,
       listSessions,
       seedDemo,
       reseedDemo,
@@ -1448,7 +1460,7 @@ describe('exporting, restoring and deleting at the device (KV-21)', () => {
     expect(removeCheckIns).not.toHaveBeenCalled()
 
     fireEvent.click((await screen.findAllByText(/Delete this check-in/))[0]!)
-    fireEvent.click(screen.getByText('Delete'))
+    await pressDelete()
     expect(await screen.findByText('Deleted 1 check-in.')).toBeTruthy()
     // Newest first on screen, so the first card is the latest check-in.
     expect(removeCheckIns).toHaveBeenCalledWith(DEMO_PERSON_ID, {
@@ -1482,7 +1494,7 @@ describe('exporting, restoring and deleting at the device (KV-21)', () => {
     })
     fireEvent.click(screen.getByText('Review'))
     expect(await screen.findByText(/^Delete 2 check-ins, the last taken/)).toBeTruthy()
-    fireEvent.click(screen.getByText('Delete'))
+    await pressDelete()
     expect(await screen.findByText('Deleted 2 check-ins.')).toBeTruthy()
     expect(removeCheckIns).toHaveBeenCalledWith(DEMO_PERSON_ID, {
       kind: 'before',
@@ -1508,7 +1520,7 @@ describe('exporting, restoring and deleting at the device (KV-21)', () => {
     render(<App />)
     fireEvent.click(await screen.findByText('Delete all of Margaret’s check-ins…'))
     expect(screen.getByText(/stays on this computer, so that an export made earlier/)).toBeTruthy()
-    fireEvent.click(screen.getByText('Delete'))
+    await pressDelete()
     expect(await screen.findByText('Deleted 3 check-ins.')).toBeTruthy()
     expect(removeCheckIns).toHaveBeenCalledWith(DEMO_PERSON_ID, { kind: 'all' })
   })
@@ -1549,7 +1561,7 @@ describe('exporting, restoring and deleting at the device (KV-21)', () => {
     removeCheckIns.mockRejectedValue(fromMain(new Error('EBUSY'), 'history:remove'))
     render(<App />)
     fireEvent.click(await screen.findByText('Delete all of Margaret’s check-ins…'))
-    fireEvent.click(screen.getByText('Delete'))
+    await pressDelete()
     expect(
       await screen.findByText('The check-ins could not be deleted. Nothing has been changed.'),
     ).toBeTruthy()
@@ -1582,7 +1594,7 @@ describe('exporting, restoring and deleting at the device (KV-21)', () => {
       render(<App />)
       fireEvent.click((await screen.findAllByText(/Delete this check-in/))[0]!)
       heldAfterDeleting()
-      fireEvent.click(screen.getByText('Delete'))
+      await pressDelete()
       await saidOnce('Deleted 1 check-in.')
     })
 
@@ -1593,7 +1605,7 @@ describe('exporting, restoring and deleting at the device (KV-21)', () => {
       render(<App />)
       fireEvent.click((await screen.findAllByText(/Delete this check-in/))[0]!)
       heldAfterDeleting()
-      fireEvent.click(screen.getByText('Delete'))
+      await pressDelete()
       await screen.findByRole('alert')
       // The cards are from before the deletion: all three still drawn.
       expect(screen.getAllByText(/Delete this check-in/)).toHaveLength(3)
@@ -1619,7 +1631,7 @@ describe('exporting, restoring and deleting at the device (KV-21)', () => {
       listSessions.mockRejectedValue(
         fromMain(new UnreadableStoreError(PATH, 'it is not valid JSON'), 'sessions:list'),
       )
-      fireEvent.click(screen.getByText('Delete'))
+      await pressDelete()
       expect((await screen.findByRole('alert')).textContent).toBe(
         'Deleted 1 check-in. The list could not be reloaded. ' +
           'The saved check-in history could not be read.',
@@ -1636,12 +1648,12 @@ describe('exporting, restoring and deleting at the device (KV-21)', () => {
       render(<App />)
       fireEvent.click((await screen.findAllByText(/Delete this check-in/))[0]!)
       listSessions.mockResolvedValue(records.slice(0, 2))
-      fireEvent.click(screen.getByText('Delete'))
+      await pressDelete()
       expect(await screen.findByText('Deleted 1 check-in.')).toBeTruthy()
 
       fireEvent.click((await screen.findAllByText(/Delete this check-in/))[0]!)
       heldAfterDeleting()
-      fireEvent.click(screen.getByText('Delete'))
+      await pressDelete()
       await screen.findByRole('alert')
       expect(timesSaid('Deleted 1 check-in.')).toBe(1)
     })
@@ -1651,7 +1663,7 @@ describe('exporting, restoring and deleting at the device (KV-21)', () => {
       removeCheckIns.mockResolvedValue(0)
       render(<App />)
       fireEvent.click((await screen.findAllByText(/Delete this check-in/))[0]!)
-      fireEvent.click(screen.getByText('Delete'))
+      await pressDelete()
       expect(
         await screen.findByText('Nothing was deleted: what was chosen had already been deleted.'),
       ).toBeTruthy()
@@ -1668,7 +1680,7 @@ describe('exporting, restoring and deleting at the device (KV-21)', () => {
       fireEvent.click(screen.getByText('Review'))
       await screen.findByText(/^Delete 2 check-ins, the last taken/)
       heldAfterDeleting()
-      fireEvent.click(screen.getByText('Delete'))
+      await pressDelete()
       await saidOnce('Deleted 2 check-ins.')
     })
 
@@ -1678,7 +1690,7 @@ describe('exporting, restoring and deleting at the device (KV-21)', () => {
       render(<App />)
       fireEvent.click(await screen.findByText('Delete all of Margaret’s check-ins…'))
       heldAfterDeleting()
-      fireEvent.click(screen.getByText('Delete'))
+      await pressDelete()
       await saidOnce('Deleted 3 check-ins.')
     })
   })
@@ -1703,7 +1715,7 @@ describe('whose history the panel is: one person’s, never the household’s (K
     expect(
       screen.getByRole('group', { name: /^Delete all of Bill’s check-ins, the last taken / }),
     ).toBeTruthy()
-    fireEvent.click(screen.getByText('Delete'))
+    await pressDelete()
     await vi.waitFor(() => expect(removeCheckIns).toHaveBeenCalledWith(BILL.id, { kind: 'all' }))
   })
 
@@ -1967,7 +1979,7 @@ describe('encryption at rest and protected exports (KV-175)', () => {
     await screen.findByText(/Kept encrypted with this computer's key/)
     const asked = historyProtection.mock.calls.length
     fireEvent.click((await screen.findAllByText(/Delete this check-in/))[0]!)
-    fireEvent.click(screen.getByText('Delete'))
+    await pressDelete()
     await screen.findByText(/Deleted 1 check-in/)
     expect(historyProtection.mock.calls.length).toBeGreaterThan(asked)
   })
@@ -2071,7 +2083,7 @@ describe('encryption at rest and protected exports (KV-175)', () => {
     render(<App />)
     fireEvent.click((await screen.findAllByText(/Delete this check-in/))[0]!)
     const deleteButton = (): HTMLButtonElement => screen.getByText('Delete') as HTMLButtonElement
-    expect(deleteButton().disabled).toBe(false)
+    await waitFor(() => expect(deleteButton().disabled).toBe(false))
     fireEvent.click(screen.getByText('Export first'))
     expect(deleteButton().disabled).toBe(true)
     fireEvent.click(screen.getAllByText('Cancel').at(-1)!)
@@ -3269,6 +3281,14 @@ describe('whether the latest check-in was sent (KV-304)', () => {
     await screen.findByRole('heading', { level: 1 })
     await vi.waitFor(() => expect(listSessions).toHaveBeenCalled())
     expect(checkInDelivery).not.toHaveBeenCalled()
+  })
+
+  it('says under the history whose phones have not deleted what was deleted here, but not for the demo (KV-325)', async () => {
+    const ana = { shareId: 'share-1', name: 'Ana', done: 0, waiting: 1, stuck: null }
+    deletedThere.mockResolvedValue({ known: true, deletions: 1, viewers: [ana] })
+    listSessions.mockResolvedValue([session({ id: 'a', capturedAt: '2026-09-15T09:00:00.000Z' })])
+    render(<App />)
+    expect(await screen.findByText(/1 check-in deleted here may still be on Ana's phone/)).toBeTruthy()
   })
 })
 

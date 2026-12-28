@@ -14,6 +14,7 @@ import {
 } from '@kinvue/core/session/lifecycle'
 import type { Protection } from '../../shared/protection'
 import ConfirmRemoval, { whoseHistory } from './ConfirmRemoval'
+import DeletedThereLines from './DeletedThereLines'
 import ExportChoice from './ExportChoice'
 
 // Dimmed, with no hover, when disabled (KV-175): a guard that looks live is no guard.
@@ -428,6 +429,12 @@ export default function HistoryPanel({
             Delete {whose.all}&hellip;
           </button>
         </div>
+      )}
+
+      {/* Whether or not any check-in is left: all of them may just have been deleted. The
+          demo's days are never sent to anyone. */}
+      {personId !== DEMO_PERSON_ID && (
+        <DeletedThereLines personId={personId} sessions={sessions} />
       )}
 
       {removing !== null && (

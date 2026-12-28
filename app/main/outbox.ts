@@ -9,6 +9,7 @@ import {
   fitsSealed,
   isLink,
 } from '@kinvue/core/sync/envelope'
+import { deletionMessage } from '@kinvue/core/sync/message'
 import { isKey, isObject, isSealed, isStream, MAX_SEALED_CHARS } from '@kinvue/core/sync/protocol'
 import type { TrustCipher } from './cipher'
 import { type Entry, linkOf } from './envelope-seal'
@@ -35,8 +36,13 @@ import { oneAtATime } from './one-at-a-time'
  *   phone holds, for good. `offered` is set before the post and never cleared.
  * - **A check-in deleted here before it was ever offered is taken out** (KV-304; review of
  *   #305): its entry goes, and the entries after it, none of them offered either, are
- *   numbered again and linked again, so the viewer never learns there was one. One offered
- *   already stays, and reaches the phone, until a deletion can follow it there (#45).
+ *   numbered again and linked again, so the viewer never learns there was one.
+ * - **One offered already is followed by its deletion** (KV-325): an entry of its own, at the
+ *   next number, which the phone deletes it on. The check-in's own entry keeps its place, its
+ *   link and its sealed bytes, which only that phone can open, and **its text is let go of
+ *   here**: a phone that never collects must not keep a deleted check-in readable on this
+ *   computer. Without its text it cannot be sealed again, so from when it would be, the same
+ *   bytes are posted at every pass instead (`outbox-send.ts`).
  * - **Kept until acknowledged, not forever** (ARCHITECTURE.md, KV-302). A copy of every
  *   check-in a viewer was ever sent, kept for as long as the share lasts, would be a second
  *   history nobody sees or deletes. The relay is the authority on what a viewer has
@@ -44,7 +50,7 @@ import { oneAtATime } from './one-at-a-time'
  *   which the next entry names.
  * - **Which check-ins a stream has been given is kept by id**, for as long as the stream
  *   is, so filling it twice gives nothing twice, and one acknowledged long ago is not given
- *   again.
+ *   again. A deletion is kept as the same id a second time, so it is sent once too.
  * - **Kept like the list of who has access** (`device-viewers.ts`), in a file of its own
  *   beside it: sealed with the operating system's own key and never written plain, nor read
  *   unless sealed under it; written whole on each change; a file that will not open kept,
@@ -67,7 +73,10 @@ export interface Stream {
   link: string
   /** Every stream up to this one is acknowledged, so not kept; 0 before the first. */
   acknowledged: number
-  /** The ids of the check-ins given a place in this stream, in the order given: one for each number. */
+  /**
+   * The id each number was given for, in order: a check-in's own, and the same id a second
+   * time for its deletion (`deletionAt`). Ids are never reused, so a second is nothing else.
+   */
   given: string[]
   /**
    * The ids of check-ins too long to seal and send (review of #303): given no number, never
@@ -79,7 +88,13 @@ export interface Stream {
 }
 
 /** An entry as the outbox keeps it: with its seal once made, and what the relay was given. */
-export interface Kept extends Entry {
+export interface Kept {
+  stream: number
+  previous: string
+  /** The message, or null once its check-in was deleted here: only the seal is kept then. */
+  record: string | null
+  /** The entry's own link, kept once `record` is not there to work it out from; null before. */
+  link: string | null
   /** The sealed box the relay is sent for it, base64url; null until it is first sealed. */
   sealed: string | null
   /**
@@ -92,6 +107,24 @@ export interface Kept extends Entry {
   /** When the relay first said it took those bytes, in ms; null until then. */
   postedAt: number | null
 }
+
+/** The number at which `stream` says check-in `id` was deleted, or null when it does not. */
+export function deletionAt(stream: Pick<Stream, 'given'>, id: string): number | null {
+  const first = stream.given.indexOf(id)
+  const last = stream.given.lastIndexOf(id)
+  return last > first ? last + 1 : null
+}
+
+/** Whether entry `number` of `stream` is a deletion, and not a check-in. */
+const isDeletion = (stream: Pick<Stream, 'given'>, number: number): boolean =>
+  stream.given.indexOf(stream.given[number - 1] ?? '') < number - 1
+
+/**
+ * Whether entry `number` of `stream` may be on that viewer's phone: they acknowledged it, or
+ * it or one after it was ever offered. What `withdraw` can no longer take out.
+ */
+export const mayBeThere = (stream: Stream, number: number): boolean =>
+  number <= stream.acknowledged || stream.entries.some((e) => e.stream >= number && e.offered)
 
 /** One entry's seal, as `keepSealed` takes it. */
 export interface MadeSeal {
@@ -163,21 +196,38 @@ export interface OutboxStore {
    * Takes out `shareId`'s entries for the check-ins `ids` (KV-304), where neither it nor any
    * entry after it was ever offered to the relay: those after it are numbered, linked and
    * sealed again, and the stream's `given` loses them. One at or before an entry offered
-   * stays (#45). How many were taken out comes back; nothing is written for 0.
+   * stays, and is followed by its deletion (`followDeleted`), which is never taken out. How
+   * many were taken out comes back; nothing is written for 0.
    */
   withdraw(shareId: string, ids: readonly string[]): Promise<number>
+  /**
+   * Gives `shareId`'s stream a deletion for each check-in in `ids` it was given and has none
+   * for yet, and lets go of the text of any not yet acknowledged, in one write (KV-325). One
+   * never given is nothing to delete. How many deletions were given comes back; nothing is
+   * written when nothing changed.
+   */
+  followDeleted(shareId: string, ids: readonly string[]): Promise<number>
 }
 
 /**
  * The file's version. 2 since KV-304 (review of #305): each entry keeps its seal and what
  * the relay was given. A version 1 file, from before anything was sent, is read with none.
+ * 3 since KV-325: an id given twice is a deletion, and an entry may be without its text. A
+ * version 2 file holds neither, and is read as it is.
  */
-const FILE_VERSION = 2
+const FILE_VERSION = 3
+type FileVersion = 1 | 2 | typeof FILE_VERSION
 
-const isIds = (value: unknown): value is string[] =>
-  Array.isArray(value) &&
-  value.every((id) => typeof id === 'string' && id !== '') &&
-  new Set(value).size === value.length
+/** Ids, none of them there more than `most` times. */
+const isIds = (value: unknown, most: 1 | 2 = 1): value is string[] => {
+  if (!Array.isArray(value)) return false
+  const times = new Map<unknown, number>()
+  for (const id of value as unknown[]) {
+    if (typeof id !== 'string' || id === '') return false
+    times.set(id, (times.get(id) ?? 0) + 1)
+  }
+  return [...times.values()].every((n) => n <= most)
+}
 
 const isTime = (value: unknown): value is number =>
   typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
@@ -195,17 +245,18 @@ const contentsOf = (viewer: string, entry: Entry): EnvelopeContents => ({
  * the stream's own link and number. A stream that is not one is not sent from: a viewer's
  * app refuses a broken chain, and the outbox cannot mend one.
  */
-function streamIn(value: unknown, version: 1 | 2): Stream | null {
+function streamIn(value: unknown, version: FileVersion): Stream | null {
   if (!isObject(value)) return null
   const { shareId, viewer, next, link, acknowledged, given, skipped, entries } = value
   if (typeof shareId !== 'string' || shareId === '' || shareId.trim() !== shareId) return null
   if (!isKey(viewer) || !isStream(next) || !isLink(link)) return null
   if (typeof acknowledged !== 'number' || !Number.isInteger(acknowledged)) return null
   if (acknowledged < 0 || acknowledged >= next || !Array.isArray(entries)) return null
-  if (!isIds(given) || !isIds(skipped) || given.some((id) => skipped.includes(id))) return null
+  if (!isIds(given, version === FILE_VERSION ? 2 : 1) || !isIds(skipped)) return null
+  if (given.some((id) => skipped.includes(id))) return null
   if (next === 1 && link !== FIRST_LINK) return null
-  // Every number given is acknowledged or kept, and each was one check-in given: an id
-  // more, and that check-in would never be given (review of #303).
+  // Every number given is acknowledged or kept, and each was one check-in given, or its
+  // deletion: an id more, and that check-in would never be given (review of #303).
   if (entries.length !== next - 1 - acknowledged || given.length !== next - 1) return null
   const kept: Kept[] = []
   let before: string | null = null
@@ -217,20 +268,31 @@ function streamIn(value: unknown, version: 1 | 2): Stream | null {
     if (typeof offered !== 'boolean') return null
     if (offeredAt !== null && !(sealed !== null && offered && isTime(offeredAt))) return null
     if (postedAt !== null && !(offeredAt !== null && isTime(postedAt))) return null
-    const entry = { stream: item.stream, previous: item.previous, record: item.record }
-    if (entry.stream !== acknowledged + 1 + i) return null
-    const contents = contentsOf(viewer, entry as Entry)
+    const { stream, previous, record } = item
+    if (stream !== acknowledged + 1 + i || !isLink(previous)) return null
+    if (before !== null && previous !== before) return null
+    const seal = { sealed, offered, offeredAt, postedAt }
+    if (version === FILE_VERSION && record === null) {
+      // Without its text the link is taken as kept, and the next entry has to name it. Only
+      // for one whose deletion was given, and that can still be posted.
+      const id = given[stream - 1] ?? ''
+      if (!isLink(item.link) || sealed === null || deletionAt({ given }, id) === null) return null
+      before = item.link
+      kept.push({ stream, previous, record, link: before, ...seal })
+      continue
+    }
+    const entry = { stream, previous, record: record as string }
+    const contents = contentsOf(viewer, entry)
     if (envelopeProblem(contents) !== null) return null
-    if (before !== null && entry.previous !== before) return null
     before = linkOf(contents)
-    kept.push({ ...(entry as Entry), sealed, offered, offeredAt, postedAt })
+    kept.push({ ...entry, link: null, ...seal })
   }
   if (before !== null && before !== link) return null
   return { shareId, viewer, next, link, acknowledged, given: [...given], skipped: [...skipped], entries: kept }
 }
 
 /** The streams in what the file's seal opened to, or null when it is not an outbox. */
-function streamsIn(opened: string, version: 1 | 2): Stream[] | null {
+function streamsIn(opened: string, version: FileVersion): Stream[] | null {
   let parsed: unknown
   try {
     parsed = JSON.parse(opened)
@@ -248,6 +310,21 @@ function streamsIn(opened: string, version: 1 | 2): Stream[] | null {
   const ids = new Set(streams.map((s) => s.shareId))
   const keys = new Set(streams.map((s) => s.viewer))
   return ids.size === streams.length && keys.size === streams.length ? streams : null
+}
+
+/** Puts `entry` at the end of `stream`, given for `id`: linked, and not yet sealed or offered. */
+function addTo(stream: Stream, id: string, entry: Entry): void {
+  stream.entries.push({
+    ...entry,
+    link: null,
+    sealed: null,
+    offered: false,
+    offeredAt: null,
+    postedAt: null,
+  })
+  stream.given.push(id)
+  stream.link = linkOf(contentsOf(stream.viewer, entry))
+  stream.next += 1
 }
 
 const copyOf = (s: Stream): Stream => ({
@@ -309,10 +386,9 @@ export function createOutboxStore(path: string, cipher: TrustCipher): OutboxStor
     } catch {
       return 'unreadable'
     }
-    if (!isObject(file) || (file.version !== 1 && file.version !== FILE_VERSION) || typeof file.sealed !== 'string') {
-      return 'unreadable'
-    }
-    const version = file.version
+    if (!isObject(file) || typeof file.sealed !== 'string') return 'unreadable'
+    const { version } = file
+    if (version !== 1 && version !== 2 && version !== FILE_VERSION) return 'unreadable'
     // In the list's order, for the list's reasons (`device-viewers.ts`).
     if (!cipher.keyed(file.sealed)) return 'unreadable'
     if (!cipher.available()) return 'locked'
@@ -411,15 +487,7 @@ export function createOutboxStore(path: string, cipher: TrustCipher): OutboxStor
           }
           if (seen.has(id)) continue
           seen.add(id)
-          const entry: Kept = {
-            stream: stream.next,
-            previous: stream.link,
-            record: message,
-            sealed: null,
-            offered: false,
-            offeredAt: null,
-            postedAt: null,
-          }
+          const entry = { stream: stream.next, previous: stream.link, record: message }
           const contents = contentsOf(stream.viewer, entry)
           // Checked before it is numbered, not when it is sealed: an entry that could never
           // be sent would hold back every one after it in the stream. So it is left out, and
@@ -429,10 +497,7 @@ export function createOutboxStore(path: string, cipher: TrustCipher): OutboxStor
             skipped.push(id)
             continue
           }
-          stream.entries.push(entry)
-          stream.given.push(id)
-          stream.link = linkOf(contents)
-          stream.next += 1
+          addTo(stream, id, entry)
           count += 1
         }
         if (count === 0 && skipped.length === 0) return { given: 0, skipped }
@@ -505,7 +570,7 @@ export function createOutboxStore(path: string, cipher: TrustCipher): OutboxStor
           if (!took.has(entry.stream) || entry.sealed === null) continue
           if (entry.offered && entry.offeredAt !== null) continue
           entry.offered = true
-          entry.offeredAt ??= when
+          entry.offeredAt = when
           changed = true
         }
         if (changed) await write(before.map((s, i) => (i === at ? stream : s)))
@@ -546,34 +611,56 @@ export function createOutboxStore(path: string, cipher: TrustCipher): OutboxStor
         const fixed = stream.entries.slice(0, from)
         const rest = stream.entries.slice(from)
         const idOf = (e: Kept): string => stream.given[e.stream - 1] ?? ''
-        const stays = rest.filter((e) => !gone.has(idOf(e)))
+        // A deletion stays, since what it deletes was offered; with one that was not, it goes.
+        const offered = new Set(stream.given.slice(0, stream.acknowledged + from))
+        const goes = (e: Kept): boolean =>
+          gone.has(idOf(e)) && !(isDeletion(stream, e.stream) && offered.has(idOf(e)))
+        const stays = rest.filter((e) => !goes(e))
         const count = rest.length - stays.length
         if (count === 0) return 0
         // Numbered again from the first taken into account, as if the gone had never been
         // given; each linked from the one before it and sealed when next posted.
         const start = rest[0]!.stream
-        let link = rest[0]!.previous
-        const given = stream.given.slice(0, start - 1)
-        const renumbered: Kept[] = []
-        for (const e of stays) {
-          const entry: Kept = {
-            stream: start + renumbered.length,
-            previous: link,
-            record: e.record,
-            sealed: null,
-            offered: false,
-            offeredAt: null,
-            postedAt: null,
-          }
-          given.push(idOf(e))
-          link = linkOf(contentsOf(stream.viewer, entry))
-          renumbered.push(entry)
+        const again = stays.map((e) => ({ id: idOf(e), record: e.record }))
+        stream.entries = fixed
+        stream.given = stream.given.slice(0, start - 1)
+        stream.next = start
+        stream.link = rest[0]!.previous
+        for (const { id, record } of again) {
+          // Never offered, so never without its text: only one offered is let go of.
+          if (record === null) throw new Error('A check-in never sent has no text to send.')
+          addTo(stream, id, { stream: stream.next, previous: stream.link, record })
         }
-        stream.entries = [...fixed, ...renumbered]
-        stream.given = given
-        stream.next = start + renumbered.length
-        stream.link = link
         await write(before.map((s, i) => (i === at ? stream : s)))
+        return count
+      }),
+
+    followDeleted: (shareId, ids) =>
+      exclusive(async () => {
+        const before = await changeable()
+        const at = before.findIndex((s) => s.shareId === shareId)
+        const was = before[at]
+        if (was === undefined) return 0
+        const stream = copyOf(was)
+        let count = 0
+        let changed = false
+        for (const id of ids) {
+          const number = stream.given.indexOf(id) + 1
+          if (number === 0) continue
+          if (deletionAt(stream, id) === null) {
+            addTo(stream, id, { stream: stream.next, previous: stream.link, record: deletionMessage(id) })
+            count += 1
+            changed = true
+          }
+          const entry = stream.entries.find((e) => e.stream === number)
+          // One not sealed yet keeps its text until it is: its place has to be filled, or
+          // nothing after it could be read. The next pass lets go of it.
+          if (entry === undefined || entry.record === null || entry.sealed === null) continue
+          entry.link = linkOf(contentsOf(stream.viewer, { ...entry, record: entry.record }))
+          entry.record = null
+          changed = true
+        }
+        if (changed) await write(before.map((s, i) => (i === at ? stream : s)))
         return count
       }),
   }

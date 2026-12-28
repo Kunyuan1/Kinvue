@@ -106,7 +106,7 @@ describe('the latest day, where the person is', () => {
     const taken = at('2026-12-26T03:00:00.000Z', TOKYO)
     // The 26th still, in Tokyo; then the 27th there, and still the 26th in UTC.
     expect(notToday(taken, Date.parse('2026-12-26T14:59:00Z'))).toBeNull()
-    expect(notToday(taken, Date.parse('2026-12-26T15:01:00Z'))).toMatch(/No check-in from today.*26/)
+    expect(notToday(taken, Date.parse('2026-12-26T15:01:00Z'))).toMatch(/no check-in from today.*26/)
   })
 
   it('says nothing of a check-in dated after today: that clock is wrong, not the day', () => {

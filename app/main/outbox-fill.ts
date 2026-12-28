@@ -20,9 +20,12 @@ import type { OutboxStatus, OutboxStore } from './outbox'
  * - **A check-in deleted here before it was ever offered to the relay is taken out**
  *   (KV-304; review of #305): one given to a stream and no longer in the person's history
  *   goes from it, and those after it are numbered again (`OutboxStore.withdraw`), before
- *   anything new is given. One offered already stays, since the phone may hold it: deleting
- *   it there is #45's. Asked of the history the stream's person has now, read whole: one
+ *   anything new is given. Asked of the history the stream's person has now, read whole: one
  *   that cannot be read takes out nothing.
+ * - **One offered already is followed by its deletion** (KV-325), since the phone may hold it.
+ *   Only one the person deleted (`SessionStore.deleted`), never one merely missing: a history
+ *   set aside because it would not open (KV-98) must not empty a caregiver's phone, which
+ *   nothing here could undo.
  * - **Never waited on, and safe to run twice.** It runs after a check-in is saved, after a
  *   restore, after check-ins are deleted, after the list of who has access changes and
  *   when the app starts. The stream
@@ -37,13 +40,18 @@ export interface FillSteps {
   outbox: OutboxStore
   /** One person's check-ins, as the history hands them over. */
   sessions(personId: string): Promise<SessionRecord[]>
+  /** The ids of that person's check-ins deleted here. */
+  deleted(personId: string): Promise<string[]>
   /** A viewer's stream that could not be filled, or a pass that could not run: said, not thrown. */
   failed(err: unknown): void
 }
 
-/** What one pass did: how many check-ins it gave, and took out before they were offered, or why it did neither. */
+/**
+ * What one pass did: how many check-ins it gave, how many it took out before they were
+ * offered, and how many deletions it gave; or why it did none of them.
+ */
 export type Filled =
-  | { given: number; withdrawn: number }
+  | { given: number; withdrawn: number; deleted: number }
   | { skipped: 'list' | Exclude<OutboxStatus, 'ready'> }
 
 /**
@@ -62,6 +70,7 @@ export async function fillOnce(steps: FillSteps): Promise<Filled> {
   await steps.outbox.keepOnly(sentTo.map((v) => v.shareId))
   let given = 0
   let withdrawn = 0
+  let deleted = 0
   const streams = steps.outbox.streams() ?? []
   for (const v of sentTo) {
     try {
@@ -73,6 +82,11 @@ export async function fillOnce(steps: FillSteps): Promise<Filled> {
         const waiting = stream.entries.map((e) => stream.given[e.stream - 1])
         const gone = waiting.filter((id): id is string => id !== undefined && !here.has(id))
         if (gone.length > 0) withdrawn += await steps.outbox.withdraw(v.shareId, gone)
+        // What is left of them was offered, so the phone is told. Never of one that is here:
+        // the history is read first, so one deleted between the two reads is told next pass,
+        // once it has had its chance to be taken out unsent.
+        const told = (await steps.deleted(v.personId)).filter((id) => !here.has(id))
+        deleted += await steps.outbox.followDeleted(v.shareId, told)
       }
       const from = v.from ?? v.approvedAt
       const items = shareSince(records, v.personId, sharingWith(v), from).map((r) => ({
@@ -94,7 +108,7 @@ export async function fillOnce(steps: FillSteps): Promise<Filled> {
       steps.failed(err)
     }
   }
-  return { given, withdrawn }
+  return { given, withdrawn, deleted }
 }
 
 /**

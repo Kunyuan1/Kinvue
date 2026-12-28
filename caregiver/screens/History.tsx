@@ -11,7 +11,16 @@ import Ended from './Ended'
 import type { ShareStates } from './share-states'
 import { BUTTON } from './sizes'
 import { useShare } from './useShare'
-import { betweenWords, byDay, called, dayWords, FRAMING, startWords } from './words'
+import {
+  betweenWords,
+  byDay,
+  called,
+  dayWords,
+  deletedWords,
+  FRAMING,
+  noneWords,
+  startWords,
+} from './words'
 
 const WHOSE = 'whose'
 
@@ -46,6 +55,7 @@ export default function History({
   const heading = useFocusWhenShown<HTMLHeadingElement>()
   const checkIns = on.held === null || on.held.ended ? null : on.held.checkIns
   const first = checkIns?.[0]
+  const deleted = on.held === null || on.held.ended ? 0 : on.held.deleted.count
   return (
     <>
       <h1 id={WHOSE} ref={heading} tabIndex={-1} className="text-2xl font-semibold">
@@ -69,7 +79,7 @@ export default function History({
       ) : (
         <>
           <WhatIsWrong on={on}>
-            {checkIns !== null && first === undefined && <p>No check-in has reached this phone yet.</p>}
+            {checkIns !== null && first === undefined && <p>{noneWords(deleted)}</p>}
           </WhatIsWrong>
           {checkIns !== null && first !== undefined && (
             <>
@@ -83,6 +93,7 @@ export default function History({
                 </SectionBoundary>
               </div>
               <p>{startWords(first, now())}</p>
+              {deleted > 0 && <p className="mt-3">{deletedWords(deleted)}</p>}
               <Days checkIns={checkIns} now={now} />
             </>
           )}

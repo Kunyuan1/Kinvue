@@ -33,6 +33,7 @@ const holding = (...checkIns: SharedRecord[]): ShareShown => ({
   trouble: null,
   checkIns,
   aside: [],
+  deleted: { count: 0, latest: false },
 })
 const TODAY = checkIn('today', '2026-09-20T09:00:00.000Z')
 
@@ -209,7 +210,7 @@ describe('the latest check-ins', () => {
     client.read.mockResolvedValue(holding(older, latest))
     await open()
     expect(screen.getAllByText('Looks normal')).toHaveLength(1)
-    expect(screen.getByText(/No check-in from today has reached this phone/)).toBeTruthy()
+    expect(screen.getByText(/This phone has no check-in from today/)).toBeTruthy()
   })
 
   it('keeps the cards, and says what is wrong beside them', async () => {
@@ -250,6 +251,26 @@ describe('the latest check-ins', () => {
     client.read.mockResolvedValue(holding())
     await open()
     expect(screen.getByText(/No check-in has reached this phone yet/)).toBeTruthy()
+  })
+
+  it('says one was deleted while it is the latest that is missing, not when or which (KV-325)', async () => {
+    client.read.mockResolvedValue({ ...HELD, deleted: { count: 1, latest: true } })
+    await open()
+    expect(screen.getByText(/^1 check-in sent to this phone was deleted on their check-in computer/)).toBeTruthy()
+    cleanup()
+    // A later one has come since: the history still says it, and this screen need not.
+    client.read.mockResolvedValue({ ...HELD, deleted: { count: 2, latest: false } })
+    await open()
+    expect(document.body.textContent).not.toContain('deleted on their')
+    await press('History and trends')
+    expect(screen.getByText(/^2 check-ins sent to this phone were deleted/)).toBeTruthy()
+  })
+
+  it('never says none has come when all that came were deleted', async () => {
+    client.read.mockResolvedValue({ ...HELD, checkIns: [], deleted: { count: 3, latest: true } })
+    await open()
+    expect(document.body.textContent).toContain('3 check-ins sent to this phone were deleted')
+    expect(document.body.textContent).not.toContain('has reached this phone yet')
   })
 
   it('asks on opening, while it is shown, on coming back to it, and when pressed', async () => {
@@ -801,6 +822,13 @@ describe('several people (KV-321)', () => {
     expect(lines()).toEqual(['MumNo check-in yet', 'DadCould not be read', 'GranSharing has ended'])
     fireEvent.click(within(screen.getByRole('navigation')).getByRole('button', { name: /Gran/ }))
     expect(document.activeElement?.textContent).toBe('Gran: sharing with this phone has ended.')
+  })
+
+  it('does not say of one whose check-ins were all deleted that none has come', async () => {
+    shares = [MUM, DAD]
+    held({ ...HELD, checkIns: [], deleted: { count: 1, latest: true } }, holding())
+    await open()
+    expect(lines()).toEqual(['MumNo check-in to show', 'DadNo check-in yet'])
   })
 
   it('goes from one person’s history to another’s, leaving nothing of the first', async () => {

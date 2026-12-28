@@ -11,6 +11,8 @@ import type {
   ApprovalAsked,
   ApproveResult,
   CheckInDelivery,
+  DeletedThere,
+  OnPhones,
   FetchedNow,
   RemoveResult,
   ForgetResult,
@@ -207,6 +209,15 @@ const api = {
    */
   checkInDelivery: (personId: string, checkInId: string): Promise<CheckInDelivery> =>
     ipcRenderer.invoke('sharing:delivery', personId, checkInId),
+  /** Whose phones may have the check-ins `which` names (KV-325), before they are deleted. */
+  onPhones: (personId: string, which: Removal): Promise<OnPhones> =>
+    ipcRenderer.invoke('sharing:onPhones', personId, which),
+  /**
+   * Whose phones have deleted this person's check-ins deleted here (KV-325), from what this
+   * computer keeps.
+   */
+  deletedThere: (personId: string): Promise<DeletedThere> =>
+    ipcRenderer.invoke('sharing:deleted', personId),
 
   /** Returns an unsubscribe function. */
   onCaptureProgress: (fn: (elapsedSec: number) => void): (() => void) => {

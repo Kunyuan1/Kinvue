@@ -133,6 +133,24 @@ export function asideWords(aside: readonly Aside[]): string[] {
   ]
 }
 
+/**
+ * That check-ins were deleted at the check-in computer, and so here (KV-325). Said, so that a
+ * history that has changed is not taken for a fault, or for check-ins that never came. Not
+ * which, when they were deleted, or why: those are the person's own, and this phone was
+ * told none of them (KV-31).
+ */
+export const deletedWords = (count: number): string =>
+  count === 1
+    ? '1 check-in sent to this phone was deleted on their check-in computer, so it is no longer here.'
+    : `${String(count)} check-ins sent to this phone were deleted on their check-in computer, so ` +
+      'they are no longer here.'
+
+/** What is said where there is no check-in to show. */
+export const noneWords = (deleted: number): string =>
+  deleted === 0
+    ? 'No check-in has reached this phone yet.'
+    : `${deletedWords(deleted)} There is no other to show yet.`
+
 /** What this phone keeps would not open, or would not be kept: nothing is removed for it. */
 export const storageWords = (error: unknown): string =>
   error instanceof NewerKeptError
@@ -167,7 +185,8 @@ export function notToday(latest: Taken, now: number): string | null {
   const day = dayIn(latest.capturedAt, latest.timeZone)
   const today = dayIn(new Date(now).toISOString(), latest.timeZone)
   if (day === null || today === null || day >= today) return null
-  return `No check-in from today has reached this phone. The latest is from ${dayWords(latest, now)}.`
+  // Not that none has reached it: one may have, and been deleted since (KV-325).
+  return `This phone has no check-in from today. The latest here is from ${dayWords(latest, now)}.`
 }
 
 /**
@@ -256,7 +275,9 @@ export function atAGlance(
     held.aside.some(({ kind }) => kind !== 'differs') ||
     (answer !== null && answer.was.kind !== 'received')
   const maybe = unsure ? '. There may be newer' : ''
-  if (latest === undefined) return `No check-in yet${maybe}`
+  if (latest === undefined) {
+    return `${held.deleted.count > 0 ? 'No check-in to show' : 'No check-in yet'}${maybe}`
+  }
   if (notToday(latest, now) !== null) return `Last check-in ${dayWords(latest, now)}${maybe}`
   return `${day.reverse().map(labelOf).join(', then ')}${maybe}`
 }

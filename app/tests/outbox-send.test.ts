@@ -20,8 +20,10 @@ import {
   ASK_AGAIN_MS,
   batchesOf,
   createOutboxSender,
+  deletedThere,
   deliveryOf,
   type Later,
+  onPhones,
   RENEW_AFTER_MS,
   RETRY_FIRST_MS,
   RETRY_MOST_MS,
@@ -213,7 +215,7 @@ describe('sendOnce: what is posted (KV-304)', () => {
     const entries = box.streams()![0]!.entries
     for (const [i, e] of post!.entries()) {
       const entry = entries[i]!
-      expect(opened(e.sealed, 1)).toBe(envelopeBytes({ viewer: ana.viewer.key, ...entry }))
+      expect(opened(e.sealed, 1)).toBe(envelopeBytes({ viewer: ana.viewer.key, ...entry, record: entry.record! }))
       expect(entry).toMatchObject({ sealed: e.sealed, postedAt: s.clock.now })
       // Signed by this device: what the phone checks against the key it paired with.
       const phone = phones[0]!
@@ -353,6 +355,60 @@ describe('sendOnce: what is posted (KV-304)', () => {
     expect([...waiting.keys()]).toEqual([1, 2, 3])
     expect(recordOf(2)).toBe(items('b')[0]!.message)
     expect(recordOf(3)).toBe(items('d')[0]!.message)
+  })
+
+  it('never seals a deleted check-in again, and posts its bytes at every pass from when it would (KV-325, review of #326)', async () => {
+    const box = await outbox()
+    const ana = viewer(1)
+    await box.give({ shareId: ana.shareId, key: ana.viewer.key }, items('a', 'b'))
+    const { r, client } = relay()
+    r.hold(ana.viewer.key)
+    const s = steps(box, [ana], client)
+    await sendOnce(s)
+    const first = s.clock.now
+    const [bytes] = r.posts[0]!
+    await box.followDeleted(ana.shareId, ['a'])
+    // The deletion goes on its own; the check-in's bytes are not touched, nor posted again yet.
+    expect(await sendOnce(s)).toMatchObject({ posted: 1, waiting: 3 })
+    expect(JSON.parse(opened(r.posts[1]![0]!.sealed, 1).split('\n').slice(4).join('\n'))).toEqual({ kind: 'deletion', id: 'a' })
+    s.clock.now = first + RENEW_AFTER_MS - 1
+    expect(await sendOnce(s)).toMatchObject({ posted: 0 })
+    s.clock.now = first + RENEW_AFTER_MS
+    expect(await sendOnce(s)).toMatchObject({ posted: 3 })
+    expect(r.posts.at(-1)![0]).toEqual(bytes)
+    // The relay has it still, so nothing of it changes there; the two with their text are new.
+    expect(r.tally.at(-1)).toEqual({ added: 0, replaced: 2, held: 1, acknowledged: 0 })
+    // Dropped by the relay: the next pass puts the same bytes back, whenever that is.
+    r.boxes.get(ana.viewer.key)!.waiting.delete(1)
+    s.clock.now += 1
+    expect(await sendOnce(s)).toMatchObject({ posted: 1 })
+    expect(r.posts.at(-1)).toEqual([bytes])
+    expect(r.tally.at(-1)).toMatchObject({ added: 1 })
+    r.ack(ana.viewer.key, 1)
+    await sendOnce(s)
+    expect(await sendOnce(s)).toMatchObject({ posted: 0, waiting: 2 })
+  })
+
+  it('counts a deleted one from its first offer, though the relay\'s answer to it was lost (review of #326)', async () => {
+    const box = await outbox()
+    const ana = viewer(1)
+    await box.give({ shareId: ana.shareId, key: ana.viewer.key }, items('a'))
+    const { r, client } = relay()
+    r.hold(ana.viewer.key)
+    const s = steps(box, [ana], client)
+    const first = s.clock.now
+    // Taken by the relay, whose time for it starts here, and not heard of for three days.
+    const lost = { ...client, postEnvelopes: async (e: Envelope[]) => (await client.postEnvelopes(e), null) }
+    expect(await sendOnce({ ...s, relay: () => Promise.resolve(lost) })).toEqual({ kind: 'unreachable' })
+    s.clock.now = first + 3 * 24 * 60 * 60 * 1000
+    await sendOnce(s)
+    expect(box.streams()![0]!.entries[0]).toMatchObject({ offeredAt: first, postedAt: s.clock.now })
+    await box.followDeleted(ana.shareId, ['a'])
+    await sendOnce(s)
+    r.boxes.get(ana.viewer.key)!.waiting.delete(1)
+    s.clock.now = first + ENVELOPE_RETENTION_MS
+    await sendOnce(s)
+    expect([...r.boxes.get(ana.viewer.key)!.waiting.keys()].sort()).toEqual([1, 2])
   })
 
   it('posts each viewer apart: one the relay does not hold stops only their own', async () => {
@@ -761,5 +817,92 @@ describe('deliveryOf: whether a check-in reached each viewer (KV-304)', () => {
     expect(deliveryOf(checkIn('a'), [ana], box.streams(), down).unreachableSince).toBe(5)
     await box.acknowledged(ana.shareId, 1)
     expect(deliveryOf(checkIn('a'), [ana], box.streams(), down).unreachableSince).toBeNull()
+  })
+})
+
+describe('deletedThere: whose phones have deleted what was deleted here (KV-325)', () => {
+  const notTried = { lastAt: null, unreachableSince: null, stuck: {} }
+
+  it('says waiting from the moment one is deleted, and done only once the phone has taken the deletion', async () => {
+    const box = await outbox()
+    const ana = viewer(1)
+    await box.give({ shareId: ana.shareId, key: ana.viewer.key }, items('a', 'b', 'c'))
+    const { r, client } = relay()
+    r.hold(ana.viewer.key)
+    const s = steps(box, [ana], client)
+    const say = (...ids: string[]) => {
+      const { done, waiting } = deletedThere('p', ids, [ana], box.streams(), notTried).viewers[0]!
+      return { done, waiting }
+    }
+    // Never offered: on nobody's phone. Nor is one this viewer was never given.
+    expect(say('a', 'x')).toEqual({ done: 0, waiting: 0 })
+    await sendOnce(s)
+    expect(say('a')).toEqual({ done: 0, waiting: 1 })
+    r.ack(ana.viewer.key, 3)
+    await sendOnce(s)
+    // On the phone, and no pass has seen that it was deleted yet: still not done.
+    expect(say('a', 'b')).toEqual({ done: 0, waiting: 2 })
+    await box.followDeleted(ana.shareId, ['a', 'b'])
+    await sendOnce(s)
+    expect(say('a', 'b')).toEqual({ done: 0, waiting: 2 })
+    r.ack(ana.viewer.key, 4)
+    await sendOnce(s)
+    expect(say('a', 'b')).toEqual({ done: 1, waiting: 1 })
+    r.ack(ana.viewer.key, 5)
+    await sendOnce(s)
+    expect(say('a', 'b')).toEqual({ done: 2, waiting: 0 })
+  })
+
+  it('names those still sent to, whether or not anything was deleted, and why one is not posted to', () => {
+    const list = [
+      viewer(1),
+      viewer(2, { confirmed: false }),
+      viewer(1, { shareId: 'share-3', name: 'Cy', ending: '2026-12-02T09:00:00.000Z' }),
+      viewer(1, { shareId: 'share-4', name: 'Di', personId: 'q' }),
+    ]
+    const stuck = { ...notTried, stuck: { 'share-1': 'full' as const } }
+    expect(deletedThere('p', [], list, [], stuck)).toEqual({
+      known: true,
+      deletions: 0,
+      viewers: [{ shareId: 'share-1', name: 'Ana', done: 0, waiting: 0, stuck: 'full' }],
+    })
+    expect(deletedThere('p', ['a'], null, [], notTried)).toEqual({ known: false, deletions: 1, viewers: [] })
+    expect(deletedThere('p', ['a'], list, null, notTried)).toMatchObject({ known: false })
+    // Sent to nobody: an outbox that will not open is no doubt about them (review of #326).
+    expect(deletedThere('r', ['a'], list, null, notTried)).toEqual({ known: true, deletions: 1, viewers: [] })
+  })
+})
+
+describe('onPhones: whose phones a deletion is about to reach (review of #326)', () => {
+  it('names only those who may have one of the check-ins chosen', async () => {
+    const box = await outbox()
+    const [ana, ben, cy] = [viewer(1), viewer(2, { name: 'Ben' }), viewer(2, { shareId: 'share-3', name: 'Cy', personId: 'q' })]
+    await box.give({ shareId: ana.shareId, key: ana.viewer.key }, items('a', 'b'))
+    // Ben's history begins later: never given a.
+    await box.give({ shareId: ben.shareId, key: ben.viewer.key }, items('b'))
+    const { r, client } = relay()
+    r.hold(ana.viewer.key)
+    r.hold(ben.viewer.key)
+    const names = (...ids: string[]) => onPhones('p', ids, [ana, ben, cy], box.streams()).names
+    // Given, and never offered: taken out, so no phone is reached.
+    expect(names('a', 'b')).toEqual([])
+    await sendOnce(steps(box, [ana, ben], client))
+    expect(names('a')).toEqual(['Ana'])
+    expect(names('a', 'b')).toEqual(['Ana', 'Ben'])
+    expect(names('x')).toEqual([])
+    r.ack(ana.viewer.key, 2)
+    await sendOnce(steps(box, [ana, ben], client))
+    expect(names('a')).toEqual(['Ana'])
+    // Given since, and not offered.
+    await box.give({ shareId: ana.shareId, key: ana.viewer.key }, items('c'))
+    expect(names('c')).toEqual([])
+  })
+
+  it('cannot tell without the list, or without the outbox once somebody is sent to', () => {
+    const [ana, ended] = [viewer(1), viewer(2, { ending: '2026-12-02T09:00:00.000Z' })]
+    expect(onPhones('p', ['a'], null, [])).toEqual({ known: false, names: [] })
+    expect(onPhones('p', ['a'], [ana], null)).toEqual({ known: false, names: [] })
+    expect(onPhones('q', ['a'], [ana], null)).toEqual({ known: true, names: [] })
+    expect(onPhones('p', ['a'], [ended], null)).toEqual({ known: true, names: [] })
   })
 })

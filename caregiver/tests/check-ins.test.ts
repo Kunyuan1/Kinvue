@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { type SharedRecord, toShared } from '@kinvue/core/share'
-import { checkInMessage } from '@kinvue/core/sync/message'
-import { shownIn } from '../check-ins'
+import { checkInMessage, deletionMessage } from '@kinvue/core/sync/message'
+import { type Held, shownIn, withoutDeleted } from '../check-ins'
 import { NewerKeptError, readKept, UnreadableKeptError } from '../keeping'
 import { newSecrets, publicKeys, random32 } from '../crypto'
 import { createShareStore, type LiveShare } from '../shares'
@@ -15,7 +15,7 @@ const shared = (n: number): SharedRecord[] =>
 
 const KEY = 'JUO5L_EJVRFHatyDadtt3JM2ZaEZeN2hQE7hBmypVZ0'
 /** Held as given: the links and signatures are `check-ins.ts`'s to check when it loads. */
-const holding = (...messages: string[]) => ({
+const holding = (...messages: string[]): Held => ({
   envelopes: messages.map((message, i) => ({
     signed: ['kinvue-envelope/1', KEY, i + 1, i === 0 ? '0'.repeat(64) : 'a'.repeat(64), message].join('\n'),
     signature: '',
@@ -57,6 +57,43 @@ describe('what is held, as a screen shows it', () => {
     )
     expect(checkIns).toEqual([a])
     expect(aside).toEqual([{ stream: 3, why: expect.stringContaining('under the same id'), kind: 'differs' }])
+  })
+})
+
+describe('a check-in deleted at the check-in computer (KV-325)', () => {
+  const kept = async (...messages: string[]) => withoutDeleted(holding(...messages))
+
+  it('leaves only its link, and is said to have been deleted, not when or which', async () => {
+    const [a, b] = shared(2) as [SharedRecord, SharedRecord]
+    const held = await kept(checkInMessage(a), checkInMessage(b), deletionMessage(a.id))
+    expect(Object.keys(held.envelopes[0]!)).toEqual(['deleted'])
+    expect(JSON.stringify(held)).not.toContain(a.capturedAt)
+    expect(shownIn(held)).toEqual({ checkIns: [b], aside: [], deleted: { count: 1, latest: false } })
+  })
+
+  it('is deleted in every copy, whichever came first, and when this app cannot read it', async () => {
+    const [a] = shared(1) as [SharedRecord]
+    const newer = JSON.stringify({ kind: 'check-in', record: { ...a, format: 99 } })
+    const held = await kept(checkInMessage(a), newer, deletionMessage(a.id), checkInMessage(a))
+    expect(JSON.stringify(held)).not.toContain(a.capturedAt)
+    expect(shownIn(held)).toMatchObject({ checkIns: [], aside: [], deleted: { count: 1, latest: true } })
+  })
+
+  it('says when what is latest is not what was', async () => {
+    const [a, b, c] = shared(3) as [SharedRecord, SharedRecord, SharedRecord]
+    const last = await kept(...[a, b].map(checkInMessage), deletionMessage(b.id))
+    expect(shownIn(last).deleted).toEqual({ count: 1, latest: true })
+    const since = await kept(...[a, b].map(checkInMessage), deletionMessage(b.id), checkInMessage(c))
+    expect(shownIn(since).deleted).toEqual({ count: 1, latest: false })
+  })
+
+  it('changes nothing when nothing was deleted, or for a check-in this phone never had', async () => {
+    const [a] = shared(1) as [SharedRecord]
+    const plain = holding(checkInMessage(a))
+    expect(await withoutDeleted(plain)).toBe(plain)
+    const other = holding(checkInMessage(a), deletionMessage('never-sent'))
+    expect(await withoutDeleted(other)).toEqual(other)
+    expect(shownIn(other)).toEqual({ checkIns: [a], aside: [], deleted: { count: 0, latest: false } })
   })
 })
 

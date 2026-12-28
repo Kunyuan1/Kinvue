@@ -1,6 +1,14 @@
 import { describe, expect, it } from 'vitest'
-import { envelopeBytes, FIRST_LINK, fitsSealed } from '@kinvue/core/sync/envelope'
-import { CHECK_IN, checkInMessage, readMessage } from '@kinvue/core/sync/message'
+import { envelopeBytes, FIRST_LINK, fitsSealed, MAX_SIGNED_BYTES } from '@kinvue/core/sync/envelope'
+import {
+  CHECK_IN,
+  checkInIdIn,
+  checkInMessage,
+  DELETION,
+  deletionMessage,
+  PADDED_TO,
+  readMessage,
+} from '@kinvue/core/sync/message'
 import { VIEWER as VIEWER_KEYS } from '@kinvue/core/sync/vectors'
 import { toShared, type Viewer } from '@kinvue/core/share'
 import { MAX_PAIN_NOTE_LENGTH } from '@kinvue/core/session/validate'
@@ -41,6 +49,36 @@ describe('a check-in message (KV-302)', () => {
   })
 })
 
+describe('how long a message is (review of #326)', () => {
+  const bytes = (text: string): number => new TextEncoder().encode(text).length
+  const noted = (painNote: string) => checkInMessage(shared({ answers: { painReported: true, painNote } }))
+
+  it('is one size for a deletion and a check-in, whatever either says', () => {
+    const id = '0b7e4c1a-3f52-4d0e-9a61-5c2f8e7d9b10'
+    for (const text of [deletionMessage('r-1'), deletionMessage(id), checkInMessage(shared()), noted('left hip')]) {
+      expect(bytes(text)).toBe(PADDED_TO)
+    }
+  })
+
+  it('goes up by whole steps, counted in bytes and not in characters', () => {
+    // é is one character and two bytes, the last one two characters and four.
+    for (const note of ['a'.repeat(1999), 'é'.repeat(1999), '\u{1F600}'.repeat(1000)]) {
+      const text = noted(note)
+      expect(bytes(text) % PADDED_TO).toBe(0)
+      expect(readMessage(text)).toMatchObject({ record: { answers: { painNote: note } } })
+    }
+    expect(bytes(noted('\u{1F600}'.repeat(1000)))).toBe(2 * PADDED_TO)
+  })
+
+  it('adds nothing to one that is a whole step already', () => {
+    const exact = 'x'.repeat(PADDED_TO - bytes(deletionMessage('').trimEnd()))
+    expect(deletionMessage(exact)).toBe(JSON.stringify({ kind: DELETION, id: exact }))
+    expect(bytes(deletionMessage(`${exact}x`))).toBe(2 * PADDED_TO)
+    // And a step is well inside what an envelope holds.
+    expect(4 * PADDED_TO).toBeLessThan(MAX_SIGNED_BYTES)
+  })
+})
+
 describe('readMessage: what the caregiver client makes of one (KV-302)', () => {
   it('holds aside text that is not a message, never throwing', () => {
     for (const text of ['', 'not json', '[]', 'null', '7', '"check-in"']) {
@@ -57,7 +95,7 @@ describe('readMessage: what the caregiver client makes of one (KV-302)', () => {
   })
 
   it('holds aside a kind it does not read, naming it as JSON', () => {
-    // A deletion from #45 reaching a client from before it: held aside, not read as a check-in.
+    // A later kind reaching a client from before it: held aside, not read as a check-in.
     expect(readMessage(JSON.stringify({ kind: 'removed', id: 'r-1' }))).toEqual({
       heldAside: 'it is a kind this app does not read ("removed")', newer: true,
     })
@@ -80,5 +118,30 @@ describe('readMessage: what the caregiver client makes of one (KV-302)', () => {
     expect(readMessage(JSON.stringify({ kind: CHECK_IN }))).toMatchObject({
       heldAside: expect.stringMatching(/^its check-in was not readable: /) as unknown,
     })
+  })
+})
+
+describe('a deletion (KV-325)', () => {
+  it('says which check-in, and not when it was deleted or why', () => {
+    expect(JSON.parse(deletionMessage('r-1'))).toEqual({ kind: 'deletion', id: 'r-1' })
+    expect(readMessage(deletionMessage('r-1'))).toEqual({ kind: DELETION, id: 'r-1' })
+  })
+
+  it('is held aside when it does not say which', () => {
+    for (const id of [undefined, '', 7, null]) {
+      expect(readMessage(JSON.stringify({ kind: DELETION, id }))).toEqual({
+        heldAside: 'it does not say which check-in was deleted', newer: false,
+      })
+    }
+  })
+
+  it('finds the check-in in a message, one this app cannot read included', () => {
+    expect(checkInIdIn(checkInMessage(shared()))).toBe('r-1')
+    expect(checkInIdIn(JSON.stringify({ kind: CHECK_IN, record: { ...shared(), format: 99 } }))).toBe('r-1')
+    expect(checkInIdIn(JSON.stringify({ kind: 'later', record: { id: 'r-1' } }))).toBe('r-1')
+    // Not a deletion, which is never deleted itself, nor anything that holds none.
+    for (const text of [deletionMessage('r-1'), 'not json', 'null', '7', '{}', '{"record":7}', '{"record":{"id":""}}']) {
+      expect(checkInIdIn(text)).toBeNull()
+    }
   })
 })

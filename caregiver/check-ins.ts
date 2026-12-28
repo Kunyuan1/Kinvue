@@ -1,6 +1,6 @@
 import type { SharedRecord } from '@kinvue/core/share'
-import { FIRST_LINK, readEnvelope } from '@kinvue/core/sync/envelope'
-import { readMessage } from '@kinvue/core/sync/message'
+import { FIRST_LINK, isLink, readEnvelope } from '@kinvue/core/sync/envelope'
+import { checkInIdIn, DELETION, readMessage } from '@kinvue/core/sync/message'
 import { isObject, isSignature, isStream } from '@kinvue/core/sync/protocol'
 import {
   openFromStorage,
@@ -23,13 +23,19 @@ import type { LiveShare } from './shares'
  *   both are byte for byte the same.
  * - **What was held aside is not lost.** A message this version cannot read stays as it
  *   came, so the version that can shows it.
+ * - **A check-in deleted at the check-in computer is deleted here** (KV-325, T12): its text
+ *   and signature go, and its link stays, in the one write that keeps the message saying so.
+ *   So a phone that has said it holds the deletion no longer holds the check-in, there is no
+ *   moment between the two for an app to be killed in, and the check-ins after it are still
+ *   held to the chain. The deletion wins whichever of the two came first (KV-30).
  * - **It is sealed under a key of the share's own**, which is in the phone's secure storage
  *   and goes when the share ends (T12, review of #316). The app's files may be copied into a
  *   backup of the phone that nobody here can reach; what is copied is noise without the key.
  * - **Read back, it is checked again.** A byte changed anywhere, in a signature as much as
- *   in a text, does not open. Then every link, and the last signature, which through the
- *   links covers every text. A file that does not check is refused whole and left as it is,
- *   never shown, so damage here is never taken for the relay's doing.
+ *   in a text, does not open. Then every link, and the last signature before each one deleted
+ *   and at the end: through the links those cover every text still held, whoever has the key
+ *   it is sealed under (review of #326). A file that does not check is refused whole and left
+ *   as it is, never shown, so damage here is never taken for the relay's doing.
  */
 
 /** Why the phone stopped partway through what the relay handed it, and at which envelope. */
@@ -51,17 +57,32 @@ export type Trouble = {
 
 const TROUBLES: readonly string[] = ['missing', 'unopened', 'unsigned', 'misplaced', 'changed']
 
+/** What is left of a check-in that was deleted: the link the envelope after it names. */
+export interface Deleted {
+  deleted: string
+}
+
+const isDeleted = (kept: Signed | Deleted): kept is Deleted => 'deleted' in kept
+
+/** Whether `came` is the envelope `kept` is, or was before its check-in was deleted (T13). */
+export async function isSame(kept: Signed | Deleted, came: Signed): Promise<boolean> {
+  return isDeleted(kept)
+    ? kept.deleted === (await sha256Hex(came.signed))
+    : kept.signed === came.signed && kept.signature === came.signature
+}
+
 /** What is held for one share. */
 export interface Held {
   /** Stream 1 first, none missing: the envelope at stream n is `envelopes[n - 1]`. */
-  envelopes: Signed[]
+  envelopes: (Signed | Deleted)[]
   /** The last one's link, which the next one names; `FIRST_LINK` before the first. */
   link: string
   /** What stopped the last delivery, until one passes. */
   trouble: Trouble | null
 }
 
-export const CHECK_INS_VERSION = 1
+/** 2 since KV-325, when one deleted began to leave its link. No phone kept a 1: there is no app yet (#179). */
+export const CHECK_INS_VERSION = 2
 const WHAT = 'The check-ins on this phone'
 const nameOf = (share: string): string => `check-ins-${share}`
 
@@ -105,24 +126,39 @@ export function createCheckInStore(files: Keeping): CheckInStore {
       if (text === null) throw new UnreadableKeptError(WHAT, 'they do not open with their key')
       const kept = JSON.parse(text) as Record<string, unknown>
       if (!Array.isArray(kept.envelopes)) throw new UnreadableKeptError(WHAT, 'it holds no list')
-      const envelopes: Signed[] = []
+      const envelopes: (Signed | Deleted)[] = []
+      // The last signed one since the one deleted before it: what a signature is checked of.
+      let latest: Signed | null = null
       let link = FIRST_LINK
+      const covered = async (): Promise<void> => {
+        if (latest !== null && !(await signatureHolds(device, latest.signed, latest.signature))) {
+          throw new UnreadableKeptError(WHAT, `number ${envelopes.length} is not signed`)
+        }
+        latest = null
+      }
       for (const value of kept.envelopes as unknown[]) {
         const stream = envelopes.length + 1
         const broken = (): Error => new UnreadableKeptError(WHAT, `number ${stream} does not check`)
-        if (!isObject(value) || typeof value.signed !== 'string') throw broken()
+        if (!isObject(value)) throw broken()
+        if (value.deleted !== undefined) {
+          if (!isLink(value.deleted)) throw broken()
+          // Its link is only what is kept here: nothing after it covers what is before it.
+          await covered()
+          link = value.deleted
+          envelopes.push({ deleted: link })
+          continue
+        }
+        if (typeof value.signed !== 'string') throw broken()
         const { signed, signature } = value
         const contents = readEnvelope(signed)
         if (typeof contents === 'string' || !isSignature(signature)) throw broken()
         if (contents.viewer !== viewer || contents.stream !== stream) throw broken()
         if (contents.previous !== link) throw broken()
         link = await sha256Hex(signed)
-        envelopes.push({ signed, signature })
+        latest = { signed, signature }
+        envelopes.push(latest)
       }
-      const latest = envelopes.at(-1)
-      if (latest !== undefined && !(await signatureHolds(device, latest.signed, latest.signature))) {
-        throw new UnreadableKeptError(WHAT, `number ${envelopes.length} is not signed`)
-      }
+      await covered()
       return { envelopes, link, trouble: troubleOf(kept.trouble) }
     },
     save: async ({ share, filesKey }, { envelopes, trouble }) => {
@@ -131,6 +167,40 @@ export function createCheckInStore(files: Keeping): CheckInStore {
     },
     remove: (share) => files.remove(nameOf(share)),
   }
+}
+
+/** The text of the message in an envelope this phone checked when it took it. */
+function messageIn({ signed }: Signed): string {
+  const contents = readEnvelope(signed)
+  if (typeof contents === 'string') throw new UnreadableKeptError(WHAT, contents)
+  return contents.record
+}
+
+/** The ids of the check-ins that `envelopes` say were deleted. */
+function deletedIn(envelopes: Held['envelopes']): Set<string> {
+  const ids = new Set<string>()
+  for (const kept of envelopes) {
+    if (isDeleted(kept)) continue
+    const message = readMessage(messageIn(kept))
+    if ('kind' in message && message.kind === DELETION) ids.add(message.id)
+  }
+  return ids
+}
+
+/**
+ * `held` with nothing left of each check-in it says was deleted but its link: every copy of
+ * it, those this app cannot read included, wherever in the stream each is.
+ */
+export async function withoutDeleted(held: Held): Promise<Held> {
+  const gone = deletedIn(held.envelopes)
+  if (gone.size === 0) return held
+  const envelopes = await Promise.all(
+    held.envelopes.map(async (kept) => {
+      if (isDeleted(kept) || !gone.has(checkInIdIn(messageIn(kept)) ?? '')) return kept
+      return { deleted: await sha256Hex(kept.signed) }
+    }),
+  )
+  return { ...held, envelopes }
 }
 
 /** A message this phone holds and does not show as a check-in, and why, in words. */
@@ -152,6 +222,12 @@ export interface Shown {
    */
   checkIns: SharedRecord[]
   aside: Aside[]
+  deleted: {
+    /** How many were deleted at the check-in computer, and so here (KV-325). */
+    count: number
+    /** Whether one of them came after every check-in still held: what is latest is not what was. */
+    latest: boolean
+  }
 }
 
 /**
@@ -162,10 +238,16 @@ export interface Shown {
 export function shownIn(held: Held): Shown {
   const byId = new Map<string, { record: SharedRecord; text: string }>()
   const aside: Aside[] = []
-  held.envelopes.forEach(({ signed }, i) => {
-    const contents = readEnvelope(signed)
-    if (typeof contents === 'string') throw new UnreadableKeptError(WHAT, contents)
-    const message = readMessage(contents.record)
+  const deleted = { count: 0, latest: false }
+  const said = new Set<string>()
+  held.envelopes.forEach((kept, i) => {
+    if (isDeleted(kept)) {
+      deleted.count += 1
+      deleted.latest = true
+      return
+    }
+    const text = messageIn(kept)
+    const message = readMessage(text)
     if ('heldAside' in message) {
       aside.push({
         stream: i + 1,
@@ -174,10 +256,15 @@ export function shownIn(held: Held): Shown {
       })
       return
     }
+    if (message.kind === DELETION) {
+      said.add(message.id)
+      return
+    }
     const { record } = message
+    deleted.latest = false
     const first = byId.get(record.id)
-    if (first === undefined) byId.set(record.id, { record, text: contents.record })
-    else if (first.text !== contents.record) {
+    if (first === undefined) byId.set(record.id, { record, text })
+    else if (first.text !== text) {
       aside.push({
         stream: i + 1,
         why: 'it differs from a check-in already held under the same id',
@@ -188,5 +275,7 @@ export function shownIn(held: Held): Shown {
   const checkIns = [...byId.values()]
     .map(({ record }) => record)
     .sort((a, b) => (a.capturedAt < b.capturedAt ? -1 : a.capturedAt > b.capturedAt ? 1 : 0))
-  return { checkIns, aside }
+  // Two copies of one check-in are one deleted, and only the deletions say whose copies.
+  deleted.count = Math.min(deleted.count, said.size)
+  return { checkIns, aside, deleted }
 }

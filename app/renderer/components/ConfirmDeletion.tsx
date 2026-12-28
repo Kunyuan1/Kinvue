@@ -19,6 +19,7 @@ export default function ConfirmDeletion<Deleted>({
   children,
   deleteLabel,
   canExport = true,
+  ready = true,
   afterNote,
   onDelete,
   onDeleted,
@@ -33,6 +34,8 @@ export default function ConfirmDeletion<Deleted>({
   deleteLabel: string
   /** False when there is nothing to export. */
   canExport?: boolean
+  /** False while what deleting means here is still being read: Delete waits for it (review of #326). */
+  ready?: boolean
   /** Said under the buttons, beside the export it offers, so it is not read as an undo. */
   afterNote: string
   /** Deletes, and nothing else: a throw is `onFailure`'s, and means nothing went. */
@@ -111,7 +114,7 @@ export default function ConfirmDeletion<Deleted>({
             is making is the safeguard, and Delete must not cut it short. */}
         <button
           type="button"
-          disabled={busy || choosing}
+          disabled={busy || choosing || !ready}
           onClick={() => void remove()}
           className={`${BUTTON} border-(--color-elevated) text-(--color-elevated)`}
         >

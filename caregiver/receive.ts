@@ -1,5 +1,12 @@
 import { isObject, isSealed, isStream, type Waiting as AtRelay } from '@kinvue/core/sync/protocol'
-import { type CheckInStore, type Held, type Trouble, whoseOf } from './check-ins'
+import {
+  type CheckInStore,
+  type Held,
+  isSame,
+  type Trouble,
+  whoseOf,
+  withoutDeleted,
+} from './check-ins'
 import { openEnvelope, publicKeys, sha256Hex } from './crypto'
 import { endedBy, isRefusal, type ViewerRelay } from './relay-client'
 import type { LiveShare } from './shares'
@@ -17,6 +24,8 @@ import type { LiveShare } from './shares'
  *   how. Nothing after a missing one is taken: it cannot be linked, it stays at the relay
  *   unacknowledged, and the check-in device goes on sending until it is. A gap the relay
  *   made by losing something closes by itself that way.
+ * - **What the check-in device says was deleted is deleted as it is kept** (KV-325), so what
+ *   is acknowledged is a phone that no longer holds it.
  * - **Kept before it is acknowledged.** The relay drops what is acknowledged and the
  *   check-in device lets it go, so an acknowledgement for something not yet kept would lose
  *   a check-in for good. One that is lost on its way is sent again next time, because the
@@ -89,9 +98,7 @@ async function take(share: LiveShare, held: Held, waiting: Waiting[]): Promise<H
     if (same !== undefined) {
       // The bytes, never the fields: a reseal is the same signed text and signature in a
       // new box, and anything else at this number is not (T13).
-      if (same.signed !== envelope.signed || same.signature !== envelope.signature) {
-        return stopped(stream, 'changed')
-      }
+      if (!(await isSame(same, envelope))) return stopped(stream, 'changed')
       continue
     }
     if (contents.previous !== link) return stopped(stream, 'misplaced')
@@ -137,7 +144,9 @@ export async function receiveOnce(steps: {
     return { kind: 'received', added: 0, trouble: held.trouble, ack: 'done' }
   }
 
-  const now = await take(share, held, waiting)
+  // What was deleted goes before anything is kept, so what is acknowledged below is held
+  // without it (KV-325).
+  const now = await withoutDeleted(await take(share, held, waiting))
   const added = now.envelopes.length - held.envelopes.length
   // What stopped an earlier one stands until something new is taken or the envelope it names
   // checks: copies of others already held say nothing about it, and a relay that could clear
