@@ -44,7 +44,7 @@ const testVectors = {
 }
 
 export default tseslint.config(
-  { ignores: ['**/out/**', '**/dist/**', '**/release/**', '**/node_modules/**'] },
+  { ignores: ['**/out/**', '**/dist/**', '**/release/**', '**/node_modules/**', 'caregiver/android/**'] },
   js.configs.recommended,
   // The non-type-aware preset, for every file: no rule here needs type
   // information. The two that do are added for `app/main/**` alone, below
@@ -426,7 +426,7 @@ export default tseslint.config(
      * checks every group fires.
      */
     files: ['caregiver/**/*.ts', 'caregiver/**/*.tsx'],
-    ignores: ['caregiver/tests/**', 'caregiver/dev/vite.config.ts'],
+    ignores: ['caregiver/tests/**', 'caregiver/dev/vite.config.ts', 'caregiver/shell/vite.config.ts'],
     rules: {
       'no-restricted-imports': [
         'error',

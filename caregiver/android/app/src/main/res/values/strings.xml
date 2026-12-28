@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Kinvue</string>
+    <string name="locked_title">Kinvue is locked</string>
+    <string name="locked_why">Unlock it to see the check-ins shared with you.</string>
+    <string name="locked_no_screen_lock">This phone has no screen lock, so anyone who picks it up could read the check-ins shared with you. Set a PIN, a pattern or a password in the phone\'s settings, then come back.</string>
+    <string name="locked_unavailable">The phone could not ask for its unlock just now. Try again.</string>
+    <string name="unlock">Unlock</string>
+</resources>

@@ -1,0 +1,220 @@
+import { createHash } from 'node:crypto'
+import { readdirSync, readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
+import { build, type Rollup } from 'vite'
+import { beforeAll, describe, expect, it } from 'vitest'
+import type { Native } from '../shell/native'
+
+/**
+ * The phone's app as it is committed (KV-327), held to what KV-34 decided: the page ships inside
+ * the signed app, never from an address, and nothing changes it once it is there. No lint sees
+ * Gradle or a manifest, and nobody would notice a line added to either.
+ *
+ * What only a build can say — that the Java compiles, and what the finished app asks Android for —
+ * is the `android` job's, in CI.
+ */
+
+const ROOT = resolve(__dirname, '../..')
+const ANDROID = 'caregiver/android'
+const JAVA = `${ANDROID}/app/src/main/java/app/kinvue/caregiver`
+const CAPACITOR = 'node_modules/@capacitor/android/capacitor'
+const text = (path: string): string => readFileSync(resolve(ROOT, path), 'utf8')
+const json = (path: string): unknown => JSON.parse(text(path))
+const all = (source: string, pattern: RegExp): string[] =>
+  [...source.matchAll(pattern)].map((m) => m[1] ?? '')
+/** XML with its comments out, so a line is only counted where it does something. */
+const xml = (path: string): string => text(path).replace(/<!--[\s\S]*?-->/g, '')
+const code = (path: string): string =>
+  text(path).replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '')
+
+const config = json(`${ANDROID}/app/src/main/assets/capacitor.config.json`) as {
+  server: Record<string, string>
+  android: { minWebViewVersion: number }
+}
+
+describe('the page is the one in the app (KV-34, KV-327)', () => {
+  it('is configured with no address to load instead, and with this and nothing more', () => {
+    // Whole, since every key Capacitor knows is one more thing the shell may do: `server.url`
+    // and `allowNavigation` load a page from elsewhere, `cleartext` in the clear, and
+    // `webContentsDebuggingEnabled` opens a release to whoever plugs the phone in.
+    expect(config).toEqual({
+      appId: 'app.kinvue.caregiver',
+      appName: 'Kinvue',
+      loggingBehavior: 'none',
+      backgroundColor: '#0f1115',
+      server: { androidScheme: 'https', errorPath: 'update-webview.html' },
+      android: { minWebViewVersion: 111 },
+      plugins: { CapacitorCookies: { disabled: true }, CapacitorHttp: { disabled: true } },
+    })
+    expect(json(`${ANDROID}/app/src/main/assets/capacitor.plugins.json`)).toEqual([])
+    // And Gradle asks it again of whatever is there when the app is packed.
+    const gradle = code(`${ANDROID}/app/build.gradle`)
+    expect(gradle).toContain("def allowed = ['androidScheme', 'errorPath'] as Set")
+    expect(gradle).toContain("tasks.named('preBuild') { dependsOn 'checkShell' }")
+  })
+
+  it('has nothing in the tree that updates an app from outside its store', () => {
+    const { packages } = json('package-lock.json') as { packages: Record<string, unknown> }
+    const names = Object.keys(packages).map((p) => p.slice(p.lastIndexOf('node_modules/') + 13))
+    expect(names.filter((n) => /live-?update|hot-?code|code-?push|capgo|capawesome|appflow|cordova|^@ionic/i.test(n))).toEqual([])
+    expect(names.filter((n) => n.startsWith('@capacitor')).sort()).toEqual(['@capacitor/android', '@capacitor/core'])
+  })
+
+  it('puts a plugin that does nothing where Capacitor’s own way to swap the page is', () => {
+    // Capacitor's bridge registers these itself. One more, in a release after this, is one more
+    // thing the page can ask of the phone: it is read before it is let in.
+    const bridge = text(`${CAPACITOR}/src/main/java/com/getcapacitor/Bridge.java`)
+    expect(all(bridge, /registerPlugin\(com\.getcapacitor\.plugin\.(\w+)\.class\)/g)).toEqual([
+      'CapacitorCookies', 'WebView', 'CapacitorHttp', 'SystemBars',
+    ])
+    expect(text(`${CAPACITOR}/src/main/java/com/getcapacitor/plugin/WebView.java`)).toMatch(/@CapacitorPlugin\s+public class WebView /)
+    // The last registered under a name is the one there is, and the app's come after.
+    expect(bridge.indexOf('getcapacitor.plugin.WebView.class')).toBeLessThan(bridge.indexOf('this.registerPlugin(pluginClass);'))
+    expect(bridge).toMatch(/this\.plugins\.put\(pluginId, /)
+    expect(code(`${JAVA}/NoWebViewPlugin.java`)).toMatch(/@CapacitorPlugin\(name = "WebView"\)\s+public class NoWebViewPlugin extends Plugin \{\}/)
+    const main = code(`${JAVA}/MainActivity.java`)
+    expect(all(main, /registerPlugin\((\w+)\.class\)/g)).toEqual(['PhonePlugin', 'NoWebViewPlugin'])
+    expect(main.indexOf('NoWebViewPlugin.class')).toBeLessThan(main.indexOf('super.onCreate'))
+  })
+
+  it('follows nothing out of the app', () => {
+    expect(code(`${JAVA}/PhonePlugin.java`)).toMatch(/shouldOverrideLoad\(Uri url\) \{[^}]*"localhost"\.equals\(url\.getAuthority\(\)\);\s+return ours \? null : Boolean\.TRUE;/)
+  })
+})
+
+describe('the native half is ours, Capacitor’s and Google’s (KV-327)', () => {
+  const gradle = code(`${ANDROID}/app/build.gradle`)
+
+  it('depends on these, and fetches from these', () => {
+    expect(all(gradle, /^\s*\w*[iI]mplementation\s+(.+)$/gm)).toEqual([
+      "project(':capacitor-android')",
+      '"androidx.appcompat:appcompat:${rootProject.ext.androidxAppCompatVersion}"',
+      '"junit:junit:${rootProject.ext.junitVersion}"',
+    ])
+    expect(all(code(`${ANDROID}/settings.gradle`), /include '([^']+)'/g)).toEqual([':app', ':capacitor-android'])
+    const root = code(`${ANDROID}/build.gradle`)
+    expect(all(root, /classpath '([^']+)'/g)).toEqual(['com.android.tools.build:gradle:9.4.1'])
+    expect(root).not.toMatch(/maven\s*\{|jcenter|mavenLocal/)
+  })
+
+  it('builds with the versions this Capacitor was released with', () => {
+    // Dependabot moves the packages and not this file, so a bump fails here until it is moved too.
+    const theirs = text(`${CAPACITOR}/build.gradle`)
+    const named = (source: string, pattern: RegExp) =>
+      Object.fromEntries([...source.matchAll(pattern)].map((m) => [m[1], m[2]]))
+    const versions = named(theirs, /^\s*(\w+Version) = .* : '([\d.]+)'$/gm)
+    expect(Object.keys(versions).length).toBeGreaterThan(8)
+    expect(named(code(`${ANDROID}/variables.gradle`), /^\s*(\w+Version) = '([\d.]+)'$/gm)).toEqual(versions)
+    expect(theirs).toContain(`classpath '${all(code(`${ANDROID}/build.gradle`), /classpath '([^']+)'/g)[0]}'`)
+  })
+
+  it('is built by a Gradle whose bytes are known', () => {
+    // A jar in a repo is a program nobody reads. This is the published sum of 9.8.2's.
+    const jar = readFileSync(resolve(ROOT, `${ANDROID}/gradle/wrapper/gradle-wrapper.jar`))
+    expect(createHash('sha256').update(jar).digest('hex')).toBe('3b8a25775a69158b5ad2b1d17a80a88dc7b40a352a73eb27d06c612a7ce68e98')
+    const properties = text(`${ANDROID}/gradle/wrapper/gradle-wrapper.properties`)
+    expect(properties).toContain('distributionUrl=https\\://services.gradle.org/distributions/gradle-9.8.2-bin.zip\n')
+    expect(properties).toMatch(/^distributionSha256Sum=21bd5da2de49b642904077f38c0efdc7778e92b3ed0889392dca61b97e389607$/m)
+  })
+
+  it('answers every name the page calls it by', () => {
+    const plugin = code(`${JAVA}/PhonePlugin.java`)
+    const page = text('caregiver/shell/main.tsx')
+    expect(page).toContain(`registerPlugin<Native>('${all(plugin, /@CapacitorPlugin\(name = "(\w+)"\)/g)[0]}')`)
+    const methods: Record<keyof Native, true> = { read: true, write: true, remove: true, request: true, stop: true }
+    expect(all(plugin, /@PluginMethod\s+public void (\w+)\(PluginCall call\)/g)).toEqual(Object.keys(methods))
+  })
+})
+
+describe('what the phone gives the app, and what leaves it (T5, T12)', () => {
+  const manifest = xml(`${ANDROID}/app/src/main/AndroidManifest.xml`)
+
+  it('asks for the network and the phone’s unlock', () => {
+    expect(all(manifest, /<uses-permission android:name="([^"]+)" \/>/g)).toEqual([
+      'android.permission.INTERNET', 'android.permission.USE_BIOMETRIC',
+    ])
+    // The first screen, and no other way in: no link, no file, no other app.
+    expect(all(manifest, /<(activity|service|receiver|provider|action|data)\b/g)).toEqual(['activity', 'action'])
+  })
+
+  it('keeps everything out of backups and off a new phone', () => {
+    expect(manifest).toContain('android:allowBackup="false"')
+    expect(manifest).toContain('android:fullBackupContent="false"')
+    expect(manifest).toContain('android:dataExtractionRules="@xml/nothing_leaves"')
+    const rules = xml(`${ANDROID}/app/src/main/res/xml/nothing_leaves.xml`)
+    for (const way of ['cloud-backup', 'device-transfer']) {
+      const [, inside = ''] = new RegExp(`<${way}>([\\s\\S]*)</${way}>`).exec(rules) ?? []
+      expect(all(inside, /<exclude domain="(\w+)" path="\." \/>/g), way).toEqual([
+        'root', 'file', 'database', 'sharedpref', 'external',
+      ])
+    }
+    expect(rules).not.toContain('<include')
+    // And where Android itself backs nothing up, which Capacitor also serves no page from.
+    expect(all(code(`${JAVA}/PhonePlugin.java`), /getContext\(\)\.(get\w+)\(\)/g)).toEqual(['getNoBackupFilesDir'])
+  })
+
+  it('speaks to nobody in the clear, but for a debug build and the computer it is plugged into', () => {
+    expect(manifest).toContain('android:networkSecurityConfig="@xml/network"')
+    const release = xml(`${ANDROID}/app/src/main/res/xml/network.xml`)
+    expect(all(release, /cleartextTrafficPermitted="(\w+)"/g)).toEqual(['false'])
+    expect(all(release, /<certificates src="([^"]+)"/g)).toEqual(['system'])
+    const debug = xml(`${ANDROID}/app/src/debug/res/xml/network.xml`)
+    expect(all(debug, /<domain includeSubdomains="false">([^<]+)</g)).toEqual(['127.0.0.1'])
+    expect(all(debug, /<certificates src="([^"]+)"/g)).toEqual(['system'])
+    expect(code(`${JAVA}/PhonePlugin.java`)).toContain('RelayRequest.address(call.getString("url", ""), BuildConfig.DEBUG)')
+  })
+})
+
+describe('the page as it is packed', () => {
+  let output: Rollup.RollupOutput['output']
+  beforeAll(async () => {
+    const built = await build({
+      configFile: resolve(ROOT, 'caregiver/shell/vite.config.ts'),
+      build: { write: false },
+      logLevel: 'silent',
+    })
+    output = (built as Rollup.RollupOutput).output
+  }, 60_000)
+
+  it('is one script and one stylesheet of its own, under a policy that lets it ask the network nothing', () => {
+    const html = output.find((o) => o.fileName === 'index.html')
+    const page = html?.type === 'asset' ? String(html.source) : ''
+    expect(all(page, /\b(?:src|href)="([^"]+)"/g).every((at) => /^\/assets\/index-[\w-]+\.(js|css)$/.test(at)), page).toBe(true)
+    expect(all(page, /\b(?:src|href)="([^"]+)"/g)).toHaveLength(2)
+    const [policy = ''] = all(page.replace(/<!--[\s\S]*?-->/g, ''), /content="(default-src[^"]+)"/g)
+    expect(policy.split('; ')).toEqual([
+      "default-src 'none'",
+      "script-src 'self' 'wasm-unsafe-eval'",
+      "style-src 'self' 'unsafe-inline'",
+      "img-src 'self' data:",
+      "connect-src 'none'",
+      "form-action 'none'",
+      "base-uri 'none'",
+    ])
+  })
+
+  it('carries these packages, and nothing of the stand-in shell, the other two ends or Node', () => {
+    const modules = output.flatMap((o) => (o.type === 'chunk' ? Object.keys(o.modules) : []))
+      .map((m) => m.replaceAll('\\', '/').replace(/^\0/, ''))
+    expect(modules.filter((m) => /\/(app|relay|caregiver\/dev)\/[^/]*\.tsx?$|__vite-browser-external|^node:/.test(m))).toEqual([])
+    const packages = modules.flatMap((m) => /.*\/node_modules\/((?:@[^/]+\/)?[^/]+)/.exec(m)?.[1] ?? [])
+    expect([...new Set(packages)].sort()).toEqual([
+      '@capacitor/core', 'libsodium', 'libsodium-wrappers', 'react', 'react-dom', 'scheduler',
+    ])
+  })
+
+  it('is built for the oldest webview the app opens in', async () => {
+    const { default: shell } = await import('../shell/vite.config')
+    expect(shell.build?.target).toBe(`chrome${config.android.minWebViewVersion}`)
+    // What an older one is shown is in the app too: public/ is copied beside the page.
+    expect(readdirSync(resolve(ROOT, 'caregiver/shell/public'))).toEqual([config.server.errorPath])
+  })
+})
+
+it('has Capacitor in its shell and nowhere else', () => {
+  const files = readdirSync(resolve(ROOT, 'caregiver'), { recursive: true, encoding: 'utf8' })
+    .map((f) => f.replaceAll('\\', '/'))
+    .filter((f) => /\.tsx?$/.test(f) && !/^(tests|android|node_modules)\//.test(f))
+  expect(files).toContain('phone.ts')
+  expect(files.filter((f) => text(`caregiver/${f}`).includes("from '@capacitor"))).toEqual(['shell/main.tsx'])
+})

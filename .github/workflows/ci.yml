@@ -59,6 +59,41 @@ jobs:
       - run: npm ci
       - run: npm test
 
+  # The caregiver's app, built as an Android phone would install it (KV-327): the one check of
+  # its Java, its manifest and what Gradle fetches. The runner brings the Android SDK, its
+  # licences accepted. Nothing here is signed, so nothing here can be released.
+  android:
+    name: Caregiver app on Android (tests + build)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 21
+          cache: gradle
+      - run: npm ci
+      # The page first: Gradle refuses to pack an app without one.
+      - run: npm run build -w caregiver
+      - run: ./gradlew --no-daemon testDebugUnitTest assembleDebug assembleRelease
+        working-directory: caregiver/android
+      # What the app may do is what its libraries ask for too, merged at the build, so it is
+      # read off the app that came out. A line added here is a permission somebody decided on.
+      - name: Permissions are the ones decided on
+        working-directory: caregiver/android/app
+        run: |
+          aapt2="$(ls -d "$ANDROID_HOME"/build-tools/*/ | sort -V | tail -1)aapt2"
+          "$aapt2" dump permissions build/outputs/apk/release/app-release-unsigned.apk |
+            sed -n "s/^uses-permission: name='\([^']*\)'.*/\1/p" | sort | tee /tmp/asked
+          diff /tmp/asked permissions.txt
+
   # Every other job skips the Electron binary, so a green check on an Electron or
   # SDK bump proved nothing about the app starting (KV-127). This one boots the
   # real binary and loads the SDK's native runtime in it, only when the lockfile

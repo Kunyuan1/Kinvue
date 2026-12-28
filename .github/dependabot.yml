@@ -15,15 +15,16 @@ updates:
     versioning-strategy: increase
     schedule:
       interval: weekly
-    # Six kinds of PR stand open on their own — the group, Electron, the SDK,
-    # electron-builder, libsodium (one PR for its two packages, in a group of
-    # its own) and `@types/node` — before any major. Past the
+    # Seven kinds of PR stand open on their own — the group, Electron, the SDK,
+    # electron-builder, libsodium and Capacitor (one PR each for their two
+    # packages, in groups of their own) and `@types/node` — before any major. Past the
     # limit Dependabot opens nothing more and says nothing, and the one dropped
-    # could be the Electron patch README says to launch (review of #160). Ten
+    # could be the Electron patch README says to launch (review of #160). Eleven
     # leaves four open majors on top of them, as eight did before
     # electron-builder joined (review of #193) and nine before libsodium did
-    # (KV-231); tests/pins.test.ts holds that room.
-    open-pull-requests-limit: 10
+    # (KV-231), and ten before Capacitor did (KV-327); tests/pins.test.ts holds
+    # that room.
+    open-pull-requests-limit: 11
     ignore:
       # `@types/node` is held to the Node major Electron ships (24 on Electron
       # 44), not the newest Node. Types a major ahead would let code compile
@@ -123,13 +124,20 @@ updates:
       # caret range — the test holds it under that minor — but it arrives alone,
       # so a bump past the ceiling turns only its own PR red and never holds up
       # the rest of the group.
+      #
+      # Capacitor is on the far side of it as well (KV-327): native code on the
+      # phone that holds a caregiver's keys, which CI compiles and never runs. Its
+      # two packages are one release. A bump of them is read, tried on a phone,
+      # and brings `caregiver/android/variables.gradle` with it.
       libsodium:
         patterns: ["libsodium", "libsodium-wrappers"]
+      capacitor:
+        patterns: ["@capacitor/*"]
       minor-and-patch:
         update-types: ["minor", "patch"]
         exclude-patterns: [
           "electron", "electron-builder", "@smartspectra/*", "libsodium",
-          "libsodium-wrappers", "@types/node",
+          "libsodium-wrappers", "@types/node", "@capacitor/*",
         ]
 
   - package-ecosystem: github-actions

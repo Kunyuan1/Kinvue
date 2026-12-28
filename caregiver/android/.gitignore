@@ -1,0 +1,18 @@
+# Built
+build/
+.gradle/
+*.apk
+*.aab
+
+# This machine's
+local.properties
+.idea/
+*.iml
+
+# A key that signs releases is never kept in the repo (#179)
+*.jks
+*.keystore
+
+# The page, written here by `npm run build -w caregiver`. The configuration beside it is
+# committed, and nothing generates it (KV-327).
+app/src/main/assets/public/
