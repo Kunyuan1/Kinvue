@@ -13,6 +13,8 @@ android {
         versionCode 1
         versionName '0.1.0'
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
+        // It needs the app ended half way, which `emulator.sh` does and Gradle does not.
+        testInstrumentationRunnerArguments notClass: 'app.kinvue.caregiver.RestartTest'
     }
     buildFeatures {
         buildConfig = true

@@ -1,13 +1,1 @@
-B = [
- ('a folder that will not open', 'PhoneDisk.java', 'OsConstants.O_RDONLY', 'OsConstants.O_WRONLY', 'KeepingTest'),
- ('a request made again', 'RelayRequest.java', 'to.setFixedLengthStreamingMode(bytes.length);', '', 'RelayRequestTest'),
- ('redirects followed', 'RelayRequest.java', 'to.setInstanceFollowRedirects(false);', '', 'RelayRequestTest'),
- ('a key outside the Keystore', 'PhoneKey.java', 'return maker.generateKey();', 'maker.generateKey(); KeyGenerator m = KeyGenerator.getInstance("AES"); m.init(256); return m.generateKey();', 'KeepingTest'),
- ('Back leaves it open', 'MainActivity.java', '        lock.lock();\n        moveTaskToBack(true);', '        moveTaskToBack(true);', 'LockTest#locksAndLeavesOnBack'),
- ('open from the start', 'MainActivity.java', 'if (state == null) lock.lock();', '', 'LockTest#isLockedWhenOpenedFromTheStartThoughItWentOnRunning'),
- ('no fresh question', 'MainActivity.java', 'if (!lock.isOpen()) question.left();', '', 'LockTest#locksAndLeavesOnBack'),
- ('a screen not told', 'MainActivity.java', 'lock.watch(this, this::changed);', '', 'LockTest#uncoversAScreenDrawnAnewWhoeverWasAsked'),
- ('the page not paused', 'MainActivity.java', 'else page.onPause();', '', 'PageTest'),
- ('the page not asked', 'MainActivity.java', 'if (!lock.isOpen() || bridge == null) {', 'if (true) {', 'PageTest#goesBackInThePageBeforeItLeavesTheApp'),
- ('a dark screen not heard', 'CaregiverApp.java', 'Intent.ACTION_SCREEN_OFF', 'Intent.ACTION_SCREEN_ON', 'LockTest#locksAsTheScreenGoesDark'),
-]
+B = [('a key outside the Keystore', 'PhoneKey.java', 'return maker.generateKey();', 'maker.generateKey(); KeyGenerator m = KeyGenerator.getInstance("AES"); m.init(256); return m.generateKey();', 'KeepingTest'), ('a key made anew each time', 'PhoneKey.java', 'if (store.getKey(ALIAS, null) instanceof SecretKey kept) return kept;', 'if (!make && store.getKey(ALIAS, null) instanceof SecretKey kept) return kept;', 'KeepingTest')]

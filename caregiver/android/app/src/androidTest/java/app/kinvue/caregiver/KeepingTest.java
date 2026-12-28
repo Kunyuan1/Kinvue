@@ -3,11 +3,14 @@ package app.kinvue.caregiver;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
 import java.io.File;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.security.GeneralSecurityException;
+import java.security.KeyStore;
 import javax.crypto.SecretKey;
 import org.junit.Test;
 
@@ -35,10 +38,16 @@ public class KeepingTest {
     }
 
     @Test
-    public void sealsASecretUnderAKeyThatCannotBeReadOut() throws Exception {
+    public void sealsASecretUnderAKeyItMakesOnceAndThatCannotBeReadOut() throws Exception {
+        // As a phone the app is new to, or the key would be one an earlier test had made.
+        KeyStore store = KeyStore.getInstance("AndroidKeyStore");
+        store.load(null);
+        store.deleteEntry("kinvue.secrets");
+        assertThrows(GeneralSecurityException.class, () -> new PhoneKey().key(false));
         places().secrets.write("pairing", "a secret");
         byte[] onDisk = Files.readAllBytes(new File(apart, "secrets/pairing").toPath());
         assertFalse(new String(onDisk, StandardCharsets.ISO_8859_1).contains("secret"));
+        assertEquals("a secret", places().secrets.read("pairing"));
         SecretKey key = new PhoneKey().key(false);
         assertNull(key.getEncoded());
         assertNull(key.getFormat());
