@@ -1,5 +1,3 @@
-B = [subprocess.os.environ['ANDROID_HOME'] + '/platform-tools/adb', '-s', 'emulator-5554']
-P = 'app.kinvue.caregiver.'
 B = [
  ('a folder that will not open', 'PhoneDisk.java', 'OsConstants.O_RDONLY', 'OsConstants.O_WRONLY', 'KeepingTest'),
  ('a request made again', 'RelayRequest.java', 'to.setFixedLengthStreamingMode(bytes.length);', '', 'RelayRequestTest'),
