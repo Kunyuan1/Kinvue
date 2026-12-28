@@ -23,6 +23,12 @@ const withLatest = (records: SessionRecord[], over: Partial<NonNullable<SessionR
     i === records.length - 1 ? { ...r, assessment: { ...r.assessment!, ...over } } : r,
   )
 
+/** A verdict whose rules went by names this app does not have. */
+const renamed = (r: SessionRecord): NonNullable<SessionRecord['assessment']> => ({
+  ...r.assessment!,
+  firedRules: r.assessment!.firedRules.map((rule) => ({ ...rule, id: `once-${rule.id}` })),
+})
+
 describe('trendAsSent (KV-321)', () => {
   it('is the check-in device’s own chart for a viewer just approved', () => {
     const all = scored(days(30))
@@ -85,6 +91,39 @@ describe('trendAsSent (KV-321)', () => {
     const held = sent(all.slice(15))
     expect(all[16]!.assessment!.firedRules.map((r) => r.id)).toContain('pulse-elevated')
     expect(trendAsSent(held, P, 'pulse')!.disagreeing).toBe(trendOf(all, P, 'pulse')!.disagreeing)
-    expect(trendOf(held, P, 'pulse')!.disagreeing).not.toBe(trendOf(all, P, 'pulse')!.disagreeing)
+    // The same readings, and a card that says something else of them.
+    const quiet = held.map((r, i) => (i === 1 ? { ...r, assessment: { ...r.assessment!, firedRules: [] } } : r))
+    expect(trendAsSent(quiet, P, 'pulse')!.disagreeing).toBe(trendAsSent(held, P, 'pulse')!.disagreeing + 1)
+  })
+
+  it.each<[string, (r: SessionRecord) => SessionRecord]>([
+    ['with no verdict', ({ assessment: _, ...r }) => r],
+    ['scored by rules newer than this app', (r) => ({ ...r, assessment: { ...renamed(r), rulesVersion: RULES_VERSION + 1 } })],
+    ['scored before rules had versions', (r) => ({ ...r, assessment: { ...renamed(r), rulesVersion: undefined } })],
+  ])('does not say what a card %s says (review of #322)', (_, change) => {
+    const all = scored(
+      days(30).map((r, i) => (i === 20 ? { ...r, vitals: { ...r.vitals, pulseRateBpm: 110 } } : r)),
+    )
+    // Well outside the band, and its card said so: no disagreement until the card cannot be read.
+    expect(all[20]!.assessment!.firedRules.map((r) => r.id)).toContain('pulse-elevated')
+    const agreed = trendAsSent(sent(all), P, 'pulse')!
+    const changed = trendAsSent(sent(all).map((r, i) => (i === 20 ? change(r) : r)), P, 'pulse')!
+    expect(changed.usualRange).toEqual(agreed.usualRange)
+    expect(changed.disagreeing).toBe(agreed.disagreeing)
+  })
+
+  it('says it is the rules, of a card from before they had versions and kept no span (review of #322)', () => {
+    const held = withLatest(sent(scored(days(10))), { rulesVersion: undefined, baselineSpan: undefined })
+    expect(trendAsSent(held, P, 'pulse')!.usualWithheld).toBe('other-rules')
+  })
+
+  it('sends nobody to a card for a reading it does not have (review of #322)', () => {
+    const all = days(10).map((r, i) => (i === 9 ? { ...r, vitals: { ...r.vitals, hrvRmssdMs: null } } : r))
+    const held = withLatest(sent(scored(all)), { rulesVersion: RULES_VERSION + 1 })
+    const notes = trendNotes(trendAsSent(held, P, 'hrv')!).join(' ')
+    expect(notes).toContain('No usual is drawn here')
+    expect(notes).toContain('HRV was not measured at the latest check-in')
+    expect(notes).not.toContain('Its card')
+    expect(trendNotes(trendAsSent(held, P, 'pulse')!).join(' ')).toContain('Its card says what was found')
   })
 })

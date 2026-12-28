@@ -384,6 +384,26 @@ describe('how far the chart reaches, and the not-flagged band on it (KV-165)', (
     )
   })
 
+  it('goes by what a card says, whatever has been deleted since (review of #322)', () => {
+    const pulses = [70, 71, 69, 90, 91, 70, 71, 78, 70, 71]
+    const records: SessionRecord[] = []
+    for (const [i, r] of history(10).entries()) {
+      const record = { ...r, vitals: { ...r.vitals, pulseRateBpm: pulses[i]! } }
+      records.push({ ...record, assessment: scoreSession(record, records) })
+    }
+    // 78 was inside a usual the two high days had widened; without them it would not be.
+    expect(records[7]!.assessment!.firedRules).toEqual([])
+    const left = records.filter((_, i) => i !== 3 && i !== 4)
+    expect(scoreSession(records[7]!, left.slice(0, 5)).firedRules.map((f) => f.id)).toContain('pulse-elevated')
+    const trend = trendOf(left, P, 'pulse')!
+    const fromCards = left.slice(0, -1).filter(
+      (r) =>
+        r.assessment!.firedRules.some((f) => f.id === 'pulse-elevated' || f.id === 'pulse-low') !==
+        flaggedIn(trend.usualRange!, r.vitals.pulseRateBpm!),
+    ).length
+    expect(trend.disagreeing).toBe(fromCards)
+  })
+
   it('says nothing of the kind when no card on the chart disagrees (review of #168)', () => {
     // A steady history: every day inside its own range and today's alike.
     const steady = trendOf([...history(6), latest()], P, 'pulse')!

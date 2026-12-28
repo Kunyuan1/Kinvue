@@ -127,8 +127,8 @@ it('pairs, names someone, and shows their latest check-in as their own computer 
   expect(usual).not.toBeNull()
   expect(screen.getByText(`their usual ${Math.round(usual!)} bpm`)).toBeTruthy()
   press('Back to the latest check-ins')
-  // Coming back asks again, as opening does.
-  await screen.findByRole('button', { name: 'Ask for new check-ins' })
+  // As it was left: nothing is read or asked for again (review of #322).
+  expect(screen.getByRole('button', { name: 'Ask for new check-ins' })).toBeTruthy()
   // The name is kept in the phone's secure storage, and not beside the check-ins.
   expect(kept.secrets.kept.get('shares')).toContain(NAME)
   expect(JSON.stringify([...kept.files.kept])).not.toContain(NAME)

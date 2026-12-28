@@ -3178,10 +3178,14 @@ check-in this phone holds for them.
   has. Otherwise there is no line, no band, and a sentence saying why. It catches seeded days,
   which never leave, one held aside, and one deleted at the check-in device since. Matching a
   count and two times is not proof that every one between is the same, so a swap inside the
-  span would pass; nothing in the app makes one.
-- **What an earlier day was found to be is read off its card**, not worked out again. The days
-  nearest the start of sharing were compared with check-ins this phone was never sent.
-- **Where the history starts is said**, and that their check-in computer may hold earlier
+  span would pass; nothing in the app makes one, and a digest on the card is #323's (review
+  of #322).
+- **What an earlier day was found to be is read off its card**, not worked out again, and on
+  the dashboard now too (review of #322). The days nearest the start of sharing were compared
+  with check-ins this phone was never sent; and on the check-in device, once a check-in had been
+  deleted, a day worked out again could differ from the card the note said "says otherwise". A
+  card with no verdict, or one from rules this app does not have, is not counted.
+- **Where what is shown starts is said**, and that their check-in computer may hold earlier
   ones, so a chart that begins where sharing did is not read as beginning where they did.
 - **Days with none are counted, and no more is said of them.** "No check-in is shown here for
   the 3 days between", by the days where the person was. Some people check in twice a week:
@@ -3195,18 +3199,28 @@ check-in this phone holds for them.
   order ("Looks different, then Looks normal"), gives a date and no verdict when the latest is not
   from today, and says there may be newer when the relay did not answer, a delivery stopped,
   or a check-in is held aside that is not on the screen.
+- **Each share's state is kept above the screens** (`share-states.ts`, review of #322), not in
+  each: a history opens on what the list had, going back finds the list as it was, at the
+  person it was left for, and each share is asked after when it was due and by one ask at a
+  time. Only for a share that is on the screen: the person's list of when this phone fetched
+  is not to fill with people nobody was looking at.
 - **The chart is drawn narrow on a phone**, near the size its text is given; the dashboard's
-  drawing scaled down put its dates at about five pixels. A finger lifting leaves the tapped
-  day's reading up, where a mouse leaving takes it down.
+  drawing scaled down put its dates at about five pixels. A tapped day stays up until it is
+  tapped again, by its check-in and not its place, since a new one moves every place along. A
+  tap is a finger that lifts where it landed, so scrolling past the chart picks nothing.
 - **The card wraps.** At twice the text size its date and last reading ran off a phone's edge.
-  The dashboard's cards wrap the same way when as cramped, and its chart answers a tap; nothing
-  else it draws has changed.
+  The dashboard's cards wrap the same way when as cramped, and its chart answers a tap.
 
 *Seen outside the tests:* at 375 by 812 in Chromium, over the real relay and the check-in
-device's own sealing: two people, one of 34 check-ins with their usual drawn and one with a
-check-in missing from behind it and none drawn; the rest of a history opened; the relay
-stopped; the people's lines by keyboard; and the history, the list and the pairing form at
-twice the text size with nothing past the edge. Not on a phone, and not with a screen reader, which wait for the shell (#179).
+device's own sealing, before the review of #322: two people, one of 34 check-ins with
+their usual drawn and one with a check-in missing from behind it and none drawn; the rest
+of a history opened; the relay stopped; the people's lines by keyboard; and the history,
+the list and the pairing form at twice the text size with nothing past the edge. Not on a
+phone, and not with a screen reader, which wait for the shell (#179).
+
+After it, the desktop app on a scratch history: its cards and chart as they were, and the chart by
+real touch events, where a scroll picks nothing, a tap shows a day and a second takes it down.
+The rest of what the review changed was checked in tests only.
 
 ### What a record carries on its own (KV-30)
 

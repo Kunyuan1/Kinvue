@@ -137,13 +137,33 @@ describe('the history’s days (KV-321)', () => {
     expect(dayWords(taken('2025-12-20T12:00:00Z', 'UTC'), NOW)).toContain('2025')
   })
 
-  it('says the history starts where sharing did, and may not be all there is', () => {
-    expect(startWords(taken('2026-12-08T12:00:00Z', 'UTC'), NOW)).toMatch(/starts on .*8.*may hold earlier ones/)
+  it('says where what is shown starts, and that it may not be all there is', () => {
+    const words = startWords(taken('2026-12-08T12:00:00Z', 'UTC'), NOW)
+    expect(words).toMatch(/earliest check-in shown here .*8.*may hold earlier ones/)
+    // One held aside may be earlier still, and was shared (review of #322).
+    expect(words).not.toContain('shared')
+  })
+
+  it('never puts one whose day is not known in another’s, as the chart does not (review of #322)', () => {
+    for (const zone of [undefined, 'Mars/Olympus']) {
+      expect(byDay([taken('2026-12-20T12:00:00Z', zone), taken('2026-12-20T12:05:00Z', zone)])).toHaveLength(2)
+    }
+  })
+
+  it('says whose zone a date is in when its own could not be read (review of #322)', () => {
+    expect(dayWords(taken('2026-12-20T12:00:00Z', 'Mars/Olympus'), NOW)).toMatch(/20.* \(your time zone\)$/)
+    // Nothing better is knowable of one with no zone, so nothing is said (KV-166).
+    expect(dayWords(taken('2026-12-20T12:00:00Z'), NOW)).not.toContain('time zone')
+    expect(dayWords(taken('2026-12-20T12:00:00Z', 'UTC'), NOW)).not.toContain('time zone')
   })
 
   it('tells two nobody has named apart in one line', () => {
     const share = { id: 'a', name: null, ended: false }
     expect(called({ ...share, pairedAt: '2026-12-18T12:00:00Z' })).toMatch(/Someone you follow, paired .*18/)
+    // On one day, too (review of #322).
+    expect(called({ ...share, pairedAt: '2026-12-18T12:00:00Z' })).not.toBe(
+      called({ ...share, pairedAt: '2026-12-18T12:07:00Z' }),
+    )
     expect(called({ ...share, pairedAt: null })).toBe('Someone you follow')
     expect(called({ ...share, name: 'Mum', pairedAt: '2026-12-18T12:00:00Z' })).toBe('Mum')
   })

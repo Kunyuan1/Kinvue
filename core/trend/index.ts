@@ -13,6 +13,7 @@ import {
   READING_UNIT,
   readingText,
   RULES_VERSION,
+  scoreSession,
   VERDICTS_MOVED_IN,
   flaggedIn,
   narrowestRangeAround,
@@ -21,7 +22,7 @@ import {
 } from '../scoring'
 import { recordsOf } from '../session/people'
 import { localDateOf, zoneUnreadable } from '../session/time'
-import type { ComparedMetric, SessionRecord, Vitals } from '../session/types'
+import type { Assessment, ComparedMetric, SessionRecord, Vitals } from '../session/types'
 import { unusableReason } from '../session/usable'
 
 /**
@@ -168,12 +169,13 @@ export interface Trend {
    */
   refusedSince: number
   /**
-   * Points other than the latest whose own day's comparison says otherwise
+   * Points other than the latest whose own day's card says otherwise
    * than the band: flagged then and inside it now, or the reverse. Each day was
    * compared with the check-ins before it, when the usual and its spread were
    * not the latest's, so its card can disagree with where it sits (review of
-   * #168). Counted from the same rules, so the note under the chart is a fact
-   * about this chart rather than a standing caveat. 0 with no band.
+   * #168). Read off each card, so the note under the chart is a fact about this
+   * chart rather than a standing caveat, and a day whose card cannot say is not
+   * counted (review of #322). 0 with no band.
    */
   disagreeing: number
 }
@@ -203,8 +205,6 @@ export function trendOf(
  * latest card says it was compared with** (their count, and when the first and last were
  * taken), by rules this app has. Otherwise `usualWithheld` says why there is none.
  *
- * What the other days' cards said is read off those cards, never worked out again: the days
- * nearest the start of sharing were compared with check-ins this device was never sent.
  */
 export function trendAsSent(
   records: readonly SessionRecord[],
@@ -217,23 +217,47 @@ export function trendAsSent(
 /** Why the usual worked out from `baseline` is not known to be the one `latest` was given. */
 function whyWithheld(latest: SessionRecord, baseline: Baseline): Trend['usualWithheld'] {
   const card = latest.assessment
+  if (card === undefined) return 'not-all-here'
+  // First: a card from before rules carried a version may state no span either, and it is not
+  // the check-ins that are missing (review of #322).
+  if (!byRulesHere(card)) return 'other-rules'
   if (
-    card === undefined ||
     card.baselineSessions !== baseline.sessions ||
     card.baselineSpan?.from !== baseline.span?.from ||
     card.baselineSpan?.to !== baseline.span?.to
   ) {
     return 'not-all-here'
   }
-  const by = card.rulesVersion
-  return by === undefined || by < VERDICTS_MOVED_IN || by > RULES_VERSION ? 'other-rules' : null
+  return null
 }
 
-/** Whether a rule comparing `metric` fired on `record`'s own card. */
-const flaggedOnCard = (record: SessionRecord, metric: ComparedMetric): boolean =>
-  record.assessment?.firedRules.some((fired) =>
+/** Whether a verdict came from rules that would give it again here, so its rule ids are these. */
+const byRulesHere = ({ rulesVersion: by }: Assessment): boolean =>
+  by !== undefined && by >= VERDICTS_MOVED_IN && by <= RULES_VERSION
+
+/**
+ * Whether a rule comparing `metric` fired on `record`'s own card, or null when the card cannot
+ * say: it has no verdict, or one from rules whose ids this app does not know (review of #322).
+ *
+ * Off the card, on the check-in device too, and never worked out again from the check-ins
+ * before it: those are not what they were once one has been deleted, and the note this is for
+ * would say a card "says otherwise" that does not. A seeded day's card is scored as it is shown
+ * (KV-103, `present`), so it is here.
+ */
+function flaggedOnCard(
+  record: SessionRecord,
+  theirs: readonly SessionRecord[],
+  metric: ComparedMetric,
+): boolean | null {
+  const card =
+    record.seeded === true
+      ? scoreSession(record, theirs.filter((o) => o.capturedAt < record.capturedAt))
+      : record.assessment
+  if (card === undefined || !byRulesHere(card)) return null
+  return card.firedRules.some((fired) =>
     ALL_RULES.some((rule) => rule.id === fired.id && rule.compares?.metric === metric),
-  ) === true
+  )
+}
 
 function shaped(
   records: readonly SessionRecord[],
@@ -289,8 +313,8 @@ function shaped(
   }
   const drawn = days.map((d) => d.point)
 
-  // Each other day's point against the usual it was scored with, as its card was,
-  // and against the latest's band, as it is drawn. A day, not a reading (review of
+  // What each other day's own card said of its point, and what the latest's band says
+  // of it, as it is drawn. A day, not a reading (review of
   // #262): the point the reader sees, so the latest's own day is never an "other
   // day", and a retake hidden inside a day is never counted as one.
   const band = canBeCalledUsual(stat) ? usualRangeOf(metric, stat) : null
@@ -298,16 +322,9 @@ function shaped(
     band === null
       ? 0
       : days.slice(0, -1).filter(({ point }) => {
-          if (asSent) {
-            const card = theirs.find((r) => r.id === point.id)
-            return card !== undefined && flaggedOnCard(card, metric) !== flaggedIn(band, point.value)
-          }
-          const own = USUAL[metric](
-            computeBaseline(theirs.filter((o) => o.capturedAt < point.capturedAt)),
-          )
-          const ownRange = canBeCalledUsual(own) ? usualRangeOf(metric, own) : null
-          const flaggedThen = ownRange !== null && flaggedIn(ownRange, point.value)
-          return flaggedThen !== flaggedIn(band, point.value)
+          const record = theirs.find((r) => r.id === point.id)
+          const flaggedThen = record === undefined ? null : flaggedOnCard(record, theirs, metric)
+          return flaggedThen !== null && flaggedThen !== flaggedIn(band, point.value)
         }).length
 
   const first = points[0]
@@ -556,13 +573,14 @@ export function trendNotes(trend: Trend): string[] {
     )
   }
   if (trend.usualWithheld !== null) {
-    notes.push(
+    const why =
       trend.usualWithheld === 'not-all-here'
-        ? 'No usual is drawn here: this phone may not have every check-in the latest was ' +
-            'compared with. Its card says what was found.'
-        : 'No usual is drawn here: the latest check-in was compared by a different version of ' +
-            'the rules from the one in this app. Its card says what was found.',
-    )
+        ? 'this phone may not have every check-in the latest was compared with.'
+        : 'the latest check-in was compared by a different version of the rules from the one ' +
+          'in this app.'
+    // Its card says nothing of a reading it did not take, which is said below (review of #322).
+    const found = trend.latestMeasured ? ' Its card says what was found.' : ''
+    notes.push(`No usual is drawn here: ${why}${found}`)
   } else if (trend.usual === null) {
     notes.push(
       `No usual for ${name} yet — ${trend.usualReadings} of the ${MIN_BASELINE_SESSIONS} ` +

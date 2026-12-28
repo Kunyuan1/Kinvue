@@ -1,12 +1,13 @@
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import type { CaregiverClient, ShareListed } from '../phone'
 import CheckIn from './CheckIn'
 import { AskButton, LastAnswered, WhatIsWrong } from './Delivery'
 import Ended from './Ended'
 import NameForm from './NameForm'
+import type { ShareStates } from './share-states'
 import { BUTTON } from './sizes'
 import { useShare } from './useShare'
-import { atAGlance, latestDay, notToday, pairedWords, SOMEONE } from './words'
+import { latestDay, notToday, pairedWords, SOMEONE } from './words'
 
 /** The heading of a followed person's section, which their line at the top goes to. */
 export const headingOf = (share: string): string => `followed-${share}`
@@ -19,29 +20,25 @@ export const headingOf = (share: string): string => `followed-${share}`
  */
 export default function Followed({
   client,
+  states,
   share,
   now,
   onChanged,
-  onGlance,
   onHistory,
 }: {
   client: CaregiverClient
+  states: ShareStates
   share: ShareListed
   now: () => number
   /** The list of shares is no longer as it was. */
   onChanged: () => void
-  /** What the line at the top says of them, whenever that changes. */
-  onGlance: (share: string, words: string) => void
   onHistory: () => void
 }): React.JSX.Element {
   const { id } = share
   const heading = headingOf(id)
-  const on = useShare(client, share, now)
+  const on = useShare(client, states, share)
   const { held, ended } = on
   const [naming, setNaming] = useState(false)
-
-  const glance = atAGlance(on, now())
-  useEffect(() => onGlance(id, glance), [onGlance, id, glance])
 
   if (ended) return <Ended client={client} heading={heading} id={id} name={share.name} onChanged={onChanged} />
 

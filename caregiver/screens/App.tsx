@@ -1,14 +1,14 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { CARD_BOX } from '@kinvue/ui/boxes'
-import { useFocusWhenShown } from '@kinvue/ui/focus'
 import SectionBoundary from '@kinvue/ui/SectionBoundary'
 import type { PairingState } from '../pairing'
 import type { CaregiverClient, ShareListed } from '../phone'
 import Followed, { headingOf } from './Followed'
 import History from './History'
 import Pair from './Pair'
+import { createShareStates, type ShareState, type ShareStates } from './share-states'
 import { BUTTON, PRIMARY } from './sizes'
-import { called, FRAMING, storageWords } from './words'
+import { atAGlance, called, FRAMING, storageWords } from './words'
 
 /**
  * The caregiver's app (KV-318, #42): everyone this phone follows, each with their latest
@@ -29,6 +29,9 @@ export default function App({
 
   /** The share whose history is drawn instead of the list. */
   const [viewing, setViewing] = useState<string | null>(null)
+  /** Whose history was last gone back from: where the list is returned to. */
+  const [left, setLeft] = useState<string | null>(null)
+  const states = useMemo(() => createShareStates(client, now), [client, now])
 
   const load = useCallback(async (): Promise<void> => {
     try {
@@ -64,6 +67,7 @@ export default function App({
       // The form: starting one says what is wrong, and changes nothing.
       console.error('Could not read the pairing this phone had open.', e)
     }
+    setLeft(null)
     setPairing(isOpen(state) ? state : { step: 'none' })
   }
 
@@ -84,7 +88,14 @@ export default function App({
     return (
       <main className="mx-auto max-w-xl px-5 py-8">
         {/* Outside the boundary: a history that cannot be drawn still has a way back. */}
-        <button type="button" onClick={() => setViewing(null)} className={`mb-6 ${BUTTON}`}>
+        <button
+          type="button"
+          onClick={() => {
+            setLeft(viewed.id)
+            setViewing(null)
+          }}
+          className={`mb-6 ${BUTTON}`}
+        >
           Back to the latest check-ins
         </button>
         <SectionBoundary
@@ -96,6 +107,7 @@ export default function App({
         >
           <History
             client={client}
+            states={states}
             share={viewed}
             others={(shares ?? []).filter((s) => s.id !== viewed.id && !s.ended)}
             now={now}
@@ -109,6 +121,8 @@ export default function App({
   return (
     <List
       client={client}
+      states={states}
+      returnTo={left}
       shares={shares}
       failed={failed}
       now={now}
@@ -123,8 +137,19 @@ export default function App({
 const isOpen = ({ step }: PairingState): boolean =>
   step !== 'none' && step !== 'closed' && step !== 'paired'
 
+/** Around a person's section, for when the section itself could not be drawn. */
+const boxOf = (share: string): string => `box-${share}`
+
+const goTo = (share: string): boolean => {
+  const there = document.getElementById(headingOf(share)) ?? document.getElementById(boxOf(share))
+  there?.focus()
+  return there !== null
+}
+
 function List({
   client,
+  states,
+  returnTo,
   shares,
   failed,
   now,
@@ -133,6 +158,9 @@ function List({
   onHistory,
 }: {
   client: CaregiverClient
+  states: ShareStates
+  /** The person this comes back from, whose section the focus goes to. */
+  returnTo: string | null
   shares: ShareListed[] | null
   failed: string | null
   now: () => number
@@ -140,11 +168,14 @@ function List({
   onFollow: () => void
   onHistory: (share: string) => void
 }): React.JSX.Element {
-  const heading = useFocusWhenShown<HTMLHeadingElement>()
-  const [glances, setGlances] = useState<Readonly<Record<string, string>>>({})
-  const onGlance = useCallback((share: string, words: string): void => {
-    setGlances((all) => (all[share] === words ? all : { ...all, [share]: words }))
-  }, [])
+  const heading = useRef<HTMLHeadingElement>(null)
+  // To the person whose history was open (review of #322), or the top. Once, as it is shown:
+  // `returnTo` changes only while this is not drawn.
+  useLayoutEffect(() => {
+    if (returnTo === null || !goTo(returnTo)) heading.current?.focus()
+  }, [returnTo])
+  /** The shares whose sections could not be drawn, as they were then: a new one is tried again. */
+  const [undrawn, setUndrawn] = useState<readonly ShareListed[]>([])
   const followed = (shares ?? []).filter((s) => !s.ended)
   return (
     <main className="mx-auto max-w-xl px-5 py-8">
@@ -168,14 +199,7 @@ function List({
           <ul className="space-y-3">
             {followed.map((share) => (
               <li key={share.id}>
-                <button
-                  type="button"
-                  onClick={() => document.getElementById(headingOf(share.id))?.focus()}
-                  className={`w-full text-left ${BUTTON}`}
-                >
-                  <span className="block font-medium">{called(share)}</span>
-                  <span className="block text-(--color-muted)">{glances[share.id]}</span>
-                </button>
+                <Line states={states} share={share} drawn={!undrawn.includes(share)} now={now} />
               </li>
             ))}
           </ul>
@@ -183,21 +207,23 @@ function List({
       )}
       <div className="space-y-10">
         {shares?.map((share) => (
-          <SectionBoundary
-            key={share.id}
-            fallback="These check-ins could not be shown. What this phone holds is unchanged."
-            className={CARD_BOX}
-            resetKey={share}
-          >
-            <Followed
-              client={client}
-              share={share}
-              now={now}
-              onChanged={onChanged}
-              onGlance={onGlance}
-              onHistory={() => onHistory(share.id)}
-            />
-          </SectionBoundary>
+          <div key={share.id} id={boxOf(share.id)} tabIndex={-1}>
+            <SectionBoundary
+              fallback={`${called(share)}: these check-ins could not be shown. What this phone holds is unchanged.`}
+              className={CARD_BOX}
+              resetKey={share}
+              onFailure={() => setUndrawn((all) => [...all, share])}
+            >
+              <Followed
+                client={client}
+                states={states}
+                share={share}
+                now={now}
+                onChanged={onChanged}
+                onHistory={() => onHistory(share.id)}
+              />
+            </SectionBoundary>
+          </div>
         ))}
       </div>
       {shares !== null && (
@@ -207,4 +233,43 @@ function List({
       )}
     </main>
   )
+}
+
+/** One person in the list at the top: whose, how they are today, and the way to their section. */
+function Line({
+  states,
+  share,
+  drawn,
+  now,
+}: {
+  states: ShareStates
+  share: ShareListed
+  /** Whether their section is there to go to, and says what this would. */
+  drawn: boolean
+  now: () => number
+}): React.JSX.Element {
+  const state = useSyncExternalStore(states.subscribe, () => states.of(share.id))
+  return (
+    <button
+      type="button"
+      onClick={() => void goTo(share.id)}
+      className={`w-full text-left ${BUTTON}`}
+    >
+      <span className="block font-medium">{called(share)}</span>
+      <span className="block text-(--color-muted)">
+        {drawn ? glanceOf(state, now()) : NOT_SHOWN}
+      </span>
+    </button>
+  )
+}
+
+const NOT_SHOWN = 'Could not be shown'
+
+/** Outside any boundary, so one that cannot be worked out does not take the list with it. */
+function glanceOf(state: ShareState, now: number): string {
+  try {
+    return atAGlance(state, now)
+  } catch {
+    return NOT_SHOWN
+  }
 }

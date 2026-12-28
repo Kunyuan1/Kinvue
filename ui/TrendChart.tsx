@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import type { ComparedMetric, SessionRecord } from '@kinvue/core/session/types'
 import {
   earlierThatDay,
@@ -111,6 +111,9 @@ function timeOf(point: TrendPoint): string {
   })
 }
 
+/** In CSS pixels: about how far a finger rolls in a tap, and less than any scroll. */
+const A_TAP_STAYS_WITHIN = 10
+
 function Plot({
   trend,
   scale,
@@ -123,7 +126,11 @@ function Plot({
   const { W, H, PAD } = frame
   const PLOT_W = W - PAD.left - PAD.right
   const PLOT_H = H - PAD.top - PAD.bottom
-  const [hovered, setHovered] = useState<number | null>(null)
+  // Which check-in, not which place along the chart: a new one arriving moves every day
+  // along, and a day left showing would turn into its neighbour (review of #322).
+  const [hovered, setHovered] = useState<string | null>(null)
+  /** Where a finger last came down. */
+  const landed = useRef<{ x: number; y: number } | null>(null)
   const unit = READING_UNIT[trend.metric]
   // One point a day, its latest reading (KV-170): the rest of the day is in the hover
   // and the table. Placed by time, so a gap between days still shows as one.
@@ -152,18 +159,21 @@ function Plot({
   const range = trend.usualRange
   const first = xy[0]
   const last = xy[xy.length - 1]
-  const focus = hovered === null ? null : (xy[hovered] ?? null)
+  // Found in its day, which may have had a later reading since. Gone when its day is.
+  const focus =
+    xy.find(({ day }) => day !== undefined && [day.point, ...day.earlier].some((p) => p.id === hovered)) ??
+    null
 
   // The crosshair snaps to the nearest day's point in time (KV-170).
-  const onMove = (e: React.PointerEvent<SVGRectElement>): void => {
+  const nearest = (e: React.PointerEvent<SVGRectElement>): string | null => {
     const box = e.currentTarget.ownerSVGElement?.getBoundingClientRect()
-    if (box === undefined || box.width === 0) return
+    if (box === undefined || box.width === 0) return hovered
     const px = ((e.clientX - box.left) / box.width) * W
     let best = 0
     xy.forEach(({ cx }, i) => {
       if (Math.abs(cx - px) < Math.abs((xy[best]?.cx ?? 0) - px)) best = i
     })
-    setHovered(best)
+    return xy[best]?.p.id ?? null
   }
 
   return (
@@ -336,10 +346,23 @@ function Plot({
           height={PLOT_H}
           fill="transparent"
           data-pointer-area
-          onPointerMove={onMove}
-          // A tap does not move, and a finger leaves as it lifts: a day tapped stays shown
-          // until another is, where a mouse's goes with it (KV-321).
-          onPointerDown={onMove}
+          // A mouse shows the day it is over. A finger shows the one it tapped, until it taps
+          // that again or another (KV-321). A tap lifts near where it landed: a finger that
+          // came down here to scroll the page is cancelled first, or lifts elsewhere, and
+          // picks nothing (review of #322).
+          onPointerDown={(e) => {
+            landed.current = { x: e.clientX, y: e.clientY }
+          }}
+          onPointerMove={(e) => {
+            if (e.pointerType !== 'touch') setHovered(nearest(e))
+          }}
+          onPointerUp={(e) => {
+            const from = landed.current
+            if (e.pointerType !== 'touch' || from === null) return
+            if (Math.hypot(e.clientX - from.x, e.clientY - from.y) > A_TAP_STAYS_WITHIN) return
+            const tapped = nearest(e)
+            setHovered(tapped === focus?.p.id ? null : tapped)
+          }}
           onPointerLeave={(e) => {
             if (e.pointerType !== 'touch') setHovered(null)
           }}
@@ -392,20 +415,20 @@ function Notes({ trend }: { trend: Trend }): React.JSX.Element {
 export default function TrendChart({
   records,
   personId,
-  phone = false,
+  asSent = false,
+  compact = false,
 }: {
   records: readonly SessionRecord[]
   personId: string
-  /**
-   * On the caregiver's phone (KV-321): shaped by `trendAsSent`, since a viewer holds only what
-   * it was sent, and drawn for a narrow screen and a finger.
-   */
-  phone?: boolean
+  /** On a viewer's device, which holds only what it was sent: shaped by `trendAsSent` (KV-321). */
+  asSent?: boolean
+  /** Drawn for a narrow screen and a finger, whoever's it is. */
+  compact?: boolean
 }): React.JSX.Element | null {
   const [metric, setMetric] = useState<ComparedMetric>('pulse')
   const trend = useMemo(
-    () => (phone ? trendAsSent : trendOf)(records, personId, metric),
-    [records, personId, metric, phone],
+    () => (asSent ? trendAsSent : trendOf)(records, personId, metric),
+    [records, personId, metric, asSent],
   )
   // No usable check-in at all — for any metric, since that is what null means:
   // nothing to draw, and the cards say why.
@@ -435,7 +458,7 @@ export default function TrendChart({
             aria-pressed={m === metric}
             onClick={() => setMetric(m)}
             className={
-              phone
+              compact
                 ? `min-h-12 rounded-lg border-2 px-4 py-2 ${
                     m === metric
                       ? 'border-(--color-ink) font-medium'
@@ -468,7 +491,7 @@ export default function TrendChart({
           {/* Keyed by metric: a hovered index is a point on one metric's line,
               and a tab changed from the keyboard never fires pointerleave
               (second review of #162). */}
-          <Plot key={metric} trend={trend} scale={scale} frame={phone ? NARROW : WIDE} />
+          <Plot key={metric} trend={trend} scale={scale} frame={compact ? NARROW : WIDE} />
           <p className="mt-2 flex flex-wrap items-center gap-4 text-xs text-(--color-muted)">
             {usualLabel(trend) !== null && (
               <span className="flex items-center gap-1">
@@ -518,7 +541,7 @@ export default function TrendChart({
           </p>
           <Notes trend={trend} />
           <details className="mt-2 text-sm">
-            <summary className={`cursor-pointer text-(--color-muted) ${phone ? 'py-3' : ''}`}>
+            <summary className={`cursor-pointer text-(--color-muted) ${compact ? 'py-3' : ''}`}>
               Show as a table
             </summary>
             <table className="mt-2 w-full text-left">

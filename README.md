@@ -410,7 +410,9 @@ caregiver/               `@kinvue/caregiver`: the caregiver's client (#42), for 
     Followed.tsx         one person's latest day
     History.tsx          one person's trend, and every check-in this phone holds, by day
     CheckIn.tsx          one check-in on the dashboard's card, saying what was sent
-    useShare.ts          one share while it is on a screen: read, and asked after
+    share-states.ts      what is held of each share and what asking came to, kept while
+                         the screens over it come and go
+    useShare.ts          one share while it is on a screen: asked after when it is due
     Delivery.tsx         whatever went wrong with that, said beside the check-ins
     Ended.tsx            sharing that has ended, and taking it off the list
     Pair.tsx             a pairing, from what was read out to both people's yes

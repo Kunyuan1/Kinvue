@@ -1,10 +1,11 @@
 import { presentAsSent } from '@kinvue/core/scoring'
-import { knownZone, localDateOf } from '@kinvue/core/session/time'
+import { IN_YOUR_ZONE, knownZone, localDateOf, zoneUnreadable } from '@kinvue/core/session/time'
 import { asRecord, type SharedRecord } from '@kinvue/core/share'
 import type { Aside, Trouble } from '../check-ins'
 import { NewerKeptError } from '../keeping'
-import type { ShareListed, ShareShown } from '../phone'
+import type { ShareListed } from '../phone'
 import type { Received } from '../receive'
+import type { ShareState } from './share-states'
 
 /**
  * What the screens say when it is not simply a check-in (KV-318), written to the caregiver.
@@ -29,12 +30,20 @@ export const pairedWords = (pairedAt: string): string =>
     minute: '2-digit',
   })}.`
 
-/** Whose a share is, where there is only a line to say it in. */
+/**
+ * Whose a share is, where there is only a line to say it in. With the time, as above: two
+ * paired on one day are the same without it (review of #322).
+ */
 export const called = ({ name, pairedAt }: ShareListed): string =>
   name ??
   (pairedAt === null
     ? SOMEONE
-    : `${SOMEONE}, paired ${new Date(pairedAt).toLocaleDateString(undefined, { day: 'numeric', month: 'long' })}`)
+    : `${SOMEONE}, paired ${new Date(pairedAt).toLocaleString(undefined, {
+        day: 'numeric',
+        month: 'long',
+        hour: 'numeric',
+        minute: '2-digit',
+      })}`)
 
 /** What stopped the last delivery. The cards already held stand in every case. */
 export function troubleWords({ what }: Trouble): string {
@@ -153,19 +162,23 @@ export function notToday(latest: Taken, now: number): string | null {
   return `No check-in from today has reached this phone. The latest is from ${dayWords(latest, now)}.`
 }
 
-/** The day a check-in was taken, where it was; with its year when that is not this one. */
+/**
+ * The day a check-in was taken, where it was; with its year when that is not this one, and
+ * marked as the chart marks it when it is this phone's for want of a zone it can read (KV-166).
+ */
 export function dayWords({ capturedAt, timeZone }: Taken, now: number): string {
   const zone = knownZone(timeZone)
   const at = new Date(capturedAt)
   const inZone = zone === undefined ? {} : { timeZone: zone }
   const year = (d: Date): string => d.toLocaleDateString('en-US', { ...inZone, year: 'numeric' })
-  return at.toLocaleDateString(undefined, {
+  const day = at.toLocaleDateString(undefined, {
     ...inZone,
     weekday: 'long',
     day: 'numeric',
     month: 'long',
     ...(year(at) === year(new Date(now)) ? {} : { year: 'numeric' }),
   })
+  return zoneUnreadable(timeZone) ? `${day} (${IN_YOUR_ZONE})` : day
 }
 
 /** A day's check-ins, newest first: never none. */
@@ -176,15 +189,15 @@ export interface Day<T> {
 /**
  * The days check-ins were taken on, newest first; `all` is oldest first. A day is a run of the
  * same date where each was taken, as the chart's is (KV-170): someone who has travelled can
- * be on one date twice.
+ * be on one date twice. And as there, one whose day is not known is never put in another's
+ * (review of #322).
  */
 export function byDay<T extends Taken>(all: readonly T[]): Day<T>[] {
   const days: Day<T>[] = []
   for (const checkIn of [...all].reverse()) {
     const day = days.at(-1)
-    const date = dayIn(checkIn.capturedAt, checkIn.timeZone)
-    const [first] = day?.checkIns ?? []
-    if (day !== undefined && first !== undefined && dayIn(first.capturedAt, first.timeZone) === date) {
+    const date = localDateOf(checkIn)
+    if (day !== undefined && date !== null && localDateOf(day.checkIns[0]) === date) {
       day.checkIns.push(checkIn)
     } else days.push({ checkIns: [checkIn] })
   }
@@ -207,10 +220,13 @@ export function betweenWords<T extends Taken>(day: Day<T>, before: Day<T> | unde
     : `No check-in is shown here for the ${String(n)} days between.`
 }
 
-/** Where what this phone holds begins, which is where sharing did (KV-32). */
+/**
+ * Where what is shown begins, which is about where sharing did (KV-32) and not where their
+ * check-ins did. The earliest *shown*: one held aside may be earlier (review of #322).
+ */
 export const startWords = (first: Taken, now: number): string =>
-  `This phone’s history starts on ${dayWords(first, now)}, with the earliest check-in shared ` +
-  'with it. Their check-in computer may hold earlier ones.'
+  `The earliest check-in shown here is from ${dayWords(first, now)}. Their check-in computer may ` +
+  'hold earlier ones.'
 
 /**
  * One line for one person, where several are followed (KV-321). Every verdict of the day, in
@@ -219,11 +235,7 @@ export const startWords = (first: Taken, now: number): string =>
  * when there may be a later one that has not come.
  */
 export function atAGlance(
-  { held, answer, failed }: {
-    held: ShareShown | null
-    answer: { was: Received } | null
-    failed: string | null
-  },
+  { held, answer, failed }: Pick<ShareState, 'held' | 'answer' | 'failed'>,
   now: number,
 ): string {
   if (held === null) return failed === null ? 'Being read' : 'Could not be read'

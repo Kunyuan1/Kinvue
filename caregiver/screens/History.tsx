@@ -8,6 +8,7 @@ import type { CaregiverClient, ShareListed } from '../phone'
 import CheckIn from './CheckIn'
 import { AskButton, LastAnswered, WhatIsWrong } from './Delivery'
 import Ended from './Ended'
+import type { ShareStates } from './share-states'
 import { BUTTON } from './sizes'
 import { useShare } from './useShare'
 import { betweenWords, byDay, called, dayWords, FRAMING, startWords } from './words'
@@ -25,6 +26,7 @@ export const DAYS_AT_ONCE = 14
  */
 export default function History({
   client,
+  states,
   share,
   others,
   now,
@@ -32,6 +34,7 @@ export default function History({
   onChanged,
 }: {
   client: CaregiverClient
+  states: ShareStates
   share: ShareListed
   /** Everyone else this phone follows, in the order it lists them. */
   others: readonly ShareListed[]
@@ -39,7 +42,7 @@ export default function History({
   onOther: (share: string) => void
   onChanged: () => void
 }): React.JSX.Element {
-  const on = useShare(client, share, now)
+  const on = useShare(client, states, share)
   const heading = useFocusWhenShown<HTMLHeadingElement>()
   const checkIns = on.held === null || on.held.ended ? null : on.held.checkIns
   const first = checkIns?.[0]
@@ -99,7 +102,7 @@ function Chart({ checkIns, share }: { checkIns: SharedRecord[]; share: string })
     () => checkIns.map((r) => ({ ...asRecord(r), personId: share })),
     [checkIns, share],
   )
-  return <TrendChart records={records} personId={share} phone />
+  return <TrendChart records={records} personId={share} asSent compact />
 }
 
 function Days({ checkIns, now }: { checkIns: SharedRecord[]; now: () => number }): React.JSX.Element {
