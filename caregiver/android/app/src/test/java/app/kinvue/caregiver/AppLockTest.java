@@ -76,32 +76,30 @@ public class AppLockTest {
         Object here = new Object();
         lock.whenOpen(gone, () -> ran.add("gone"));
         lock.whenOpen(here, () -> ran.add("here"));
-        lock.whenLocked(gone, () -> ran.add("gone told"));
-        lock.whenLocked(here, () -> ran.add("here told"));
+        lock.watch(gone, () -> ran.add("gone told"));
+        lock.watch(here, () -> ran.add("here told"));
         lock.forget(gone);
         lock.opened();
-        assertEquals(List.of("here"), ran);
         lock.lock();
-        assertEquals(List.of("here", "here told"), ran);
+        assertEquals(List.of("here told", "here", "here told"), ran);
     }
 
     @Test
-    public void saysEachTimeItLocksAndNotWhenItWasLocked() {
-        lock.whenLocked(this, () -> ran.add(lock.isOpen() ? "open" : "locked"));
+    public void tellsEveryScreenEachTimeItLocksOrOpensAndNotOtherwise() {
+        lock.watch(new Object(), () -> ran.add(lock.isOpen() ? "open" : "locked"));
+        lock.watch(new Object(), () -> ran.add("and here"));
         lock.lock();
         lock.left(0);
         lock.returned(1_000_000);
         assertEquals(List.of(), ran);
         lock.opened();
+        lock.opened();
         lock.left(0);
         lock.returned(1);
-        assertEquals(List.of(), ran);
+        assertEquals(List.of("open", "and here"), ran);
         lock.left(0);
         assertFalse(lock.returned(1_000_000));
-        assertEquals(List.of("locked"), ran);
-        lock.opened();
         lock.lock();
-        lock.lock();
-        assertEquals(List.of("locked", "locked"), ran);
+        assertEquals(List.of("open", "and here", "locked", "and here"), ran);
     }
 }

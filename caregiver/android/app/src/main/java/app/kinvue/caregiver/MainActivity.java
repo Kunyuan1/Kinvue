@@ -10,6 +10,7 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowManager;
 import android.widget.TextView;
+import androidx.activity.OnBackPressedCallback;
 import com.getcapacitor.BridgeActivity;
 
 /** The app's one screen: the page, and over it the lock (KV-327, T5). */
@@ -36,7 +37,22 @@ public class MainActivity extends BridgeActivity {
             new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
         );
         cover.findViewById(R.id.unlock).setOnClickListener((pressed) -> ask());
-        lock.whenLocked(this, this::letGo);
+        // Opened from the start, and not drawn anew by Android, which hands back what it had: the
+        // last screen was closed, though the app may have gone on running.
+        if (state == null) lock.lock();
+        lock.watch(this, this::draw);
+        // Left to Android, Back puts the app behind the others and closes nothing, so it would come
+        // back open for a minute, to whoever was handed the phone (review of #328).
+        getOnBackPressedDispatcher().addCallback(
+            this,
+            new OnBackPressedCallback(true) {
+                @Override
+                public void handleOnBackPressed() {
+                    lock.lock();
+                    moveTaskToBack(true);
+                }
+            }
+        );
     }
 
     @Override
@@ -50,16 +66,6 @@ public class MainActivity extends BridgeActivity {
     public void onResume() {
         super.onResume();
         if (!lock.isOpen() && question.isDue()) ask();
-    }
-
-    /**
-     * Closed, so the next to open it unlocks it. Here and not as it is destroyed: that can come
-     * after the app is opened again, and would lock the new screen under whoever unlocked it.
-     */
-    @Override
-    public void onPause() {
-        super.onPause();
-        if (isFinishing()) lock.lock();
     }
 
     @Override
@@ -76,18 +82,11 @@ public class MainActivity extends BridgeActivity {
     }
 
     /**
-     * Locked: the page is covered, and loaded afresh behind the cover. The one there was held every
-     * check-in it had read, and what the new one asks to read waits for the next unlock (review of
-     * #328). It was cut off as it would be by Android closing the app, which nothing kept minds.
-     */
-    private void letGo() {
-        draw();
-        if (bridge != null && !isFinishing()) bridge.reload();
-    }
-
-    /**
      * The page is taken out of sight, not only covered, so a screen reader does not find it under
-     * the lock and it knows it is hidden, and asks the relay for nothing.
+     * the lock and it knows it is hidden, and asks the relay for nothing. It is not loaded afresh:
+     * the key to what is kept is not tied to the unlock, so whoever could read this page's memory
+     * could open the files too, and somebody typing would lose it to a dark screen for nothing
+     * (review of #328).
      */
     private void draw() {
         boolean open = lock.isOpen();
@@ -115,7 +114,6 @@ public class MainActivity extends BridgeActivity {
                 public void onAuthenticationSucceeded(BiometricPrompt.AuthenticationResult result) {
                     question.takenDown(false);
                     lock.opened();
-                    draw();
                 }
 
                 @Override

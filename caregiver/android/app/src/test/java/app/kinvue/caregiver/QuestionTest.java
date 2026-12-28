@@ -54,6 +54,19 @@ public class QuestionTest {
     }
 
     @Test
+    public void doesNotComeBackOverANoWhenItWasAScreenOfItsOwn() {
+        // The phone's PIN can be a whole screen over this one, which is then left for it.
+        question.ask();
+        question.putUp();
+        question.left();
+        question.takenDown(false);
+        assertFalse(question.isDue());
+        // Leaving after that is leaving.
+        question.left();
+        assertTrue(question.isDue());
+    }
+
+    @Test
     public void isAskedAgainTheNextTimeItLocks() {
         question.ask();
         question.putUp();

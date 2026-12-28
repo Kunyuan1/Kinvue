@@ -7,7 +7,7 @@ import java.util.List;
  * Whether the app is open to whoever holds the phone (T5, KV-327). Locked from the start of
  * the process until the phone's own unlock, and again on coming back after {@code graceMs}
  * away: a pairing's code is read out over a call on this same phone, so leaving for a moment
- * is ordinary. That is for going to another app: when the screen goes dark, or this is closed,
+ * is ordinary. That is for going to another app: when the screen goes dark, or Back leaves this,
  * it locks at once ({@link #lock}, review of #328).
  *
  * <p>It is kept here and not by the page, which cannot answer for itself. The page is not told
@@ -48,14 +48,18 @@ final class AppLock {
         return isOpen();
     }
 
-    /** The phone's own unlock was given: what waited runs, in the order it was asked. */
+    /**
+     * The phone's own unlock was given: whoever watches is told, when it had been locked, and what
+     * waited runs, in the order it was asked.
+     */
     void opened() {
-        List<Given> now;
+        List<Given> now = new ArrayList<>();
         synchronized (this) {
+            if (!open) now.addAll(watching);
             open = true;
             // The unlock can be a screen of the system's, over this one. That was not leaving.
             leftAt = HERE;
-            now = new ArrayList<>(waiting);
+            now.addAll(waiting);
             waiting.clear();
         }
         for (Given each : now) each.then().run();
@@ -87,8 +91,11 @@ final class AppLock {
         then.run();
     }
 
-    /** Runs {@code then} each time it locks. */
-    synchronized void whenLocked(Object by, Runnable then) {
+    /**
+     * Runs {@code then} each time it locks or opens. Every screen there is hears both: one drawn
+     * anew while the last one's unlock was up would otherwise stay covered (review of #328).
+     */
+    synchronized void watch(Object by, Runnable then) {
         watching.add(new Given(by, then));
     }
 

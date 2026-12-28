@@ -33,9 +33,11 @@ final class Question {
 
     /**
      * The screen was left. Coming back asks again, or a caregiver sent away to set a screen lock
-     * would come back to being told there is none (review of #328).
+     * would come back to being told there is none (review of #328). Not while the question is up: it
+     * can be a screen of the phone's own over this one, and that is not leaving. If the screen is
+     * truly left, the phone takes the question down and says so.
      */
     void left() {
-        asked = false;
+        if (!up) asked = false;
     }
 }

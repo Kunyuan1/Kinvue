@@ -16,7 +16,15 @@ import java.util.concurrent.RejectedExecutionException;
 
 /**
  * Everything the page asks of the phone (KV-327): the two places it keeps things, and a way to
- * the relay. {@code caregiver/shell/native.ts} is its other half. The only plugin there is.
+ * the relay. {@code caregiver/shell/native.ts} is its other half. The only plugin
+ * of ours that does anything, and of Capacitor's own only the one that keeps the page clear of the
+ * phone's bars and keyboard is on.
+ *
+ * <p>Only {@link #read} waits for the unlock. A write or a removal tells nobody anything, and one on
+ * its way as the screen goes dark is finished: a check-in is kept, or a deletion made, and not left
+ * for whenever the app is next opened. So one can overtake a read that is waiting. That is safe
+ * while whatever changes something kept has read it first, in one turn, as {@code shares.ts},
+ * {@code check-ins.ts} and {@code pairing.ts} do. A write that did not would have to wait too.
  */
 @CapacitorPlugin(name = "KinvuePhone")
 public class PhonePlugin extends Plugin {
@@ -71,10 +79,15 @@ public class PhonePlugin extends Plugin {
 
     @PluginMethod
     public void request(PluginCall call) {
-        String id = call.getString("id", "");
+        String id = call.getString("id");
+        if (id == null || id.isEmpty()) {
+            call.reject("a request with no name to stop it by");
+            return;
+        }
         RelayRequest request = new RelayRequest();
         asking.put(id, request);
-        on(network, call, () -> {
+        // Named before it is begun, or a stop that came first would find nothing.
+        boolean taken = on(network, call, () -> {
             try {
                 RelayRequest.Answer answer = request.send(
                     RelayRequest.address(call.getString("url", ""), BuildConfig.DEBUG),
@@ -91,6 +104,7 @@ public class PhonePlugin extends Plugin {
                 asking.remove(id, request);
             }
         });
+        if (!taken) asking.remove(id, request);
     }
 
     @PluginMethod
@@ -142,7 +156,8 @@ public class PhonePlugin extends Plugin {
         return headers;
     }
 
-    private static void on(ExecutorService where, PluginCall call, Work work) {
+    /** Whether it was taken on. If not, the page has been told. */
+    private static boolean on(ExecutorService where, PluginCall call, Work work) {
         try {
             where.execute(() -> {
                 try {
@@ -151,9 +166,11 @@ public class PhonePlugin extends Plugin {
                     call.reject(e.getClass().getSimpleName() + ": " + e.getMessage());
                 }
             });
+            return true;
         } catch (RejectedExecutionException closed) {
             // Asked by a page that is gone.
             call.reject("the app is closing");
+            return false;
         }
     }
 }

@@ -42,7 +42,7 @@ It should be enough to understand how the system fits together and where to make
 | **core/** | Framework-free TypeScript: baseline, rules, scoring, session types, demo seed, the share set, the sync protocol |
 | **ui/** | React components and theme colours that both of the caregiver's screens draw with: a check-in, the trend (KV-318) |
 | **relay/** | Node 22+ · `node:http(s)` and `node:crypto` only, bundled with core into one file by esbuild — the household's own relay (KV-39), which the desktop app sends through (KV-304) |
-| **caregiver/** | TypeScript and React 19 for a phone's webview, with no Node: libsodium and WebCrypto — what receives, checks and keeps the check-ins sent to a caregiver (KV-315), and its screens for pairing, the latest check-ins (KV-318), and history and trends (KV-321). Its Android app is Capacitor 9 and Java, with one plugin, ours (KV-327) |
+| **caregiver/** | TypeScript and React 19 for a phone's webview, with no Node: libsodium and WebCrypto — what receives, checks and keeps the check-ins sent to a caregiver (KV-315), and its screens for pairing, the latest check-ins (KV-318), and history and trends (KV-321). Its Android app is Capacitor 9 and Java, with one plugin of ours and no other added (KV-327) |
 | **Vitals** | [Presage SmartSpectra](https://smartspectra.presagetech.com/) `@smartspectra/node-sdk` v3 — camera-based pulse, breathing and HRV |
 | **Data** | A single JSON file under Electron's `userData`. No server and no database of ours; the SDK itself calls out during a capture (KV-65) |
 | **Build** | electron-vite 5 on Vite 7 · TypeScript 5.9 · Vitest · ESLint 10 |

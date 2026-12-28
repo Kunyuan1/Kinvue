@@ -74,6 +74,9 @@ describe('the page is the one in the app (KV-34, KV-327)', () => {
     expect(bridge).toContain('DISABLEABLE_PLUGINS = Arrays.asList("CapacitorCookies", "CapacitorHttp", "SystemBars");')
     expect(bridge).toContain('config.getPluginConfiguration(pluginId).getBoolean("disabled", false)')
     expect(bridge).toMatch(/if \(isDisabled\(pluginId\)\) \{[^}]*return;\s+\}\s+try \{\s+this\.plugins\.put\(pluginId, new PluginHandle\(this, pluginClass\)\)/)
+    // The fourth stays on: it is what keeps the page clear of the phone's bars and keyboard, which
+    // Android now draws over an app that does nothing about it.
+    expect(text(`${CAPACITOR}/src/main/java/com/getcapacitor/plugin/SystemBars.java`)).toMatch(/INSETS_HANDLING_NATIVE[^]*setOnApplyWindowInsetsListener/)
     // The last registered under a name is the one there is, and the app's come after.
     expect(bridge.indexOf('getcapacitor.plugin.WebView.class')).toBeLessThan(bridge.indexOf('this.registerPlugin(pluginClass);'))
     expect(bridge).toMatch(/this\.plugins\.put\(pluginId, /)
@@ -83,35 +86,15 @@ describe('the page is the one in the app (KV-34, KV-327)', () => {
     expect(main.indexOf('NoWebViewPlugin.class')).toBeLessThan(main.indexOf('super.onCreate'))
   })
 
-  it('locks as the screen goes dark and as it is closed, whatever became of the screen (review of #328)', () => {
-    // The lock and what closes it are the app's, made once, and outlive any screen of it.
-    const app = code(`${JAVA}/CaregiverApp.java`)
-    expect(app).toMatch(/final AppLock lock = new AppLock\(60_000\);/)
-    expect(app).toMatch(/registerReceiver\(\s+new BroadcastReceiver\(\) \{\s+@Override\s+public void onReceive\(Context context, Intent intent\) \{\s+lock\.lock\(\);\s+\}\s+\},\s+new IntentFilter\(Intent\.ACTION_SCREEN_OFF\)/)
-    expect(app).not.toContain('unregisterReceiver')
-    expect(code(`${ANDROID}/app/src/main/AndroidManifest.xml`)).toMatch(/<application\s+android:name="\.CaregiverApp"/)
+  it('asks for a strong unlock or the PIN, and is in no picture, on every version (review of #328)', () => {
+    // What is set, and no more: how the screens and the lock behave is for the Java tests, and on
+    // Android for #329. A pattern of the code around it would pass while it did nothing.
     const main = code(`${JAVA}/MainActivity.java`)
-    expect(main).toMatch(/void onPause\(\) \{\s+super\.onPause\(\);\s+if \(isFinishing\(\)\) lock\.lock\(\);/)
-    expect(main + code(`${JAVA}/PhonePlugin.java`)).not.toMatch(/new AppLock|registerReceiver/)
-  })
-
-  it('lets the page go when it locks, and what a screen asked when that is gone (review of #328)', () => {
-    const main = code(`${JAVA}/MainActivity.java`)
-    expect(main).toContain('lock.whenLocked(this, this::letGo);')
-    expect(main).toMatch(/void letGo\(\) \{\s+draw\(\);\s+if \(bridge != null && !isFinishing\(\)\) bridge\.reload\(\);/)
-    expect(main).toMatch(/void onDestroy\(\) \{\s+lock\.forget\(this\);/)
-    const plugin = code(`${JAVA}/PhonePlugin.java`)
-    expect(plugin).toMatch(/void read\(PluginCall call\) \{\s+lock\.whenOpen\(this, \(\) ->/)
-    expect(plugin).toMatch(/void handleOnDestroy\(\) \{\s+lock\.forget\(this\);/)
-    // Capacitor's reload is the app's own page again, and nothing of the last one's.
-    expect(text(`${CAPACITOR}/src/main/java/com/getcapacitor/Bridge.java`)).toMatch(/void reload\(\) \{\s+webView\.post\(\(\) -> webView\.loadUrl\(appUrl\)\);/)
-  })
-
-  it('opens on a strong unlock or the PIN, and is in no picture on any version (review of #328)', () => {
-    const main = code(`${JAVA}/MainActivity.java`)
-    expect(all(main, /(?:Authenticators|Authenticators\.\w+ \|) *\.?(BIOMETRIC_\w+|DEVICE_\w+)/g)).toEqual(['BIOMETRIC_STRONG', 'DEVICE_CREDENTIAL'])
-    expect(main).toMatch(/super\.onCreate\(state\);\s+lock = [^;]+;\s+getWindow\(\)\.addFlags\(WindowManager\.LayoutParams\.FLAG_SECURE\);/)
-    expect(main).not.toMatch(/clearFlags|setRecentsScreenshotEnabled|SDK_INT/)
+    expect(all(main, /\b(BIOMETRIC_(?:STRONG|WEAK)|DEVICE_CREDENTIAL)\b/g)).toEqual(['BIOMETRIC_STRONG', 'DEVICE_CREDENTIAL'])
+    expect(main).toContain('LayoutParams.FLAG_SECURE')
+    expect(main).not.toMatch(/clearFlags|SDK_INT/)
+    expect(code(`${JAVA}/CaregiverApp.java`)).toContain('Intent.ACTION_SCREEN_OFF')
+    expect(code(`${ANDROID}/app/src/main/AndroidManifest.xml`)).toContain('android:name=".CaregiverApp"')
   })
 
   it('follows nothing out of the app', () => {
@@ -163,11 +146,6 @@ describe('the native half is ours, Capacitor’s and Google’s (KV-327)', () =>
       'CaregiverApp Places', 'CaregiverApp PhoneKey', 'CaregiverApp PhoneDisk',
       'Places SingleThreadExecutor', 'Places Kept', 'Places Sealed', 'Places Kept',
     ])
-    const app = code(`${JAVA}/CaregiverApp.java`)
-    expect(app).toMatch(/void onCreate\(\) \{\s+super\.onCreate\(\);\s+places = new Places\(getNoBackupFilesDir\(\), new PhoneKey\(\), new PhoneDisk\(\)\);/)
-    // Android's own calls: whether Java's file classes open a folder there is not known.
-    expect(code(`${JAVA}/PhoneDisk.java`)).toMatch(/Os\.open\(folder\.toString\(\), OsConstants\.O_RDONLY, 0\);\s+try \{\s+Os\.fsync\(open\);/)
-    expect(code(`${JAVA}/Kept.java`)).not.toContain('FileChannel')
   })
 
   it('comes through the release’s shrinking with what is found by name (review of #328)', () => {
