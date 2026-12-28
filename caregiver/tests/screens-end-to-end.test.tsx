@@ -26,6 +26,9 @@ vi.mock('@kinvue/core/sync/protocol', async (real) => ({
   JOIN_POLL_MS: 20,
 }))
 
+/** With a space, which base64 never has: three letters alone turn up in sealed text by chance. */
+const NAME = 'My mum'
+
 let home: Household
 beforeEach(async () => {
   home = await household()
@@ -76,17 +79,18 @@ it('pairs, names someone, and shows their latest check-in as their own computer 
   const envelopes = await sealAll(home.sealer, viewer, messages)
   await home.client.postEnvelopes(envelopes.map(({ stream, sealed }) => ({ viewer: viewer.key, stream, sealed })))
 
-  type(/What you call them/, 'Mum')
+  type(/What you call them/, NAME)
   press('Save the name')
-  await screen.findByRole('region', { name: 'Mum' })
+  await screen.findByRole('region', { name: NAME })
   const shown = presentAll(records).get(records[8]!.id)
   expect(await screen.findByText(shown!.label)).toBeTruthy()
   expect(screen.getByText(shown!.summary)).toBeTruthy()
-  // The name stays here: neither what is kept in the open nor the relay has it.
-  expect(JSON.stringify([...kept.files.kept])).not.toContain('Mum')
+  // The name is kept in the phone's secure storage, and not beside the check-ins.
+  expect(kept.secrets.kept.get('shares')).toContain(NAME)
+  expect(JSON.stringify([...kept.files.kept])).not.toContain(NAME)
 
   expect((await home.client.endViewer(viewer.key))?.status).toBe(204)
   await act(async () => press('Ask for new check-ins'))
-  expect(await screen.findByText('Mum: sharing with this phone has ended.')).toBeTruthy()
+  expect(await screen.findByText(`${NAME}: sharing with this phone has ended.`)).toBeTruthy()
   expect(screen.queryByText(shown!.summary)).toBeNull()
 })
