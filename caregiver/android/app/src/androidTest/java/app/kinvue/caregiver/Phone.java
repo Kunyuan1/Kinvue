@@ -1,5 +1,7 @@
 package app.kinvue.caregiver;
 
+import static org.junit.Assert.assertFalse;
+
 import android.app.Activity;
 import android.app.Application;
 import android.app.Instrumentation;
@@ -29,6 +31,8 @@ final class Phone {
     /** The app's screen now, and whether it is the one in front. */
     static volatile MainActivity screen;
     static volatile boolean inFront;
+    /** Whether Android has put it away, which can be a while after another is in front. */
+    static volatile boolean putAway;
 
     static {
         ((Application) TEST.getTargetContext().getApplicationContext()).registerActivityLifecycleCallbacks(new Watch());
@@ -74,10 +78,11 @@ final class Phone {
         press("KEYCODE_WAKEUP");
         shell("wm dismiss-keyguard");
         SystemClock.sleep(500);
-        if (shell("dumpsys window").contains("mDreamingLockscreen=true") || locked()) {
+        if (locked()) {
             typePin();
             until("the phone is unlocked", () -> !locked());
         }
+        until("nothing is over the screen", () -> !focus().contains("NotificationShade"));
     }
 
     private static boolean locked() {
@@ -102,6 +107,16 @@ final class Phone {
             if (line.contains("mCurrentFocus")) found.append(line.trim()).append(' ');
         }
         return found.toString();
+    }
+
+    /** Says no to the prompt. The first Back may only put the keyboard away. */
+    static void refuse() throws Exception {
+        until("the phone asks", Phone::isAsking);
+        for (int i = 0; i < 4 && isAsking(); i++) {
+            press("KEYCODE_BACK");
+            SystemClock.sleep(1000);
+        }
+        assertFalse("still asking", isAsking());
     }
 
     static void unlock() throws Exception {
@@ -175,10 +190,14 @@ final class Phone {
         }
 
         @Override
-        public void onActivityStarted(Activity a) {}
+        public void onActivityStarted(Activity shown) {
+            if (shown == screen) putAway = false;
+        }
 
         @Override
-        public void onActivityStopped(Activity a) {}
+        public void onActivityStopped(Activity shown) {
+            if (shown == screen) putAway = true;
+        }
 
         @Override
         public void onActivitySaveInstanceState(Activity a, Bundle state) {}

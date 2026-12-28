@@ -1,6 +1,5 @@
 package app.kinvue.caregiver;
 
-import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
@@ -32,7 +31,7 @@ public class PageTest {
 
     @After
     public void closeIt() throws Exception {
-        if (Phone.isAsking()) Phone.press("KEYCODE_BACK");
+        if (Phone.isAsking()) Phone.refuse();
         Phone.closeTheApp();
     }
 
@@ -62,7 +61,7 @@ public class PageTest {
     @Test
     public void knowsItIsHiddenWhileLocked() throws Exception {
         Phone.until("the phone asks", Phone::isAsking);
-        assertEquals("\"hidden\"", Phone.inPage("document.visibilityState"));
+        Phone.until("the page is told it is hidden", () -> "\"hidden\"".equals(Phone.inPage("document.visibilityState")));
         Phone.unlock();
         Phone.until("the page is told it is seen", () -> "\"visible\"".equals(Phone.inPage("document.visibilityState")));
         Phone.onScreen(() -> {

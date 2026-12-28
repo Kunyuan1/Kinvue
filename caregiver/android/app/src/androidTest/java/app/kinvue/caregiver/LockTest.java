@@ -21,6 +21,10 @@ public class LockTest {
     @BeforeClass
     public static void setAPin() throws Exception {
         Phone.shell("locksettings set-pin " + Phone.PIN);
+        // Locked and unlocked with it once, so what a phone does as one is first set is over.
+        Phone.press("KEYCODE_SLEEP");
+        SystemClock.sleep(1000);
+        Phone.awake();
     }
 
     @AfterClass
@@ -37,7 +41,7 @@ public class LockTest {
     @After
     public void closeIt() throws Exception {
         Phone.awake();
-        if (Phone.isAsking()) Phone.press("KEYCODE_BACK");
+        if (Phone.isAsking()) Phone.refuse();
         Phone.closeTheApp();
     }
 
@@ -104,29 +108,23 @@ public class LockTest {
 
     @Test
     public void takesNoForAnAnswerUntilPressedOrLeft() throws Exception {
-        Phone.until("the phone asks", Phone::isAsking);
-        Phone.press("KEYCODE_BACK");
-        Phone.until("the prompt is gone", () -> !Phone.isAsking());
+        Phone.refuse();
         SystemClock.sleep(3000);
         assertFalse(Phone.isAsking());
         assertFalse(lock.isOpen());
         assertTrue(Phone.isCovered());
         Phone.onScreen(() -> Phone.screen.findViewById(R.id.unlock).performClick());
-        Phone.until("the phone asks as pressed", Phone::isAsking);
-        Phone.press("KEYCODE_BACK");
-        Phone.until("the prompt is gone", () -> !Phone.isAsking());
+        Phone.refuse();
 
         Phone.press("KEYCODE_HOME");
-        Phone.until("the app is behind", () -> !Phone.inFront);
+        Phone.until("the app is put away", () -> Phone.putAway);
         Phone.openTheApp();
         Phone.until("the phone asks on coming back", Phone::isAsking);
     }
 
     @Test
     public void uncoversAScreenDrawnAnewWhoeverWasAsked() throws Exception {
-        Phone.until("the phone asks", Phone::isAsking);
-        Phone.press("KEYCODE_BACK");
-        Phone.until("the prompt is gone", () -> !Phone.isAsking());
+        Phone.refuse();
         MainActivity was = drawnAnew();
         assertNotSame(was, Phone.screen);
         assertTrue(Phone.isCovered());

@@ -43,7 +43,7 @@ public class MainActivity extends BridgeActivity {
         // Opened from the start, and not drawn anew by Android, which hands back what it had: the
         // last screen was closed, though the app may have gone on running.
         if (state == null) lock.lock();
-        lock.watch(this, this::draw);
+        lock.watch(this, this::changed);
         // The page's own way back first, from a person's history to the list. A page that is locked
         // is not asked, and one that shows neither, as an old webview's, takes nothing.
         // Left to Android, Back puts the app behind the others and closes nothing, so it would come
@@ -63,6 +63,16 @@ public class MainActivity extends BridgeActivity {
                 }
             }
         );
+    }
+
+    /**
+     * It locked or opened. Once locked it is asked about afresh, and not only when Android says the
+     * screen was left, which it may not: opened again quickly, the app was never put away, and would
+     * stay covered with nothing asked (KV-329).
+     */
+    private void changed() {
+        if (!lock.isOpen()) question.left();
+        draw();
     }
 
     private void leave() {
