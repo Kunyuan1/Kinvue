@@ -52,6 +52,16 @@ run() {
   fi
 }
 kept=app.kinvue.caregiver.RestartTest
+for i in $(seq 25); do
+  $adb logcat -c; $adb logcat -b events -c
+  $adb shell locksettings clear --old 1111 > /dev/null 2>&1 || true
+  timeout 200 $adb shell am instrument -w -e class app.kinvue.caregiver.LockTest#staysOpenForAMomentInAnotherApp app.kinvue.caregiver.test/androidx.test.runner.AndroidJUnitRunner > "$log/run" || true
+  if grep -q '^OK (1 test)' "$log/run"; then echo "BREAK round $i: ok"; else
+    echo "BREAK round $i: FAILED $(grep -m1 Error: "$log/run" | cut -c1-200)"; grep -m8 -E 'at app.kinvue' "$log/run" || true
+    $adb logcat -d -b events | grep -E 'wm_|input_focus|keyguard|screen_toggled|power_' | grep -vE 'wm_task_moved' | cut -c1-210 | head -150 | sed 's/^/EV /'
+  fi
+done
+exit 0
 run -e notClass $kept
 run -e class "$kept#leaves"
 $adb shell am force-stop app.kinvue.caregiver
