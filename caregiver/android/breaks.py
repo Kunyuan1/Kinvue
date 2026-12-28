@@ -24,8 +24,7 @@ for name, f, old, new, test in B:
     if s.count(old) != 1:
         print(f'BREAK {name}: not applied ({s.count(old)})'); continue
     open(J + f, 'w').write(s.replace(old, new))
-    b = subprocess.run(['./gradlew', '--no-watch-fs', 'assembleDebug'], cwd=A, capture_output=True, text=True)
-    print(f'BREAK {name}: apk {whole} -> {sha()};', [l for l in b.stdout.splitlines() if 'compileDebugJava' in l or 'packageDebug' in l or 'actionable' in l])
+    b = subprocess.run(['./gradlew', '--no-watch-fs', 'assembleDebug'], cwd=A, capture_output=True, text=True, env={k: v for k, v in subprocess.os.environ.items() if k != 'ANDROID_AVD_HOME'})
     if b.returncode:
         print(f'BREAK {name}: did not build', b.stderr[-600:])
     else:
