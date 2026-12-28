@@ -1,3 +1,4 @@
+import { checkFormat } from '../session/format'
 import { checkShared, type SharedRecord } from '../share'
 
 /**
@@ -46,7 +47,11 @@ export const checkInMessage = (record: SharedRecord): string =>
 /** Why a message was held aside: in words, for the client to show. */
 export interface HeldAside {
   heldAside: string
+  /** Whether a newer version of the app may read it, which is what a caregiver can act on. */
+  newer: boolean
 }
+
+const aside = (heldAside: string, newer = false): HeldAside => ({ heldAside, newer })
 
 /**
  * A message's text as the viewer's device reads it: a check-in whose record `checkShared`
@@ -57,16 +62,22 @@ export function readMessage(text: string): CheckInMessage | HeldAside {
   try {
     parsed = JSON.parse(text)
   } catch {
-    return { heldAside: 'it is not a message' }
+    return aside('it is not a message')
   }
   if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
-    return { heldAside: 'it is not a message' }
+    return aside('it is not a message')
   }
   const { kind, record } = parsed as Record<string, unknown>
-  if (typeof kind !== 'string') return { heldAside: 'it does not say what kind of message it is' }
+  if (typeof kind !== 'string') return aside('it does not say what kind of message it is')
   // Said as JSON, so a kind holding a line break or quotes cannot pass as other words.
-  if (kind !== CHECK_IN) return { heldAside: `it is a kind this app does not read (${JSON.stringify(kind)})` }
+  if (kind !== CHECK_IN) {
+    return aside(`it is a kind this app does not read (${JSON.stringify(kind)})`, true)
+  }
   const why = checkShared(record)
-  if (why !== null) return { heldAside: `its check-in was not readable: ${why}` }
+  if (why !== null) {
+    const newer =
+      typeof record === 'object' && record !== null && checkFormat(record) === 'newer'
+    return aside(`its check-in was not readable: ${why}`, newer)
+  }
   return { kind: CHECK_IN, record: record as SharedRecord }
 }

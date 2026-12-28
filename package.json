@@ -5,6 +5,7 @@
   "description": "A daily check-in that tells a caregiver when an older adult's day looks different from their own baseline.",
   "workspaces": [
     "core",
+    "ui",
     "app",
     "relay",
     "caregiver"
@@ -18,7 +19,7 @@
     "preview": "npm run preview -w app",
     "dist": "npm run dist -w app",
     "relay": "npm run build -w relay && npm run start -w relay",
-    "typecheck": "tsc -p core && tsc -p app && tsc -p relay && tsc -p caregiver && tsc -p caregiver/tests && tsc -p .",
+    "typecheck": "tsc -p core && tsc -p ui && tsc -p app && tsc -p relay && tsc -p caregiver && tsc -p caregiver/dev && tsc -p caregiver/tests && tsc -p ui/tests && tsc -p .",
     "lint": "eslint . --max-warnings=0",
     "test": "vitest run",
     "test:watch": "vitest"

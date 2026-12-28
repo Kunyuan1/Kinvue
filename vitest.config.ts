@@ -12,7 +12,7 @@ import { defineConfig } from 'vitest/config'
 // The app's default is node too. The screens are the one thing it cannot
 // reach, and the failure copy is user-facing output rather than a detail — so
 // an app `.tsx` test may opt itself into jsdom with a `@vitest-environment`
-// docblock.
+// docblock, as the shared components' and the caregiver client's may.
 // The same pattern in every project, `.tsx` included, so no test file is left that no
 // project collects (review of #214). A `.tsx` test under core/ still runs in node, and
 // the lint rule refuses React there, so it could not render anything.
@@ -25,6 +25,14 @@ export default defineConfig({
         test: {
           name: 'core',
           root: resolve(__dirname, 'core'),
+          environment: 'node',
+          include: TESTS,
+        },
+      },
+      {
+        test: {
+          name: 'ui',
+          root: resolve(__dirname, 'ui'),
           environment: 'node',
           include: TESTS,
         },

@@ -27,9 +27,13 @@ const bundle = (contents: string) =>
 
 const REACHED = [
   'core/baseline/index.ts',
+  'core/scoring/index.ts',
+  'core/scoring/rules.ts',
+  'core/session/answers.ts',
   'core/session/check.ts',
   'core/session/format.ts',
   'core/session/people.ts',
+  'core/session/time.ts',
   'core/session/usable.ts',
   'core/share/index.ts',
   'core/sync/envelope.ts',
@@ -41,21 +45,27 @@ const REACHED = [
 let inputs: Metafile['inputs']
 let code: string
 beforeAll(async () => {
-  const built = await bundle("export * from './phone'\nexport * from './crypto'")
+  const built = await bundle(
+    "export * from './phone'\nexport * from './crypto'\nexport { default } from './screens/App'",
+  )
   inputs = built.metafile.inputs
   code = built.outputFiles[0]?.text ?? ''
 }, 30_000)
 
 describe('the client in a webview (KV-315)', () => {
-  it('reaches no Node module, and nothing of the other two ends', () => {
+  it('reaches no Node module, nothing of the other two ends, and not the stand-in shell', () => {
     // Left outside the bundle is a module nobody would find on the phone; `(disabled)` is
     // esbuild's word for one a package told browsers to leave empty.
     const outside = Object.values(inputs).flatMap((i) => i.imports.filter((m) => m.external === true))
     expect(outside.map((m) => m.path)).toEqual([])
     const files = Object.keys(inputs)
-    expect(files.filter((f) => /^(app|relay)\//.test(f) || f.includes('node:'))).toEqual([])
+    expect(files.filter((f) => /^(app|relay|caregiver\/dev)\//.test(f) || f.includes('node:'))).toEqual([])
     const packages = files.flatMap((f) => /^node_modules\/([^/]+)/.exec(f)?.[1] ?? [])
-    expect([...new Set(packages)].sort()).toEqual(['libsodium', 'libsodium-wrappers'])
+    expect([...new Set(packages)].sort()).toEqual([
+      'libsodium',
+      'libsodium-wrappers',
+      'react',
+    ])
   })
 
   it('reaches these modules of core/, and never the test vectors', () => {

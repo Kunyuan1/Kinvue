@@ -19,6 +19,7 @@
   },
   "devDependencies": {
     "@kinvue/core": "*",
+    "@kinvue/ui": "*",
     "@swc/core": "^1.16.2",
     "@tailwindcss/vite": "^4.3.3",
     "@testing-library/dom": "^10.4.2",

@@ -1,12 +1,12 @@
 {
   // A webview, not Node (KV-34): the DOM's types and none of Node's, so `Buffer`,
   // `process` or a `node:` import fails here, one reached through core included. The tests
-  // run on Node, and have a tsconfig of their own.
+  // run on Node, and have a tsconfig of their own, as the stand-in shell in dev/ has.
   "extends": "../tsconfig.base.json",
   "compilerOptions": {
     "lib": ["ES2023", "DOM", "DOM.Iterable"],
     "types": []
   },
   "include": ["**/*.ts", "**/*.tsx"],
-  "exclude": ["node_modules", "tests"]
+  "exclude": ["node_modules", "tests", "dev"]
 }

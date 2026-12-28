@@ -1784,7 +1784,7 @@ contrast, focus and what is read aloud decide whether the check-in happens at al
   made a button read as text; they have `--color-control` (3:1 or more). The amber of
   `--color-elevated`, the one colour that carries meaning, is over 10:1, and *Finish* at
   half opacity while it says *Saving…* still clears 4.5:1. The tests read the numbers out
-  of `styles.css`, so a token changed later is measured, not trusted.
+  of `ui/theme.css`, so a token changed later is measured, not trusted.
 - **Never colour alone.** A card's verdict is a word as well as a colour (unchanged, and
   kept). A chosen answer was its outline and a heavier weight; it now carries a tick as
   well, and says `aria-pressed` to a screen reader.
@@ -1897,7 +1897,7 @@ are cheap to honour today and expensive to retrofit once real check-ins exist.
   exports map ends in `"./*"`. With one consumer that describes the filesystem rather
   than a surface anyone chose, and it cannot keep a module internal. Naming what the
   relay may import is #39's to decide when it imports anything, and the caregiver
-  client's is #42's, whose first part reaches ten modules and pins which (KV-315); each
+  client's is #42's, which reaches fourteen modules and pins which (KV-315, KV-318); each
   narrows the map, so that widening it afterwards is a change someone has to make on
   purpose, as a new route past KV-15 is (review of #214).
 - **`core/session/store.ts` and `protect.ts` stay in `core/`** (KV-38). They are the two
@@ -3043,7 +3043,7 @@ native** apps reuse nothing and mean two codebases.
   the scope, behind its tripwires 1 and 2.)
 - **A webview**, less native in feel than React Native.
 - When the repo is split (#38), the shared components move to a `ui` package beside
-  `core`: `core`, `ui`, the desktop app, the caregiver app, and the relay.
+  `core`: `core`, `ui`, the desktop app, the caregiver app, and the relay. **Done** (KV-318).
 
 **The receiving half, with no screens (KV-315).** Built 2026-12-27, the first part of #42, as
 the workspace `caregiver/`. It is everything the phone does that a mistake in would lose a
@@ -3110,11 +3110,61 @@ and survives the app being killed; the Keychain or Keystore behind `secrets`, le
 the phone's backups, which is what keeps a backup of `files` unreadable (T12); a page
 served as a secure context, without which WebCrypto is absent; and a native `fetch`,
 because the relay grants no web origin anything, which keeps `redirect: 'error'` and the
-time limit. *Left to the screens*: the words for what is held aside and for each trouble,
-how often to ask, and asking every `JOIN_POLL_MS` while a pairing is open.
+time limit. *Left to the screens*, and built with them (KV-318): the words for what is held aside
+and for each trouble, how often to ask, and asking every `JOIN_POLL_MS` while a pairing is
+open.
 
 *Seen outside the tests:* the bundled client matched every vector, and spoke to a server, in
 Chromium 152 with no Node in the page. No iPhone or Android webview has run it.
+
+**The first screens (KV-318).** Built 2026-12-27, the second part of #42: pairing, and the
+latest check-ins of each person followed. History, trends, and a view made for many people
+are the next. In `caregiver/screens/`, over the client above and nothing else.
+
+- **The card is the dashboard's own**, moved with the chart, the boundary and the colours to
+  `ui/`, which may import neither app. Lint holds that, and the dashboard's built stylesheet
+  was byte for byte the same after the move. Tailwind finds classes only below the page's own
+  folder, so each app names `ui/` for it, and a test holds both to it: without that line
+  the cards would lose their styling with every test of the screens still passing.
+- **It says what was sent, and never scores it again** (KV-32). `present` compares a stored
+  verdict with what today's rules say, which a viewer cannot: its history starts where
+  sharing did. `presentAsSent` composes the same words from the facts the record carries,
+  and in place of that comparison says "decided by rules that have since changed" when they
+  have, as far as this app knows. Never "today's rules" (review of #319): a phone updated
+  before the check-in computer is sent verdicts that computer's own rules gave that morning.
+  Only when a *verdict* could have moved: version 2 changed words alone, so
+  `VERDICTS_MOVED_IN` is set apart from `RULES_VERSION`, and a second fingerprint fails if a
+  verdict moves without it. A check-in from rules newer than the app keeps its own words;
+  its notes on what was never compared, for which no words are sent, are still composed.
+- **The caregiver names the person, on the phone.** A name never leaves the check-in device
+  (KV-32), so the phone asks for one, says it stays there, and refuses one already used. It
+  is kept with the share's keys, and outlives the share only until its "sharing has ended"
+  is taken off the list: with two people followed, that line has to say whose. Until named,
+  a share says when it was paired, so two left unnamed can be told apart. Ended, it says no
+  date (KV-31), so two that ended unnamed read the same.
+- **What is wrong is said beside the cards, never instead of them** (T13). Each way a
+  delivery stops, each answer that is not a mailbox, and what is held aside has words of its
+  own, saying that what is shown may not be the latest. None gives a cause this phone does
+  not know. A message a newer app could read is told from one nothing could, so nobody is
+  sent to an update that would not help.
+- **A card that is not from today says so**, by the person's day and not the phone's, or
+  yesterday's "looks normal" reads as this morning's. That it is *missing* is #44's to say.
+- **It asks on opening, on coming back to the app, every five minutes while shown, and when
+  asked to.** Never while hidden (review of #319): a check-in fetched at 3 in the morning by an
+  app nobody was looking at would be shown to the person as fetched then. Asking an empty
+  mailbox hands nothing over, so that adds nothing to those times (KV-311).
+- **An ended share is read once when it is drawn**, which is what deletes check-ins left by
+  an app killed between marking the end and deleting them (T12, review of #319).
+- **"Follow someone else" goes back to a pairing still open**, where it can be stopped: only
+  one may be, and a form refused for it has no way to.
+- **A shell stood in for by a browser** (`caregiver/dev/`), to try the screens before #179.
+  It keeps the phone's keys in `localStorage`, so lint refuses to let anything import it and
+  the bundle test fails if it is reached.
+
+*Seen outside the tests:* at a phone's size in Chromium, over the real relay and the check-in
+device's own code: paired by code, named, a day's check-in with every rule that fired, the
+relay gone, and the share ended, which left nothing in storage but its id and the name. Not
+on a phone, and not with a screen reader.
 
 ### What a record carries on its own (KV-30)
 
@@ -3132,7 +3182,8 @@ code that wrote it. What #30 asked, and what was decided:
   #182): it never rescores (KV-32), and it knows whose a record is from the share it came
   in, not from the record. So a viewer holds just that record aside and shows the rest,
   saying a check-in needs a newer version of the app; refusing everything there would cost
-  a caregiver every person they look after and protect nothing. How it says so is #42's.
+  a caregiver every person they look after and protect nothing. The phone says so, and says
+  it only of one a newer app could read (KV-318).
   An entry the device cannot read at all — not a record, or a format that is not one — is
   refused the same way as a newer one, with no offer to set the history aside
   (`UnrecognisedRecordError`): the file is as intact, and archiving a baseline over one
@@ -4032,7 +4083,7 @@ to check a card against. Integrity is protected as deliberately as confidentiali
 | T10 | **The SDK's own traffic reveals the routine:** the licence meter carries each session's times and per-metric datapoint counts to the vendor, today, whatever Kinvue builds | The SDK vendor; whoever breaches it | Not mitigable in the app: a capture cannot run without it (KV-65). Established from the runtime's own schema, not by decrypting the traffic; *when* each report is sent is only partly known, but a report carrying the session's times says when the check-in happened whenever it arrives. `README.md` says so. Under KV-19 each household registers its own key, so the meter arrives under that household's registration rather than pooled under a developer's: the vendor can tie the routine to a named account (review of #192). Under KV-35's scope the vendor's terms are the household's own, accepted by whoever registered; the person measured is someone else, and no screen tells them what the meter reports — telling them at the device is owed, and not yet built. | #19, #35 | **Accepted, disclosed in the docs only; telling the person measured is open (KV-35)** |
 | T11 | The pain note, the most personal field, reaches people the person did not mean it for | Any viewer | Off by default; turned on per viewer by the person; the note field says who will read it as they type (KV-32). The grant is kept with each viewer on the device, sealed, and read by `toShared` from there (KV-286). What is sent is `toShared`'s output and nothing else, made for each viewer from the grant kept with them, when the check-in is given to their stream (`shareSince`, `sharingWith`, KV-302). | #31, #37, #40, #286, #302 | Decided; the grant's keeping built (KV-286), and what is sent read from it (KV-302) |
 | T12 | Data the person deleted, or withdrew, survives elsewhere | Any copy holder | Deletion travels as a tombstone; a revoked viewer's app deletes its copy on next contact, and one that never reconnects keeps it — a limit; partial deletion is tested as a flow because it looks like success. **Since KV-304, a check-in deleted here reaches a viewer anyway once it was handed to the relay:** one deleted before it was ever offered is taken out of what waits, and the entries after it numbered again, so the phone never learns of it; one already offered is not changed, since the phone may hold it, and reaches it. Most are offered within seconds of being saved, so this mostly covers a deletion while the relay could not be reached. Sending the deletion after it is #45's tombstone, as an appended message. **What an offered one leaves here** (review of #309): its entry in `outbox.json` keeps the check-in's message text itself (`record`) beside its seal, until that viewer's phone acknowledges it or the viewer is removed, with no time limit. A phone that never collects (T5), or a viewer who fetches without acknowledging (T1), keeps a deleted check-in's contents on this computer for as long as the share lasts. Check-ins set aside by starting a new history (KV-98) go the same way. This copy is T7's: sealed under the operating system's key, and brought back with the rest by a same-account rollback. | #21, #45, #175, #179, #304, #315, #317 | Decided (KV-21: a tombstone wins over a copy coming back through restore or sync); #21, #45 to build; revocation built at the device and the relay (KV-300) and on the phone (KV-315), which deletes on the relay's word and its body, never on a bare 410 — **Gap → #317**: that word signed by the check-in device. A copy of the phone's files in a cloud backup is sealed under a key the ending deletes (KV-315), which rests on #179 keeping that key out of the backup; a check-in deleted after it was handed to the relay still reaches the phone, until #45 (KV-304). A rollback of the store file restores records and tombstones together — T7's limit |
-| T13 | **A delivered card is altered, fabricated, replayed or dropped**, so a viewer reads a day that did not happen, or misses one that did | The relay; a network attacker; whoever breaches the relay | A per-viewer envelope — viewer id, stream number, previous envelope's hash, record — signed by the check-in device (Ed25519) and verified on the viewer's device before it is shown, so drops, renumbering, replays and reordering show, and a gap is shown as one (with #44); the pairing code derived from all four public keys; the daily summary composed from verified records only (KV-33). **Rests on the check-in device's signing key**, which is protected only as T7's data is: malware running as the person can sign forgeries. **Kept (KV-231):** in the main process, encrypted with `safeStorage`, never in an export; sharing is not offered where the operating system holds no key. **Read only from a seal made under the operating system's own key** (KV-288): a keys file sealed under a fixed key, as Linux's `basic_text` seals, could have been written by anyone who can write to the folder, so it is refused rather than signed with. The pairing commits before it reveals (KV-276), so its six-digit code leaves a relay in the middle one guess in a million per pairing; each further guess costs a pairing the household opens. A miss shows as two codes that differ, or as a pairing that stalls once the viewer could show its code. The device's pairing closes a stall, or a reveal that does not match its commitment, by itself (KV-283); codes that differ it closes when the person says so, since only the person compares them (T18). #40's screen says each (review of #279), in the words main's pairing gives (KV-298). **The chain is now made** (KV-302, KV-304): each viewer's stream numbered and linked from `FIRST_LINK`, and nothing once handed to the relay changed again, so a phone that fetched an envelope without acknowledging it is never sent a different one at that number. One waiting 13 days is sealed again so the relay does not drop it: the signed text — viewer, number, link and record — is byte for byte the same, and Ed25519 signs deterministically, so the signature is too; only the sealed bytes around them are new. So **#42 must take a second delivery at a number it already holds, whose signed text and signature are byte-identical to the one it holds, as the same envelope**, and anything else at that number as tampering. It compares bytes, never parsed fields, which could call a reordered field the same or a true reseal different (review of #309). **The phone does** (KV-315): it keeps the signed text and signature themselves, and checks each envelope — opened, signed, its own key and number, linked — before keeping it and before acknowledging it. It stops at the first that fails, naming what failed, and what it holds is checked again each time it is read. The relay can always withhold — a limit. It can also say falsely that sharing ended, on which the phone deletes its copies and has to be paired again: **Gap → #317**, the ending signed by the check-in device. It cannot make the phone show anything the device did not sign. | #33, #39, #40, #42, #43, #175, #231, #276, #280, #288, #302, #304, #315, #317 | Decided; the device's key built (KV-280, KV-288), the chain it signs (KV-302, KV-304), and the phone's checks (KV-315); rests on #175; #42's screens to say what failed; **Gap → #317**: a false ending |
+| T13 | **A delivered card is altered, fabricated, replayed or dropped**, so a viewer reads a day that did not happen, or misses one that did | The relay; a network attacker; whoever breaches the relay | A per-viewer envelope — viewer id, stream number, previous envelope's hash, record — signed by the check-in device (Ed25519) and verified on the viewer's device before it is shown, so drops, renumbering, replays and reordering show, and a gap is shown as one (with #44); the pairing code derived from all four public keys; the daily summary composed from verified records only (KV-33). **Rests on the check-in device's signing key**, which is protected only as T7's data is: malware running as the person can sign forgeries. **Kept (KV-231):** in the main process, encrypted with `safeStorage`, never in an export; sharing is not offered where the operating system holds no key. **Read only from a seal made under the operating system's own key** (KV-288): a keys file sealed under a fixed key, as Linux's `basic_text` seals, could have been written by anyone who can write to the folder, so it is refused rather than signed with. The pairing commits before it reveals (KV-276), so its six-digit code leaves a relay in the middle one guess in a million per pairing; each further guess costs a pairing the household opens. A miss shows as two codes that differ, or as a pairing that stalls once the viewer could show its code. The device's pairing closes a stall, or a reveal that does not match its commitment, by itself (KV-283); codes that differ it closes when the person says so, since only the person compares them (T18). #40's screen says each (review of #279), in the words main's pairing gives (KV-298). **The chain is now made** (KV-302, KV-304): each viewer's stream numbered and linked from `FIRST_LINK`, and nothing once handed to the relay changed again, so a phone that fetched an envelope without acknowledging it is never sent a different one at that number. One waiting 13 days is sealed again so the relay does not drop it: the signed text — viewer, number, link and record — is byte for byte the same, and Ed25519 signs deterministically, so the signature is too; only the sealed bytes around them are new. So **#42 must take a second delivery at a number it already holds, whose signed text and signature are byte-identical to the one it holds, as the same envelope**, and anything else at that number as tampering. It compares bytes, never parsed fields, which could call a reordered field the same or a true reseal different (review of #309). **The phone does** (KV-315): it keeps the signed text and signature themselves, and checks each envelope — opened, signed, its own key and number, linked — before keeping it and before acknowledging it. It stops at the first that fails, naming what failed, and what it holds is checked again each time it is read. The relay can always withhold — a limit. It can also say falsely that sharing ended, on which the phone deletes its copies and has to be paired again: **Gap → #317**, the ending signed by the check-in device. It cannot make the phone show anything the device did not sign. | #33, #39, #40, #42, #43, #175, #231, #276, #280, #288, #302, #304, #315, #317, #318 | Decided; the device's key built (KV-280, KV-288), the chain it signs (KV-302, KV-304), and the phone's checks (KV-315); rests on #175; the screens say what failed (KV-318); **Gap → #317**: a false ending |
 | T14 | **The check-in device is lost, broken, wiped or replaced**, and with it every share's authority: nothing can be revoked, and the person cannot see who still holds their check-ins | Accident; theft | A printed recovery card that can see who has access and end every share, never approve anyone new; using it is delayed 72 hours and announced to every viewer, and can be cancelled from the check-in device if it still exists, so a card misused to cut the person off alerts every caregiver instead of silencing them (KV-33). A replacement device starts fresh, each viewer approved again at it. **When the operating system's key is gone and the device is not** (KV-292), it is worse than a lost device, which a replacement starts fresh from. The device's keys are sealed with that key (KV-280) and read only under it (KV-288), so after a password reset that loses it — the case KV-175's history already says can leave a file readable nowhere — or on a profile copied to another computer, the keys file will not open. Then: no share can be ended from that device; nothing can sign, so its check-ins stop reaching viewers, who see a gap (#44); the recovery card is the way to end the shares. And it cannot start fresh either: the keys, the list of viewers, the relay's address and the outbox are each kept rather than replaced when they will not open (KV-280, KV-286, KV-290, KV-302), sharing says so and offers no set-up while the keys will not open (KV-290), and the relay still has a check-in device enrolled, under a key nobody holds, so new keys could not enrol there (T17). Today the way back is deleting those files by hand and starting the relay again. **A start-again step** that sets the unreadable files aside, and says what it means at the relay, is not built: **Gap → #40**. **The history is recovered only if it was exported:** a restored export brings back the history and its baseline as of that export (KV-21); without one it goes with the device — a backup of the encrypted file cannot be read under another account or on another machine (KV-175) — and the baseline restarts from zero. | #33, #40, #45, #21, #302 | Decided; #40, #45 to build; history loss a limit, unless exported (KV-21); the operating system's key lost, with no way to start again on that device: **Gap → #40** (KV-292) |
 | T15 | **The SmartSpectra API key at rest.** In development it is plain text in `.env`, beside `sessions.json`; an installed copy keeps the household's own key in `userData`, beside the history (KV-19). A stolen key means vendor account abuse and billing, and reaches the metered record of when check-ins happen (T10) | The same actors as T7 | **Built (KV-19):** a packaged install never carries a key, and ignores `SMARTSPECTRA_API_KEY` in its environment; the household's own is asked for on first run and held encrypted with the operating system's key, as the history is (KV-175), and kept unencrypted, said so, where there is no key store. | #19, #175 | Done (KV-19): the household's key, sealed; the vendor can tie the meter to it (T10) |
 | T16 | **An exported history, read where it was put.** A complete, identified physiological history in plain JSON, copied by the person to a USB stick, a synced folder or an email (KV-21) — outside `userData`, so outside even T7's account boundary | Whoever finds or receives the file; the services it passes through | The screen that makes an export says it is the whole history, unprotected, and that it should be kept as carefully as the device. Restoring never deletes, so a file altered on its way can add check-ins, which are checked, but cannot remove any (review of #185). **Decided (KV-175):** an optional passphrase (scrypt, then AES-256-GCM), the container keeping its `kind` with its `version` raised, so a build that knows no protection says the file is newer. **Built** (KV-175): exporting asks first; a plain export's screen still says it is unprotected. | #21, #175 | Done (KV-175): an optional passphrase. A plain export remains a limit, said on its screen |
@@ -4073,8 +4124,8 @@ code on two screens can.
   sharing screen (#40; #36's T2).
 - **No caregiver app yet.** The check-in device now pairs phones and sends them its
   check-ins through the household's relay (#40, #41), and the code that receives and
-  checks them on a phone is built (KV-315), but there is no app around it to install:
-  until #42's screens and #179's shell, the caregiver still has to be at the same machine
+  checks them on a phone is built (KV-315), with its first screens (KV-318), but there is
+  no app around them to install: until #179's shell, the caregiver still has to be at the same machine
   as the camera, which is precisely backwards for the family-member-at-a-distance case the
   product is for. Remote access renegotiates the privacy guarantees, which is why it is
   planned deliberately above, and why the threat model is revisited before each half ships

@@ -20,12 +20,12 @@ import { expectPersonSized } from './person-sized'
  * are the decision recorded in `components/person.ts`.
  */
 
-const STYLES = readFileSync(join(__dirname, '../renderer/styles.css'), 'utf-8')
+const STYLES = readFileSync(join(__dirname, '../../ui/theme.css'), 'utf-8')
 
-/** A theme token's value, read out of `styles.css` so the test checks what ships. */
+/** A theme token's value, read out of `ui/theme.css` so the test checks what ships. */
 const token = (name: string): string => {
   const value = new RegExp(`--color-${name}:\\s*(#[0-9a-fA-F]{6});`).exec(STYLES)?.[1]
-  if (value === undefined) throw new Error(`no --color-${name} in styles.css`)
+  if (value === undefined) throw new Error(`no --color-${name} in ui/theme.css`)
   return value
 }
 

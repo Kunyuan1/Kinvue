@@ -1,0 +1,11 @@
+{
+  // Drawn in the desktop app's window and in a phone's webview (KV-34): the DOM's types and
+  // none of Node's, as in caregiver/tsconfig.json.
+  "extends": "../tsconfig.base.json",
+  "compilerOptions": {
+    "lib": ["ES2023", "DOM", "DOM.Iterable"],
+    "types": []
+  },
+  "include": ["**/*.ts", "**/*.tsx"],
+  "exclude": ["node_modules", "tests"]
+}
