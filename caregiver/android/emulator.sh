@@ -56,5 +56,4 @@ run -e notClass $kept
 run -e class "$kept#leaves"
 $adb shell am force-stop app.kinvue.caregiver
 run -e class "$kept#finds"
-unset ANDROID_AVD_HOME; python3 caregiver/android/breaks.py
 exit $failed

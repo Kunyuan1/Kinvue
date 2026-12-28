@@ -434,7 +434,8 @@ caregiver/               `@kinvue/caregiver`: the caregiver's client (#42), for 
   shell/                 the page of the phone's app: the client over the phone's own
                          storage and requests, and the build that packs it (KV-327)
   android/               the Android app around that page: what it keeps, the lock, the
-                         requests to the relay, and nothing from a backup (KV-327)
+                         requests to the relay, and nothing from a backup (KV-327).
+                         `emulator.sh` runs its tests on an emulator (KV-329)
   dev/                   those screens in a browser on this computer, for trying them. It
                          keeps keys where a page's scripts can read them: never shipped
   tests/                 against the real relay and the check-in device's own code, and
@@ -568,14 +569,26 @@ caregiver\android\gradlew.bat -p caregiver\android installDebug
 
 A debug build may reach a relay on this computer, at `http://127.0.0.1:8787`, once
 `adb reverse tcp:8787 tcp:8787` has pointed the phone's own port at it. A release speaks
-HTTPS alone. The app is not signed for release and is in no store: both are #179's.
+HTTPS alone.
+
+Its tests on Android (`caregiver/android/app/src/androidTest`) run in CI. To run them on an
+emulator of your own:
+
+```powershell
+caregiver\android\gradlew.bat -p caregiver\android connectedDebugAndroidTest
+```
+
+They set a PIN of 1111, take it off again, and remove the app and what it kept when they are done.
+So not on a phone somebody uses.
+
+The app is not signed for release and is in no store: both are #179's.
 
 ### The relay (KV-39)
 
 The household's own relay, for remote access (Phase 5). The desktop app pairs phones
 through it (#40) and posts each one its check-ins, sealed so only that phone can open them
-(#41). The Android app that collects them has yet to run on a phone (KV-327, #179), so
-running one now is for trying it; what it is sent is under *Privacy*.
+(#41). The Android app that collects them has run on an emulator and not on a phone
+(KV-329, #179), so running one now is for trying it; what it is sent is under *Privacy*.
 
 To try it in a checkout, which builds it and then runs it:
 
@@ -1018,7 +1031,8 @@ a push to it (KV-54).
 - **PRs** use the template (`.github/pull_request_template.md`). One ticket ≈ one PR.
 - **CI** (`.github/workflows/ci.yml`) runs on every PR: lint, typecheck, test, build,
   and the caregiver's Android app compiled, its Java tested, and what it asks for and lets
-  in compared with `caregiver/android/app/merged.txt` (KV-327).
+  in compared with `caregiver/android/app/merged.txt` (KV-327). The app also runs on two
+  emulators, Android 11 and 17, with its tests beside it (KV-329).
 - **Dependabot** (`.github/dependabot.yml`) opens dependency PRs — weekly for npm, with
   minor and patch bumps grouped into one. They are the one exception to the ticket,
   branch-naming and PR-title rules: no KV number and no `Closes` line. Major versions,

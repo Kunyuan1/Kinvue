@@ -109,12 +109,11 @@ public class MainActivity extends BridgeActivity {
 
     /**
      * The page is taken out of sight, not only covered, so a screen reader does not find it under
-     * the lock and it knows it is hidden, and asks the relay for nothing. Pausing it
-     * is what tells it: one only taken out of sight took itself to be seen, and went on asking
-     * (KV-329). It stops nothing under way. It is not loaded afresh:
-     * the key to what is kept is not tied to the unlock, so whoever could read this page's memory
-     * could open the files too, and somebody typing would lose it to a dark screen for nothing
-     * (review of #328).
+     * the lock and it knows it is hidden, and asks the relay for nothing. Pausing it is what tells
+     * it: one only taken out of sight took itself to be seen, and went on asking (KV-329). That
+     * stops nothing under way. It is not loaded afresh: the key to what is kept is not tied to the
+     * unlock, so whoever could read this page's memory could open the files too, and somebody
+     * typing would lose it to a dark screen for nothing (review of #328).
      */
     private void draw() {
         boolean open = lock.isOpen();

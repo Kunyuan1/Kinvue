@@ -3120,7 +3120,7 @@ Chromium 152 with no Node in the page. No iPhone or Android webview has run it.
 
 **The Android app (KV-327).** Written 2026-12-28, the first part of #179: Capacitor around the
 client and its screens, in `caregiver/shell/` (the page) and `caregiver/android/` (the rest).
-**It has not run on a phone or an emulator.** What has been checked is under *Tested*, below.
+**It has run on an emulator, and not on a phone.** What has been checked is under *Tested*, below.
 
 - **One plugin, and it is ours.** Everything the client left to its shell — storage, the phone's
   own unlock, a request to the relay — is in Android itself, so `PhonePlugin.java` asks it
@@ -3166,16 +3166,18 @@ client and its screens, in `caregiver/shell/` (the page) and `caregiver/android/
   another app, because a pairing's code is read out over a call on this same phone. It locks at
   once when the screen goes dark, when Back leaves the app, and when the app is opened from the
   start though it had gone on running (reviews of #328). While it is locked the page is covered and
-  out of sight, so a screen reader does not find it and it asks the relay for nothing, and **what
-  it asks to read from the phone waits**. Writes, removals and requests do not, so a change to what
+  out of sight, so a screen reader does not find it, and paused, which is how it knows it is hidden
+  and asks the relay for nothing (KV-329), and **what it asks to read from the phone waits**. Writes, removals and requests do not, so a change to what
   is kept that had read it before the lock closed is finished, and one that had not waits. On a
   phone with no screen lock the app does not open, and says to set one.
 - **Locking does not take back what the page has read.** It holds that, out of sight, until Android
   closes the app. Loading the page afresh each time was built and taken out (reviews of #328): the
   key to what is kept is not tied to the unlock (*Limits*), so whoever could read the page's memory
   could open the files as well, and it cost anybody typing what they had typed.
-- **Back always leaves the app**, from a person's history too. The screens have a way back of
-  their own, and the phone's is not joined to it yet.
+- **Back is the page's first** (KV-329). From a person's history, or a form that has a way back, it
+  goes to the list, as the button there does; from the list it locks the app and leaves. The phone
+  asks the page by an event the page may take, and an old webview's page takes nothing. A page
+  that has stopped answering cannot be left by Back, only by Home, which locks after the minute.
 - **No screenshots, on any version** (review of #328). The app is blank in the list of recent apps,
   in a screenshot, in a recording and when the screen is cast. A picture goes where the phone's
   photos are backed up to, and stays there when the check-in it shows is deleted (T12), which the
@@ -3206,16 +3208,29 @@ first. What code in the page cannot do is ask for the kept files at an address: 
 page files from a list of folders, which leaves out the one Android never backs up, and the page's
 policy lets it ask for nothing at all.
 
-*Tested:* the Java that needs no Android, by its own tests; the page's half over the real relay;
-and the built page in desktop Chromium with a stand-in for the Java, where it made its keys and
-signed under its own policy, and nothing was blocked. The parts that do need Android are compiled
-in CI and run nowhere yet, and the ones that do not were tested on a computer's Java, whose files
-and HTTP are not Android's. Running them on an emulator in CI is KV-329. *Not seen:* the lock, the Keystore, the hidden page,
-and what a webview does with any of it. They wait for an emulator, and then a phone, and with
-them: the **release** build opening, since only that one is shrunk; a folder reaching the disk,
-without which nothing is kept at all; the lock closing on Back, and a refused unlock staying
-refused; Capacitor's script arriving under the page's policy; coming
-back from setting a screen lock; and how long a full mailbox takes. That is about 1.5 MB of
+*Tested:* the Java that needs no Android, on a computer; the page's half over the real relay; and
+the built page in desktop Chromium with a stand-in for the Java. **And on Android, on an emulator
+in CI** (KV-329), at 11 and at 17, the oldest the app takes and the one it is built for:
+
+- **What is kept** reaches the disk by `PhoneDisk` and is read back, by the app that wrote it and by
+  the next one after it has ended. The Keystore makes the key, and does not hand it out.
+- **`RelayRequest` on the phone's own HTTP**: a signed request is sent once though its connection
+  drops, no redirect is followed, no cookie comes back, and it can be stopped.
+- **The lock**: it opens on the PIN, typed into Android's own prompt, and stays open for a moment in
+  another app. Back, the screen going dark, in front or behind, and a start from the beginning lock
+  it. A refusal stays one until pressed or left, a screen drawn anew is uncovered by an unlock it
+  did not ask for, and a phone with no screen lock is told so, and asked once it has one.
+- **The page**, at 17: it is drawn under its own policy with Capacitor's script beside it, and reads
+  what is kept once unlocked and not before. At 11, whose webview is too old, it says that instead.
+
+*What running it found.* **A locked page did not know it was hidden**, so with the phone's screen on
+it would have gone on asking the relay behind the lock. Taking a webview out of sight tells its
+page nothing; pausing it does, and stops nothing under way. And the app opened again quickly after
+Back stayed covered and did not ask for the unlock, since Android had not yet put it away.
+
+*Not seen:* a phone, rather than an emulator; a fingerprint or a face, since only the PIN is given;
+a screen reader; the **release** build opening, since only that one is shrunk, and the tests run
+beside a debug one; and how long a full mailbox takes. That is about 1.5 MB of
 check-ins and up to 17 MB from a relay that fills it on purpose, copied several times between the
 phone and the page; if it is slow, the relay has to hand it over in pages. *Left to
 #179:* the iPhone, the signing key and who holds it, the stores, and an icon.

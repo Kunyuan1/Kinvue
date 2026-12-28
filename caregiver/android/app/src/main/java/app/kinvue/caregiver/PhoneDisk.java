@@ -10,7 +10,7 @@ import java.nio.file.Path;
 /**
  * A folder's own list of names, had reach the disk by the system's own calls. Java's file classes
  * are not asked: some of Android's refuse to open a folder at all, and were this one to, nothing
- * would ever be kept (review of #328). Android only, so no test on a computer runs it.
+ * would ever be kept (review of #328). Android only, so its test runs on an emulator.
  */
 final class PhoneDisk implements Kept.Disk {
 
