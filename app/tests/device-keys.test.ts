@@ -7,7 +7,7 @@ import { createDeviceKeyStore } from '../main/device-keys'
 import sodium from 'libsodium-wrappers'
 import { FIRST_LINK, fromSealed } from '@kinvue/core/sync/envelope'
 import { VIEWER } from '@kinvue/core/sync/vectors'
-import { publicKeys, sealEnvelope, signRequest } from '../main/envelope-seal'
+import { publicKeys, sealEnvelope, signEnding, signRequest } from '../main/envelope-seal'
 
 /** Every buffer the store fills with secrets, to see what it leaves in them (review of #289). */
 const filled = vi.hoisted(() => [] as Uint8Array[])
@@ -301,6 +301,7 @@ describe('signing for the relay client (review of #284)', () => {
     if (signer === null) throw new Error('no signer')
     expect(await signer.keys()).toEqual(await publicKeys(made))
     expect(await signer.sign(request)).toBe(await signRequest(made, request))
+    expect(await signer.signEnding(VIEWER.key)).toBe(await signEnding(made, VIEWER.key))
   })
 
   it('signs with its own, whatever a caller does to the copies it was given', async () => {

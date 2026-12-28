@@ -9,6 +9,7 @@ import {
   type DeviceSecrets,
   publicKeys as devicePublicKeys,
   sealEnvelope,
+  signEnding,
   signRequest,
 } from '../../app/main/envelope-seal'
 import {
@@ -99,6 +100,8 @@ export interface Household {
   client: RelayClient
   pairing: DevicePairing
   sealer: DeviceSealer
+  /** The check-in device's own secrets, to sign as it does. */
+  secrets: DeviceSecrets
   keys: Keys
   close(): Promise<void>
 }
@@ -116,6 +119,7 @@ export async function household(): Promise<Household> {
       signer: {
         keys: () => devicePublicKeys(secrets),
         sign: (request) => signRequest(secrets, request),
+        signEnding: (viewer) => signEnding(secrets, viewer),
       },
       now: () => clock.at,
     }),
@@ -128,6 +132,7 @@ export async function household(): Promise<Household> {
     relay,
     client,
     sealer,
+    secrets,
     keys,
     pairing: createDevicePairing({ client, now: () => clock.at }),
     close: async () => {

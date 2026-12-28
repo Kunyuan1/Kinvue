@@ -20,7 +20,7 @@ import {
 } from '../../relay/tests/helpers'
 import { createDevicePairing, type DevicePairing, REVEAL_WAIT_MS } from '../main/device-pairing'
 import { fetchedIn } from '../main/fetched'
-import { type DeviceSecrets, publicKeys, signRequest } from '../main/envelope-seal'
+import { type DeviceSecrets, publicKeys, signEnding, signRequest } from '../main/envelope-seal'
 import { createRelayClient, createRelayTransport, type RelayClient } from '../main/relay-client'
 
 /**
@@ -61,7 +61,7 @@ async function device(
   const client = createRelayClient(
     createRelayTransport({
       address: base,
-      signer: { keys: () => publicKeys(secrets), sign: (r) => signRequest(secrets, r) },
+      signer: { keys: () => publicKeys(secrets), sign: (r) => signRequest(secrets, r), signEnding: (v) => signEnding(secrets, v) },
       now: () => clock,
     }),
   )

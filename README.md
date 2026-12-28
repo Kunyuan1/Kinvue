@@ -347,6 +347,8 @@ core/                    `@kinvue/core`. Plain TypeScript, no dependencies: no E
                          refusals a client reads (KV-39, KV-282)
   sync/envelope.ts       what an envelope signs, how each links to the one before,
                          and how what is sealed is laid out (KV-231)
+  sync/ending.ts         what the check-in device signs when a viewer's sharing ends,
+                         which their phone checks before it deletes (KV-317)
   sync/message.ts        what an envelope's record holds: a check-in as it left for
                          that viewer, and how a viewer's app reads one or holds it
                          aside (KV-302)
@@ -374,8 +376,9 @@ relay/                   `@kinvue/relay`: the household's relay (KV-39), on Node
                          address; logs with no key, id or body
   store.ts               what it holds, in one file: keys, sealed envelopes, fetch times,
                          and briefly a token's hash, an open pairing, or an ended
-                         pairing's id; a version 2 file is upgraded, its open pairings
-                         dropped (KV-276)
+                         pairing's id; with each ended viewer, the check-in device's
+                         signature that they were (KV-317). Older files are upgraded, a
+                         version 2 one without its open pairings (KV-276)
   keys.ts                checking a request's Ed25519 signature, with node:crypto
   tests/                 over real HTTP, with real signatures
   dist/main.js           the bundle `npm run build` makes and `npm run relay` runs
@@ -394,7 +397,8 @@ caregiver/               `@kinvue/caregiver`: the caregiver's client (#42), for 
                          webview: what receives check-ins (KV-315) and its screens (KV-318,
                          KV-321). It shares core and ui, and none of the other ends' code
   phone.ts               the whole of it, over the storage and `fetch` the shell hands it:
-                         pair, receive, read back, and forget a share that ended
+                         pair, receive, read back, and forget a share that ended, or
+                         one the caregiver stops following (KV-317)
   pairing.ts             joins a pairing, commits before it reveals, and is paired only once
                          both people say the codes match
   receive.ts             one delivery: opened, checked, kept, and only then acknowledged
@@ -415,6 +419,7 @@ caregiver/               `@kinvue/caregiver`: the caregiver's client (#42), for 
     useShare.ts          one share while it is on a screen: asked after when it is due
     Delivery.tsx         whatever went wrong with that, said beside the check-ins
     Ended.tsx            sharing that has ended, and taking it off the list
+    StopFollowing.tsx    the way out when only the relay says it has (KV-317)
     Pair.tsx             a pairing, from what was read out to both people's yes
     NameForm.tsx         what the caregiver calls them, kept on the phone alone
     words.ts             what is said when it is not simply a check-in
@@ -863,8 +868,8 @@ them checkable:
     holds, and when it gave each phone something new. However often the page asks, main
     lets ten requests go at once and then one a second, for each of a pairing, removals and
     the rest.
-  - **a viewer removed** (KV-300): their public key, so the relay ends their share, and
-    then, if the relay says it holds no such viewer, its list of viewers is asked to be
+  - **a viewer removed** (KV-300): their public key, so the relay ends their share, with
+    this computer's signature that it ended, for their phone to check (KV-317), and then, if the relay says it holds no such viewer, its list of viewers is asked to be
     sure.
   - **each check-in, for each phone it is sent to** (KV-304), once it is saved: one
     envelope per phone, signed by this computer and sealed to that phone's key, which the
@@ -928,7 +933,10 @@ them checkable:
   is sealed to that viewer, even before the relay has answered; the relay then deletes
   what is waiting for them and tells their phone only that sharing has ended. What their
   phone already holds is deleted the next time it connects, and a phone that never
-  connects again keeps it: removal cannot reach into a device that stays away. If the
+  connects again keeps it: removal cannot reach into a device that stays away. This
+  computer signs that sharing ended, and the phone deletes on that signature, never on the
+  relay's word (KV-317): so whoever runs the relay cannot wipe a phone by saying it, and
+  one who keeps the signature back can leave a removed phone holding what it had. If the
   relay has not ended the share, the viewer is listed as *being removed*, never as gone,
   and the relay is asked again each time sharing is opened. If the relay is gone for good,
   someone being removed can be taken off the list without it, confirmed in the same kind

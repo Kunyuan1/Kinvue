@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import sodium from 'libsodium-wrappers'
 import { FIRST_LINK } from '@kinvue/core/sync/envelope'
-import type { DeviceSealer } from '../../app/main/envelope-seal'
+import { type DeviceSealer, signEnding } from '../../app/main/envelope-seal'
 import { createCheckInStore, type Held, whoseOf } from '../check-ins'
 import {
   newSecrets,
@@ -346,9 +346,10 @@ describe('sharing that has ended (T5, T12)', () => {
 
   it('deletes them when it ends between the delivery and its acknowledgement', async () => {
     await post(await sealAll(home.sealer, me, RECORDS))
+    const over = { status: 'ended', ending: await signEnding(home.secrets, me.key) }
     meddle = (path) => {
       if (path !== '/v1/ack') return undefined
-      return answering(410, { status: 'ended' })()
+      return answering(410, over)()
     }
     expect(await client.receive(SHARE)).toEqual({ kind: 'ended' })
     expect(kept.files.kept.size).toBe(0)
@@ -407,6 +408,125 @@ describe('sharing that has ended (T5, T12)', () => {
     expect(await client.receive(SHARE)).toMatchObject({ kind })
     expect((await held()).envelopes).toHaveLength(4)
     expect(await client.shares()).toEqual([{ id: SHARE, ended: false, name: null, pairedAt: null }])
+  })
+
+  describe('said by the relay, and not signed by the check-in device (KV-317, T13)', () => {
+    const UNCONFIRMED = { kind: 'ended-unconfirmed' }
+    const saysEnded = async () => {
+      meddle = answering(410, { status: 'ended' })
+      expect(await client.receive(SHARE)).toEqual(UNCONFIRMED)
+    }
+    const nothingGone = async () => {
+      expect((await held()).envelopes).toHaveLength(4)
+      expect(await client.read(SHARE)).toMatchObject({ ended: false })
+      expect(kept.secrets.kept.get('shares')).toContain(share.filesKey)
+    }
+
+    it.each<[string, () => Promise<unknown>]>([
+      ['with nothing to show for it', async () => undefined],
+      ['with something that is no signature', async () => 'signed'],
+      ['signed by whoever runs the relay', async () => signEnding((await deviceKeys()).secrets, me.key)],
+      ['signed for another phone', async () => signEnding(home.secrets, home.keys.key)],
+      ['signed by this phone itself', async () => signEnding({
+        signSeed: Buffer.from(share.secrets.signSeed, 'base64url'),
+        receiveSecret: Buffer.from(share.secrets.receiveSecret, 'base64url'),
+      }, me.key)],
+    ])('deletes nothing: %s', async (_what, ending) => {
+      await give()
+      meddle = answering(410, { status: 'ended', ending: await ending() })
+      expect(await client.receive(SHARE)).toEqual(UNCONFIRMED)
+      await nothingGone()
+      // The relay honest again, or never having ended anything: it goes on as it was.
+      meddle = () => undefined
+      expect(await client.receive(SHARE)).toEqual(received(0))
+    })
+
+    it('deletes nothing for the real relay’s own word, and does once the signature comes', async () => {
+      await give()
+      await home.relay.revoke(me.key, home.clock.at)
+      expect(await client.receive(SHARE)).toEqual(UNCONFIRMED)
+      await nothingGone()
+      await home.client.endViewer(me.key)
+      expect(await client.receive(SHARE)).toEqual({ kind: 'ended' })
+      expect(kept.files.kept.size).toBe(0)
+    })
+
+    it('keeps what had just come, when it is said to the acknowledgement', async () => {
+      await post(await sealAll(home.sealer, me, RECORDS))
+      meddle = (path) => (path === '/v1/ack' ? answering(410, { status: 'ended' })() : undefined)
+      expect(await client.receive(SHARE)).toEqual(UNCONFIRMED)
+      await nothingGone()
+    })
+
+    it('leaves a copy this app cannot read, which a newer one might', async () => {
+      await give()
+      kept.files.kept.set(`check-ins-${SHARE}`, '{"version":2}')
+      await expect(client.receive(SHARE)).rejects.toThrow('newer version')
+      await home.relay.revoke(me.key, home.clock.at)
+      expect(await client.receive(SHARE)).toEqual(UNCONFIRMED)
+      expect(kept.files.kept.size).toBe(1)
+      await expect(client.read(SHARE)).rejects.toThrow('newer version')
+      // And the caregiver may let it go, as any other (review of #324).
+      await client.stopFollowing(SHARE)
+      expect(kept.files.kept.size).toBe(0)
+      expect(await client.shares()).toEqual([])
+    })
+
+    it('still says what stopped a delivery the relay ended partway (review of #324)', async () => {
+      const stream = await sealAll(home.sealer, me, RECORDS)
+      const waiting = [stream[0], stream[2]].map((e) => ({ stream: e?.stream, sealed: e?.sealed }))
+      meddle = (path) =>
+        path === '/v1/ack'
+          ? answering(410, { status: 'ended' })()
+          : answering(200, { envelopes: waiting })()
+      expect(await client.receive(SHARE)).toEqual(UNCONFIRMED)
+      expect((await held()).envelopes).toHaveLength(1)
+      expect(await client.read(SHARE)).toMatchObject({ trouble: { stream: 2, what: 'missing' } })
+    })
+
+    it('is remembered until the relay hands over a mailbox, not for one answer (review of #324)', async () => {
+      await give()
+      expect(client.saidEnded(SHARE)).toBe(false)
+      await saysEnded()
+      for (const status of [500, 404]) {
+        meddle = answering(status, {})
+        await client.receive(SHARE)
+        expect(client.saidEnded(SHARE)).toBe(true)
+      }
+      meddle = () => undefined
+      expect(await client.receive(SHARE)).toMatchObject({ kind: 'received' })
+      expect(client.saidEnded(SHARE)).toBe(false)
+    })
+
+    it('is the only live share the caregiver can leave from here (review of #324)', async () => {
+      await give()
+      await expect(client.stopFollowing(SHARE)).rejects.toThrow('says has ended')
+      expect(await client.read(SHARE)).toMatchObject({ ended: false })
+    })
+
+    it('goes when the caregiver says so: check-ins, keys and the line in the list', async () => {
+      await give()
+      await saysEnded()
+      await client.stopFollowing(SHARE)
+      expect(kept.files.kept.size).toBe(0)
+      expect(await client.shares()).toEqual([])
+      expect(JSON.stringify([...kept.secrets.kept])).not.toContain(share.filesKey)
+    })
+
+    it('never shows them again once that began, though it was killed partway', async () => {
+      await give()
+      await saysEnded()
+      kept.files.before = () => {
+        throw new Error('killed')
+      }
+      await expect(client.stopFollowing(SHARE)).rejects.toThrow('killed')
+      expect(kept.secrets.kept.get('shares')).not.toContain(share.filesKey)
+      expect(await client.read(SHARE)).toEqual({ ended: true })
+      kept.files.before = () => undefined
+      await client.stopFollowing(SHARE)
+      expect(kept.files.kept.size).toBe(0)
+      expect(await client.shares()).toEqual([])
+    })
   })
 
   it('does not let a share still live be taken off the list', async () => {

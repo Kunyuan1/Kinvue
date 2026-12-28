@@ -1,3 +1,4 @@
+import { endingBytes } from '@kinvue/core/sync/ending'
 import { createHash } from 'node:crypto'
 import sodium from 'libsodium-wrappers'
 import {
@@ -143,18 +144,13 @@ export async function sealEnvelope(
   }
 }
 
-/**
- * A request's signature, base64url as `HEADERS.signature` carries it (KV-282): the
- * device's Ed25519 key over `requestBytes`. Takes the request, not its text, so the
- * device's key signs only what names the relay's protocol on its first line, or an
- * envelope (`sealEnvelope`): nothing it signs here can be read as the other.
- */
-export async function signRequest(secrets: DeviceSecrets, request: SignedRequest): Promise<string> {
+/** The device's Ed25519 signature over `text`, base64url. Not exported: see `signRequest`. */
+async function signText(secrets: DeviceSecrets, text: string): Promise<string> {
   checkSecrets(secrets)
   const lib = await ready()
   const pair = lib.crypto_sign_seed_keypair(secrets.signSeed)
   try {
-    const signed = Buffer.from(requestBytes(request), 'utf8')
+    const signed = Buffer.from(text, 'utf8')
     return Buffer.from(lib.crypto_sign_detached(signed, pair.privateKey)).toString('base64url')
   } finally {
     lib.memzero(pair.privateKey)
@@ -162,14 +158,32 @@ export async function signRequest(secrets: DeviceSecrets, request: SignedRequest
 }
 
 /**
- * What signs the check-in device's requests to the relay: its public keys, and a request's
- * signature (KV-282). The key store hands one out over the secrets it holds
+ * A request's signature, base64url as `HEADERS.signature` carries it (KV-282): the
+ * device's Ed25519 key over `requestBytes`. Takes the request, not its text, so the
+ * device's key signs only three things, each naming itself on its first line: a request, an
+ * envelope (`sealEnvelope`) and an ending (`signEnding`). None can be read as another.
+ */
+export const signRequest = (secrets: DeviceSecrets, request: SignedRequest): Promise<string> =>
+  signText(secrets, requestBytes(request))
+
+/**
+ * That `viewer`'s sharing has ended, signed for their phone to check before it deletes what
+ * it holds (KV-317). The relay hands it on, and cannot make one.
+ */
+export const signEnding = async (secrets: DeviceSecrets, viewer: string): Promise<string> =>
+  signText(secrets, endingBytes(viewer))
+
+/**
+ * What signs the check-in device's requests to the relay: its public keys, a request's
+ * signature (KV-282), and a viewer's ending (KV-317). The key store hands one out over the secrets it holds
  * (`DeviceKeyStore.signer`), so the relay client signs without holding a secret of its own
  * (review of #284).
  */
 export interface DeviceSigner {
   keys(): Promise<Keys>
   sign(request: SignedRequest): Promise<string>
+  /** That this viewer's sharing has ended, by their key. */
+  signEnding(viewer: string): Promise<string>
 }
 
 /**

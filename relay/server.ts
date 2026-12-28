@@ -9,6 +9,7 @@ import {
 } from 'node:http'
 import { createServer as createTlsServer } from 'node:https'
 import { BlockList, isIP, type Socket } from 'node:net'
+import { endingBytes } from '@kinvue/core/sync/ending'
 import {
   checkAck,
   checkEnrol,
@@ -32,6 +33,7 @@ import {
   STANDING,
   type Ack,
   type DeviceValue,
+  type Ended,
   type Enrol,
   type Join,
   type Joined,
@@ -789,7 +791,11 @@ export function createRelayServer({
     }
     if (role === null) throw new Refusal(401, REFUSED.notEnrolled)
     if (role === 'ended') {
-      send(res, 410, ENDED)
+      // With the device's own signature that it did (KV-317): their phone deletes on that,
+      // and never on this relay's word.
+      const ending = await store.endingOf(key)
+      const ended: Ended = ending === null ? ENDED : { ...ENDED, ending }
+      send(res, 410, ended)
       return
     }
 
@@ -878,7 +884,16 @@ export function createRelayServer({
       only(role, 'device')
       const viewer = path.slice(ROUTES.viewers.length)
       if (!isKey(viewer)) throw new Refusal(400, 'not a key')
-      if (!(await store.revoke(viewer, at))) throw new Refusal(404, 'not a viewer here')
+      // The share ends whatever came with it, so nothing stands in a removal's way (review of
+      // #324). A signature that is not the device's would leave a phone holding what it was
+      // to delete, so it is not kept, and that is said once the share has ended.
+      const given = new URLSearchParams((req.url ?? '').split('?')[1]).get('ending')
+      const holds =
+        given !== null && isSignature(given) && signedBy(key, endingBytes(viewer), given)
+      if (!(await store.revoke(viewer, at, holds ? given : null))) {
+        throw new Refusal(404, 'not a viewer here')
+      }
+      if (given !== null && !holds) throw new Refusal(422, REFUSED.ending)
       send(res, 204)
       return
     }

@@ -2,8 +2,9 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
+import { endingBytes } from '@kinvue/core/sync/ending'
 import { requestBytes } from '@kinvue/core/sync/protocol'
-import { DEVICE, ENVELOPES, PAIRING, REQUEST, VIEWER } from '@kinvue/core/sync/vectors'
+import { DEVICE, ENVELOPES, PAIRING, REQUEST, VIEWER, VIEWER_ENDED } from '@kinvue/core/sync/vectors'
 import { hashOf, signedBy } from '../keys'
 import { createRelayStore, RELAY_FILE_VERSION } from '../store'
 
@@ -43,6 +44,14 @@ describe('an envelope’s signature, checked by node:crypto (KV-231)', () => {
 
   it('cannot pass an envelope’s signature off as a request’s', () => {
     expect(signedBy(DEVICE.key, requestBytes(REQUEST.request), ENVELOPES[0].signature)).toBe(false)
+  })
+})
+
+describe('an ending the device signed, checked by node:crypto (KV-317)', () => {
+  it('is the device’s, for that viewer and no other', () => {
+    expect(signedBy(DEVICE.key, endingBytes(VIEWER.key), VIEWER_ENDED.signature)).toBe(true)
+    expect(signedBy(DEVICE.key, endingBytes(DEVICE.key), VIEWER_ENDED.signature)).toBe(false)
+    expect(signedBy(VIEWER.key, endingBytes(VIEWER.key), VIEWER_ENDED.signature)).toBe(false)
   })
 })
 

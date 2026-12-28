@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { PAIRING_TTL_MS, REQUEST_WINDOW_MS } from '@kinvue/core/sync/protocol'
 import { closedWords, createViewerPairing, pairingIdOf, type ViewerPairing } from '../pairing'
 import { newSecrets, publicKeys, random32 } from '../crypto'
-import { createViewerRelay } from '../relay-client'
+import { createViewerRelay, standingOf } from '../relay-client'
 import { createShareStore } from '../shares'
 import { type Household, household, phone } from './helpers'
 
@@ -496,11 +496,11 @@ describe('what the relay takes a phone for', () => {
   it('is asked at a route of its own, before, while and after it is a viewer', async () => {
     const secrets = await newSecrets()
     const relay = createViewerRelay({ address: home.base, secrets, now: () => home.clock.at })
-    expect(await relay.standing()).toBe('not-enrolled')
+    expect(standingOf(await relay.standing())).toBe('not-enrolled')
     const { key, receiveKey } = await publicKeys(secrets)
     await home.relay.enrolViewer(key, receiveKey, home.clock.at)
-    expect(await relay.standing()).toBe('viewer')
+    expect(standingOf(await relay.standing())).toBe('viewer')
     await home.client.endViewer(key)
-    expect(await relay.standing()).toBe('ended')
+    expect(standingOf(await relay.standing())).toBe('ended')
   })
 })

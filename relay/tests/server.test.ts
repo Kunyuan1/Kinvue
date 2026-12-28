@@ -1,14 +1,17 @@
+import { sign } from 'node:crypto'
 import { mkdir, mkdtemp, rm, stat } from 'node:fs/promises'
 import { connect } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { Server } from 'node:http'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { endingBytes } from '@kinvue/core/sync/ending'
 import {
   ENDED,
   HEADERS,
   MAX_BODY_BYTES,
   MAX_SMALL_BODY_BYTES,
+  REFUSED,
   REQUEST_WINDOW_MS,
   ROUTES,
 } from '@kinvue/core/sync/protocol'
@@ -657,6 +660,52 @@ describe('ending a viewer’s sharing', () => {
     expect(await fetchAs(ann)).toEqual({ status: 410, json: ENDED })
     const ack = await call(base, ann, { method: 'POST', path: ROUTES.ack, body: { through: 1 } })
     expect(ack).toEqual({ status: 410, json: ENDED })
+  })
+
+  /** The check-in device's own signature that `who`'s sharing ended (KV-317). */
+  const endingFor = (who: Identity, by = device): string =>
+    sign(null, Buffer.from(endingBytes(who.key), 'utf8'), by.privateKey).toString('base64url')
+  const remove = (who: Identity, ending?: string) =>
+    call(base, device, {
+      method: 'DELETE',
+      path: `${ROUTES.viewers}${who.key}${ending === undefined ? '' : `?ending=${ending}`}`,
+    })
+
+  it('hands them the device’s signature that it did, on every route and to them alone (KV-317)', async () => {
+    const ending = endingFor(ann)
+    expect((await remove(ann, ending)).status).toBe(204)
+    const told = { status: 410, json: { ...ENDED, ending } }
+    expect(await fetchAs(ann)).toEqual(told)
+    expect(await call(base, ann, { method: 'GET', path: ROUTES.standing })).toEqual(told)
+    expect(await call(base, ann, { method: 'POST', path: ROUTES.ack, body: { through: 1 } })).toEqual(told)
+    expect((await fetchAs(bill)).status).toBe(200)
+  })
+
+  it('takes a signature for one ended already without one: the first may have been lost (KV-317)', async () => {
+    await remove(ann)
+    expect(await fetchAs(ann)).toEqual({ status: 410, json: ENDED })
+    const ending = endingFor(ann)
+    expect((await remove(ann, ending)).status).toBe(204)
+    expect(await fetchAs(ann)).toEqual({ status: 410, json: { ...ENDED, ending } })
+  })
+
+  it.each<[string, () => string]>([
+    ['another viewer’s', () => endingFor(bill)],
+    ['signed by someone else', () => endingFor(ann, bill)],
+    ['not a signature', () => 'x'],
+    ['empty', () => ''],
+  ])('ends the share whatever came with it, and hands on none that is %s (review of #324)', async (_what, made) => {
+    expect(await remove(ann, made())).toEqual({ status: 422, json: { error: REFUSED.ending } })
+    expect(await fetchAs(ann)).toEqual({ status: 410, json: ENDED })
+    // Nor does it take the place of one that holds, or keep one from being taken.
+    const ending = endingFor(ann)
+    expect((await remove(ann, ending)).status).toBe(204)
+    expect((await remove(ann, made())).status).toBe(422)
+    expect(await fetchAs(ann)).toEqual({ status: 410, json: { ...ENDED, ending } })
+  })
+
+  it('says a key it never held is not a viewer, whatever came with it', async () => {
+    expect((await remove(stranger, 'x')).status).toBe(404)
   })
 
   it('still tells them so after any gap, so their app deletes its copy', async () => {

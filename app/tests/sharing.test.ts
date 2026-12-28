@@ -1178,15 +1178,37 @@ describe('removing a viewer (KV-300, #45)', () => {
     expect(await t.sharing.access()).toEqual({ known: true, viewers: [], offers: [] })
   })
 
-  it('takes one being removed off the list once the relay no longer holds them, asking it nothing more', async () => {
+  it('takes one being removed off the list once the relay no longer holds them, and has the signature that they were (review of #324)', async () => {
     const t = await withAna()
     t.r.ends = 503
     expect(await t.sharing.remove(t.ana.shareId)).toEqual({ ok: true, ended: false })
     // Ended at the relay meanwhile: a lost answer, or the recovery card.
     t.r.holds = []
+    // It may have ended them without the signature, so it is given once more; with no answer
+    // they stay, to be asked about again.
+    t.r.ends = null
     await t.sharing.status()
-    expect(t.r.ended).toEqual([phone(1).key])
+    expect(t.r.ended).toEqual([phone(1).key, phone(1).key])
+    expect(t.viewers.list()).toMatchObject([{ name: 'Ana' }])
+    // Any answer will do, and nothing is asked after it.
+    t.r.ends = 503
+    await t.sharing.status()
     expect(t.viewers.list()).toEqual([])
+    await t.sharing.status()
+    expect(t.r.ended).toHaveLength(3)
+  })
+
+  it('takes them off when the relay ended the share and would not take its signature (review of #324)', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    const t = await withAna()
+    t.r.ends = 422
+    // Its own list still has them: not ended, whatever it answered.
+    expect(await t.sharing.remove(t.ana.shareId)).toEqual({ ok: true, ended: false })
+    t.r.holds = []
+    expect(await t.sharing.remove(t.ana.shareId)).toEqual({ ok: true, ended: true })
+    expect(t.viewers.list()).toEqual([])
+    expect(error).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('did not take the signature'))
+    error.mockRestore()
   })
 
   it('keeps one being removed when the relay’s viewers cannot be read', async () => {

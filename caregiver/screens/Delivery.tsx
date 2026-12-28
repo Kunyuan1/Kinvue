@@ -7,7 +7,7 @@ import { answerWords, asideWords, troubleWords } from './words'
  * any: nothing that goes wrong takes the cards away, and nothing is left unsaid (T13).
  */
 export function WhatIsWrong({
-  on: { held, answer, failed },
+  on: { held, answer, saidEnded, failed },
   children,
 }: {
   on: OnScreen
@@ -15,6 +15,11 @@ export function WhatIsWrong({
   children?: React.ReactNode
 }): React.JSX.Element {
   const relay = answer === null ? null : answerWords(answer.was)
+  // Said until the relay takes it back, beside whatever it has come to since (KV-317).
+  const over =
+    saidEnded && answer?.was.kind !== 'ended-unconfirmed'
+      ? answerWords({ kind: 'ended-unconfirmed' })
+      : null
   const notes =
     held === null || held.ended
       ? []
@@ -29,7 +34,7 @@ export function WhatIsWrong({
       )}
       {/* Always there, so what arrives in it is spoken. */}
       <div role="status" className="mt-3 space-y-3">
-        {[relay, ...notes].map(
+        {[over, relay, ...notes].map(
           (words) =>
             words !== null && (
               <p key={words} className={NOTE}>

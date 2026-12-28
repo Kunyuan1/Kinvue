@@ -106,6 +106,10 @@ const viewerEntry = (receive: string) => ({
 
 const waiting = (stream: number) => ({ stream, sealed: sealed(`stream ${stream}`), postedAt: 0 })
 
+/** A viewer whose sharing ended, in a relay file. */
+const endedEntry = { at: 0, ending: null }
+const SIGNED = 'A'.repeat(86)
+
 /** A commitment in its shape. A file is read without opening it, so any will do there. */
 const COMMITTED = 'c'.repeat(64)
 
@@ -482,16 +486,20 @@ describe('the file', () => {
     ['an envelope without its bytes', withAnn({ waiting: [{ stream: 1, postedAt: 0 }] })],
     // What the routes would never admit (review of #216): the check is all that stands
     // between a hand-edited or downgraded file and them.
-    ['a viewer who is also ended', withAnn({}, { ended: { [ann]: 0 } })],
+    ['a viewer who is also ended', withAnn({}, { ended: { [ann]: endedEntry } })],
     ['the device also a viewer', withAnn({}, { device: ann })],
-    ['the device also ended', fileOf({ device: ann, ended: { [ann]: 0 } })],
+    ['the device also ended', fileOf({ device: ann, ended: { [ann]: endedEntry } })],
     ['an ack below zero', withAnn({ ackedThrough: -1 })],
     ['a fractional ack', withAnn({ ackedThrough: 1.5 })],
     ['a waiting stream at or below the ack', withAnn({ ackedThrough: 2, waiting: [waiting(2)] })],
     ['a waiting stream twice', withAnn({ waiting: [waiting(1), waiting(1)] })],
     ['waiting streams out of order', withAnn({ waiting: [waiting(2), waiting(1)] })],
     ['sealed bytes not in base64url', withAnn({ waiting: [{ ...waiting(1), sealed: 'a+b' }] })],
-    ['an ended key that is not canonical', fileOf({ ended: { [`${ann.slice(0, -1)}B`]: 0 } })],
+    ['an ended viewer with no time', fileOf({ ended: { [ann]: { ending: null } } })],
+    ['an ended viewer kept as version 3 did', fileOf({ ended: { [ann]: 0 } })],
+    ['an ending that is not a signature', fileOf({ ended: { [ann]: { at: 0, ending: 'x' } } })],
+    ['an ended viewer with no word on a signature', fileOf({ ended: { [ann]: { at: 0 } } })],
+    ['an ended key that is not canonical', fileOf({ ended: { [`${ann.slice(0, -1)}B`]: endedEntry } })],
     // What letting someone in leaves for a while (KV-39).
     ['a device with one of its two keys', fileOf({ device: ann, deviceReceiveKey: null })],
     ['a token kept as itself, not its hash', fileOf({ tokens: { [sealed('token')]: 0 } })],
@@ -546,7 +554,7 @@ describe('the file', () => {
     ],
     [
       'an ended viewer’s key held as someone’s receiving key',
-      fileOf({ viewers: { [identity().key]: viewerEntry(ann) }, ended: { [ann]: 0 } }),
+      fileOf({ viewers: { [identity().key]: viewerEntry(ann) }, ended: { [ann]: endedEntry } }),
     ],
     [
       'a pairing joined by a viewer already in',
@@ -590,8 +598,55 @@ describe('the file', () => {
     await expect(createRelayStore(path).roleOf(ann)).rejects.toThrow(/written by an older relay/)
   })
 
-  it('reads as version 3: a pairing’s commitment and both sides’ values (KV-276)', () => {
-    expect(RELAY_FILE_VERSION).toBe(3)
+  it('reads as version 4: who ended, with the device’s signature that they did (KV-317)', () => {
+    expect(RELAY_FILE_VERSION).toBe(4)
+  })
+
+  it('upgrades a version 3 file: whoever it says ended still has, with nothing signed (KV-317)', async () => {
+    const v3 = fileOf({
+      version: 3,
+      device: DEVICE_KEY,
+      deviceReceiveKey: DEVICE_RECEIVE,
+      viewers: { [identity().key]: viewerEntry(SHARED) },
+      ended: { [ann]: T0 },
+      pairings: { ABCDEFGHJK: pairingEntry(null, null, T0 + 1) },
+    })
+    await writeFile(path, v3, 'utf8')
+    const store = createRelayStore(path)
+    expect(await store.roleOf(ann)).toBe('ended')
+    expect(await store.endingOf(ann)).toBeNull()
+    expect(await store.pairing('ABCDEFGHJK', T0)).not.toBeNull()
+    // Signed later, by a device that still had them as being removed: kept from then on.
+    expect(await store.revoke(ann, T0 + 5, SIGNED)).toBe(true)
+    const written = JSON.parse(await readFile(path, 'utf8')) as { version: number; ended: unknown }
+    expect(written).toMatchObject({ version: 4, ended: { [ann]: { at: T0, ending: SIGNED } } })
+  })
+
+  it.each([
+    ['not an object', 7, 'ended: not an object'],
+    ['holding something that is not a time', { [identity().key]: 'then' }, 'not a time'],
+  ])('refuses a version 3 file with its ended %s, rather than dropping it (KV-317)', async (_, ended, problem) => {
+    const broken = fileOf({ version: 3, ended })
+    await writeFile(path, broken, 'utf8')
+    await expect(createRelayStore(path).roleOf(ann)).rejects.toThrow(problem)
+    expect(await readFile(path, 'utf8')).toBe(broken)
+  })
+
+  it('keeps the first signature an ending was given, across a restart (KV-317)', async () => {
+    const store = await enrolled()
+    expect(await store.endingOf(ann)).toBeNull()
+    await store.revoke(ann, T0, SIGNED)
+    await store.revoke(ann, T0 + 1, 'B'.repeat(86))
+    await store.revoke(ann, T0 + 2)
+    expect(await createRelayStore(path).endingOf(ann)).toBe(SIGNED)
+  })
+
+  it('never takes an ended key again, which its ending would end again (review of #324)', async () => {
+    const store = await enrolled()
+    await store.revoke(ann, T0, SIGNED)
+    await expect(store.enrolViewer(ann, receiveKey(), T0 + 1)).rejects.toThrow(/already/)
+    expect(await store.roleOf(ann)).toBe('ended')
+    expect(await store.endingOf(ann)).toBe(SIGNED)
   })
 
   it('upgrades a version 2 file: everything kept but its open pairings (KV-276)', async () => {
@@ -615,7 +670,7 @@ describe('the file', () => {
     expect(await readFile(path, 'utf8')).toBe(v2)
     await store.revoke(ann, T0)
     const written = JSON.parse(await readFile(path, 'utf8')) as Record<string, unknown>
-    expect(written).toMatchObject({ version: 3, pairings: {}, device: DEVICE_KEY })
+    expect(written).toMatchObject({ version: 4, pairings: {}, device: DEVICE_KEY })
   })
 
   it('remembers a version 2 file’s pairings as ended, so their viewer is not counted (review of #279)', async () => {
@@ -746,7 +801,7 @@ describe('the file', () => {
     const file = fileOf({
       device: DEVICE_KEY,
       deviceReceiveKey: DEVICE_RECEIVE,
-      ended: { [ann]: 0 },
+      ended: { [ann]: endedEntry },
       pairings: { ABCDEFGHJK: pairingEntry(joinedBy(ann, SHARED), null, T0 + 1) },
     })
     await writeFile(path, file, 'utf8')

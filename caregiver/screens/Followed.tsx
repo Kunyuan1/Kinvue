@@ -6,6 +6,7 @@ import Ended from './Ended'
 import NameForm from './NameForm'
 import type { ShareStates } from './share-states'
 import { BUTTON } from './sizes'
+import StopFollowing from './StopFollowing'
 import { useShare } from './useShare'
 import { latestDay, notToday, pairedWords, SOMEONE } from './words'
 
@@ -72,7 +73,7 @@ export default function Followed({
 
       <WhatIsWrong on={on}>
         {older !== null && <p>{older}</p>}
-        {cards?.length === 0 && (
+        {cards?.length === 0 && !on.saidEnded && (
           <p>
             No check-in has reached this phone yet. Their check-in computer sends them when it is
             on and online.
@@ -104,6 +105,9 @@ export default function Followed({
           </button>
         )}
       </div>
+      {on.saidEnded && (
+        <StopFollowing client={client} share={id} about={heading} onStopped={onChanged} />
+      )}
       <LastAnswered on={on} />
     </section>
   )

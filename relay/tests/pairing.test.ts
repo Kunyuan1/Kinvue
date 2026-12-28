@@ -303,7 +303,7 @@ describe('a viewer, enrolled by a pairing the device confirms (KV-31)', () => {
     expect((await joinAs(identity(), first)).status).toBe(404)
   })
 
-  it('approves again a viewer whose sharing ended, by a new pairing', async () => {
+  it('approves again someone whose sharing ended, with new keys and never the old (review of #324)', async () => {
     await enrolled()
     const ann = identity()
     const first = await open()
@@ -311,8 +311,13 @@ describe('a viewer, enrolled by a pairing the device confirms (KV-31)', () => {
     await call(base, device, { method: 'DELETE', path: ROUTES.viewers + ann.key, at: clock })
     expect(await fetchAs(ann)).toEqual({ status: 410, json: ENDED })
     const second = await open()
-    await approve(ann, second)
-    expect((await fetchAs(ann)).status).toBe(200)
+    expect((await joinAs(ann, second)).status).toBe(409)
+    expect(await fetchAs(ann)).toEqual({ status: 410, json: ENDED })
+    // The same phone, as the caregiver's app comes back: another key, and another viewer.
+    const again = identity()
+    await approve(again, second)
+    expect((await fetchAs(again)).status).toBe(200)
+    expect((await fetchAs(ann)).status).toBe(410)
   })
 
   it('refuses to join with the device’s key, or a viewer’s already enrolled', async () => {
@@ -366,8 +371,8 @@ describe('a viewer, enrolled by a pairing the device confirms (KV-31)', () => {
     expect((await enrol(device, token, deviceReceive)).status).toBe(204)
     // A viewer joining with it as theirs.
     expect((await joinAs(identity(), await open(), ann.key)).status).toBe(409)
-    // Ann herself, coming back: her own signing key, by a new pairing.
-    expect((await joinAs(ann, await open())).status).toBe(200)
+    // Nor as Ann's own: she comes back with new ones (review of #324).
+    expect((await joinAs(ann, await open())).status).toBe(409)
   })
 
   it('finds no pairing to join before a device is enrolled', async () => {

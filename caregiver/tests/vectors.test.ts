@@ -1,9 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import { MAX_SIGNED_BYTES, toSeal } from '@kinvue/core/sync/envelope'
 import { codeInput, codeOf, commitmentInput } from '@kinvue/core/sync/pairing'
-import { DEVICE, ENVELOPES, PAIRING, REQUEST, VIEWER, type VectorKeys } from '@kinvue/core/sync/vectors'
+import { DEVICE, ENVELOPES, PAIRING, REQUEST, VIEWER, VIEWER_ENDED, type VectorKeys } from '@kinvue/core/sync/vectors'
 import sodium from 'libsodium-wrappers'
 import { openEnvelope, publicKeys, type Secrets, sha256, sha256Hex, signRequest } from '../crypto'
+import { endedBy } from '../relay-client'
 
 /**
  * The phone's half of the test vectors (KV-231, KV-276): its own code over its own library
@@ -55,6 +56,32 @@ describe('the phone against the test vectors', () => {
     expect(await sha256Hex(commitmentInput({ pairing, viewer: keys, value }))).toBe(commitment)
     const input = codeInput({ pairing, device: DEVICE, viewer: keys, deviceValue, viewerValue: value })
     expect(codeOf(await sha256(input))).toBe(code)
+  })
+})
+
+describe('an ending (KV-317)', () => {
+  const said = (ending?: unknown) => ({ status: 410, body: { status: 'ended', ending } })
+  const whose = { viewer: VIEWER.key, device: DEVICE.key }
+
+  it('is one with the vector’s signature, from this phone’s device and for this phone', async () => {
+    expect(await endedBy(said(VIEWER_ENDED.signature), whose)).toBe('ended')
+    const elsewhere = [{ ...whose, viewer: DEVICE.key }, { ...whose, device: VIEWER.key }]
+    for (const other of elsewhere) {
+      expect(await endedBy(said(VIEWER_ENDED.signature), other)).toBe('ended-unconfirmed')
+    }
+  })
+
+  it.each([undefined, null, 7, '', 'x', ENVELOPES[0].signature, REQUEST.signature])(
+    'is only the relay’s word with %j for a signature',
+    async (ending) => {
+      expect(await endedBy(said(ending), whose)).toBe('ended-unconfirmed')
+    },
+  )
+
+  it('is not said by an answer that does not say it, whatever is signed', async () => {
+    const ending = VIEWER_ENDED.signature
+    expect(await endedBy({ status: 410, body: { ending } }, whose)).toBeNull()
+    expect(await endedBy({ status: 200, body: { status: 'ended', ending } }, whose)).toBeNull()
   })
 })
 

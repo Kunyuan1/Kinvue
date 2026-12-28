@@ -1,8 +1,8 @@
 import { beforeAll, describe, expect, it } from 'vitest'
 import sodium from 'libsodium-wrappers'
 import { fromSealed, MAX_SIGNED_BYTES, sealedLength } from '@kinvue/core/sync/envelope'
-import { DEVICE, ENVELOPES, VIEWER, type VectorKeys } from '@kinvue/core/sync/vectors'
-import { type DeviceSecrets, type Entry, publicKeys, sealEnvelope } from '../main/envelope-seal'
+import { DEVICE, ENVELOPES, VIEWER, VIEWER_ENDED, type VectorKeys } from '@kinvue/core/sync/vectors'
+import { type DeviceSecrets, type Entry, publicKeys, sealEnvelope, signEnding } from '../main/envelope-seal'
 
 /**
  * The desktop's half of the test vectors (KV-231): what it signs is the vectors' signature
@@ -61,6 +61,16 @@ describe('the check-in device’s keys (KV-231)', () => {
     expect((await publicKeys(stored)).key).toBe(DEVICE.key)
     const { link } = await sealEnvelope(stored, viewer, entryOf(ENVELOPES[0]))
     expect(link).toBe(ENVELOPES[0].link)
+  })
+})
+
+describe('signing that a viewer’s sharing ended (KV-317)', () => {
+  it('comes to the vector’s signature', async () => {
+    expect(await signEnding(secretsOf(DEVICE), VIEWER.key)).toBe(VIEWER_ENDED.signature)
+  })
+
+  it('signs nothing for what is not a viewer’s key', async () => {
+    await expect(signEnding(secretsOf(DEVICE), 'ann')).rejects.toThrow('not a key')
   })
 })
 
