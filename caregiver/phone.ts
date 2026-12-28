@@ -1,4 +1,4 @@
-import { checkName, NAME_PROBLEM } from '@kinvue/core/session/people'
+import { NAME_PROBLEM } from '@kinvue/core/session/people'
 import { createCheckInStore, type Shown, shownIn, type Trouble, whoseOf } from './check-ins'
 import { oneAtATime, type Phone } from './keeping'
 import { createViewerPairing, type ViewerPairing } from './pairing'
@@ -22,6 +22,8 @@ export interface ShareListed {
   id: string
   /** What the caregiver calls this person, or null until they have said (KV-318). */
   name: string | null
+  /** When this phone was paired, to tell two unnamed ones apart. Null once ended (KV-31). */
+  pairedAt: string | null
   /** Sharing has ended: this is all that is said of it (KV-31). */
   ended: boolean
 }
@@ -70,14 +72,17 @@ export function createCaregiverClient(options: {
 
   return {
     pairing: createViewerPairing({ secrets: phone.secrets, shares, fetch: options.fetch, now }),
-    shares: async () => (await shares.list()).map(({ id, name, ended }) => ({ id, name, ended })),
+    shares: async () =>
+      (await shares.list()).map((s) => ({
+        id: s.id,
+        name: s.name,
+        pairedAt: s.ended ? null : s.pairedAt,
+        ended: s.ended,
+      })),
     rename: async (id, typed) => {
-      // Against the others this phone follows: two of one name could not be told apart.
-      const others = (await shares.list()).filter((s) => s.id !== id && !s.ended)
-      const held = checkName(typed, others)
-      if (!held.ok) return { ok: false, words: held.problem === 'taken' ? TAKEN : NAME_PROBLEM[held.problem] }
-      await shares.rename(id, held.name)
-      return { ok: true }
+      const problem = await shares.rename(id, typed)
+      if (problem === null) return { ok: true }
+      return { ok: false, words: problem === 'taken' ? TAKEN : NAME_PROBLEM[problem] }
     },
     receive: (id) =>
       inTurn(id, async () => {

@@ -86,6 +86,8 @@ describe('pairing with the check-in device (KV-315)', () => {
       ended: false,
       address: home.base,
       device: home.keys,
+      name: null,
+      pairedAt: new Date(home.clock.at).toISOString(),
     })
     // The keys the device approved are this share's, and the pairing keeps nothing after.
     if (share === undefined || share.ended) throw new Error('no share')

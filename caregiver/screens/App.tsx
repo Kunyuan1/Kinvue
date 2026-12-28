@@ -42,13 +42,26 @@ export default function App({
     // phone, on this phone, just when the app goes to the background.
     void client.pairing.state().then(
       (state) => {
-        if (state.step !== 'none' && state.step !== 'closed' && state.step !== 'paired') {
-          setPairing(state)
-        }
+        if (isOpen(state)) setPairing(state)
       },
       (e: unknown) => console.error('Could not read the pairing this phone had open.', e),
     )
   }, [client, load])
+
+  /**
+   * At the one this phone still has open, if it has: only one may be, and a form that is
+   * refused for it has no way to stop it (review of #319).
+   */
+  const follow = async (): Promise<void> => {
+    let state: PairingState = { step: 'none' }
+    try {
+      state = await client.pairing.state()
+    } catch (e) {
+      // The form: starting one says what is wrong, and changes nothing.
+      console.error('Could not read the pairing this phone had open.', e)
+    }
+    setPairing(isOpen(state) ? state : { step: 'none' })
+  }
 
   if (pairing !== null) {
     return (
@@ -69,10 +82,14 @@ export default function App({
       failed={failed}
       now={now}
       onChanged={() => void load()}
-      onFollow={() => setPairing({ step: 'none' })}
+      onFollow={() => void follow()}
     />
   )
 }
+
+/** Whether a pairing is still this phone's to go on with or stop, one it cannot read included. */
+const isOpen = ({ step }: PairingState): boolean =>
+  step !== 'none' && step !== 'closed' && step !== 'paired'
 
 function List({
   client,

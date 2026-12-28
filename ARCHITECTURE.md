@@ -3129,14 +3129,19 @@ are the next. In `caregiver/screens/`, over the client above and nothing else.
 - **It says what was sent, and never scores it again** (KV-32). `present` compares a stored
   verdict with what today's rules say, which a viewer cannot: its history starts where
   sharing did. `presentAsSent` composes the same words from the facts the record carries,
-  and in place of that comparison says "decided by an earlier version of the rules" when it
-  was. Only when a *verdict* could have moved: version 2 changed words alone, so
+  and in place of that comparison says "decided by rules that have since changed" when they
+  have, as far as this app knows. Never "today's rules" (review of #319): a phone updated
+  before the check-in computer is sent verdicts that computer's own rules gave that morning.
+  Only when a *verdict* could have moved: version 2 changed words alone, so
   `VERDICTS_MOVED_IN` is set apart from `RULES_VERSION`, and a second fingerprint fails if a
-  verdict moves without it. A check-in from rules newer than the app keeps its own words.
+  verdict moves without it. A check-in from rules newer than the app keeps its own words;
+  its notes on what was never compared, for which no words are sent, are still composed.
 - **The caregiver names the person, on the phone.** A name never leaves the check-in device
   (KV-32), so the phone asks for one, says it stays there, and refuses one already used. It
   is kept with the share's keys, and outlives the share only until its "sharing has ended"
-  is taken off the list: with two people followed, that line has to say whose.
+  is taken off the list: with two people followed, that line has to say whose. Until named,
+  a share says when it was paired, so two left unnamed can be told apart. Ended, it says no
+  date (KV-31), so two that ended unnamed read the same.
 - **What is wrong is said beside the cards, never instead of them** (T13). Each way a
   delivery stops, each answer that is not a mailbox, and what is held aside has words of its
   own, saying that what is shown may not be the latest. None gives a cause this phone does
@@ -3145,8 +3150,13 @@ are the next. In `caregiver/screens/`, over the client above and nothing else.
 - **A card that is not from today says so**, by the person's day and not the phone's, or
   yesterday's "looks normal" reads as this morning's. That it is *missing* is #44's to say.
 - **It asks on opening, on coming back to the app, every five minutes while shown, and when
-  asked to.** Asking an empty mailbox hands nothing over, so none of it adds to the times the
-  person is shown (KV-311).
+  asked to.** Never while hidden (review of #319): a check-in fetched at 3 in the morning by an
+  app nobody was looking at would be shown to the person as fetched then. Asking an empty
+  mailbox hands nothing over, so that adds nothing to those times (KV-311).
+- **An ended share is read once when it is drawn**, which is what deletes check-ins left by
+  an app killed between marking the end and deleting them (T12, review of #319).
+- **"Follow someone else" goes back to a pairing still open**, where it can be stopped: only
+  one may be, and a form refused for it has no way to.
 - **A shell stood in for by a browser** (`caregiver/dev/`), to try the screens before #179.
   It keeps the phone's keys in `localStorage`, so lint refuses to let anything import it and
   the bundle test fails if it is reached.

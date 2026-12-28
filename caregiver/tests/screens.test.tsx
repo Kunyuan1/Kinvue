@@ -19,7 +19,7 @@ import { ASK_EVERY_MS } from '../screens/Followed'
 
 const NOW = Date.parse('2026-09-20T12:00:00Z')
 const RECEIVED: Received = { kind: 'received', added: 0, trouble: null, ack: 'done' }
-const MUM: ShareListed = { id: 'a', name: 'Mum', ended: false }
+const MUM: ShareListed = { id: 'a', name: 'Mum', pairedAt: null, ended: false }
 
 function checkIn(id: string, capturedAt: string, overrides: Parameters<typeof session>[0] = {}): SharedRecord {
   const s = session({ id, capturedAt, timeZone: 'UTC', ...overrides })
@@ -142,7 +142,7 @@ describe('the latest check-ins', () => {
     client.receive.mockRejectedValue(new Error('disk full'))
     await open()
     expect(screen.getByText('Looks normal')).toBeTruthy()
-    expect(screen.getByRole('status').textContent).toContain('could not be read or saved')
+    expect(screen.getByRole('alert').textContent).toContain('could not be read or saved')
   })
 
   it('costs one check-in its card, never the others, when one cannot be drawn', async () => {
@@ -176,6 +176,51 @@ describe('the latest check-ins', () => {
   })
 })
 
+describe('asked twice at once (review of #319)', () => {
+  it('asks the relay once, says "Asking…" until that answers, and says what it came to', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    let fail: (e: Error) => void = () => undefined
+    client.receive.mockReturnValue(new Promise((_, reject) => (fail = reject)))
+    await open()
+    await pass(ASK_EVERY_MS)
+    await act(async () => void document.dispatchEvent(new Event('visibilitychange')))
+    expect(client.receive).toHaveBeenCalledTimes(1)
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Asking…' }).disabled).toBe(true)
+    await act(async () => fail(new Error('disk full')))
+    expect(document.body.textContent).toContain('could not be read or saved')
+    // And the next one is a new ask, not the one that failed.
+    client.receive.mockResolvedValue(RECEIVED)
+    await press('Ask for new check-ins')
+    expect(client.receive).toHaveBeenCalledTimes(2)
+    expect(document.body.textContent).not.toContain('could not be read or saved')
+  })
+})
+
+describe('while it is hidden (review of #319)', () => {
+  const seen = (state: DocumentVisibilityState) =>
+    act(async () => {
+      vi.spyOn(document, 'visibilityState', 'get').mockReturnValue(state)
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+
+  it('asks the relay nothing, so no fetch is recorded that nobody saw, and asks on being seen', async () => {
+    await open()
+    expect(client.receive).toHaveBeenCalledTimes(1)
+    await seen('hidden')
+    await pass(ASK_EVERY_MS * 12)
+    expect(client.receive).toHaveBeenCalledTimes(1)
+    await seen('visible')
+    expect(client.receive).toHaveBeenCalledTimes(2)
+  })
+
+  it('asks nothing when it is opened hidden, and still draws what it holds', async () => {
+    vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+    await open()
+    expect(client.receive).not.toHaveBeenCalled()
+    expect(screen.getByText('Looks normal')).toBeTruthy()
+  })
+})
+
 describe('who they are', () => {
   it('asks for a name until there is one, and says it stays here', async () => {
     shares = [{ ...MUM, name: null }]
@@ -193,6 +238,17 @@ describe('who they are', () => {
     expect(screen.queryByLabelText(/What you call them/)).toBeNull()
   })
 
+  it('tells two nobody has named yet apart, by when each was paired', async () => {
+    shares = [
+      { ...MUM, name: null, pairedAt: '2026-09-18T10:00:00.000Z' },
+      { ...MUM, id: 'b', name: null, pairedAt: '2026-09-19T10:00:00.000Z' },
+    ]
+    await open()
+    expect(screen.getAllByRole('region', { name: /Someone you follow Paired with this phone on/ })).toHaveLength(2)
+    expect(screen.getByRole('region', { name: /September 18|18 September/ })).toBeTruthy()
+    expect(screen.getByRole('region', { name: /September 19|19 September/ })).toBeTruthy()
+  })
+
   it('says why a name was refused, and keeps what was typed', async () => {
     client.rename.mockResolvedValue({ ok: false, words: 'Not that one.' })
     await open()
@@ -206,7 +262,7 @@ describe('who they are', () => {
   })
 
   it('keeps each person’s check-ins under their own name', async () => {
-    shares = [MUM, { id: 'b', name: 'Dad', ended: false }]
+    shares = [MUM, { id: 'b', name: 'Dad', pairedAt: null, ended: false }]
     client.read.mockImplementation(async (id) => (id === 'a' ? holding(TODAY) : holding()))
     await open()
     expect(within(screen.getByRole('region', { name: 'Mum' })).getByText('Looks normal')).toBeTruthy()
@@ -233,6 +289,19 @@ describe('sharing that has ended (KV-31)', () => {
     await press('Take this off the list')
     expect(client.forget).toHaveBeenCalledWith('a')
     expect(screen.getByText(/does not follow anyone yet/)).toBeTruthy()
+  })
+})
+
+describe('a share that ended before this opening (T12, review of #319)', () => {
+  it('is read once, which deletes what an app killed as it ended left, and never asked for', async () => {
+    shares = [{ ...MUM, ended: true }]
+    client.read.mockResolvedValue({ ended: true })
+    await open()
+    expect(client.read).toHaveBeenCalledTimes(1)
+    expect(client.read).toHaveBeenCalledWith('a')
+    await pass(ASK_EVERY_MS)
+    expect(client.read).toHaveBeenCalledTimes(1)
+    expect(client.receive).not.toHaveBeenCalled()
   })
 })
 
@@ -303,6 +372,18 @@ describe('pairing', () => {
     expect(client.pairing.poll).toHaveBeenCalledTimes(2)
   })
 
+  it('hands on an address the browser would refuse, so our own words say what is wrong', async () => {
+    await open()
+    await press('Follow someone else')
+    client.pairing.start.mockResolvedValue({ ok: false, words: 'It has to start with https.' })
+    fireEvent.change(screen.getByLabelText(/relay’s address/), { target: { value: 'relay.example' } })
+    // A press, not a submit event: only a press runs the browser's own check first.
+    screen.getByRole('button', { name: 'Start pairing' }).click()
+    await settle()
+    expect(client.pairing.start).toHaveBeenCalledWith('relay.example', '')
+    expect(screen.getByRole('alert').textContent).toBe('It has to start with https.')
+  })
+
   it('says why it did not start, and keeps what was typed', async () => {
     await open()
     await press('Follow someone else')
@@ -326,6 +407,35 @@ describe('pairing', () => {
     expect(screen.getByText('Not the same.')).toBeTruthy()
   })
 
+  it('comes back to one left open, where it can be stopped, not to a form that is refused', async () => {
+    client.pairing.state.mockResolvedValue({ step: 'unreadable', words: 'From a newer app.' })
+    await open()
+    await press('Back')
+    await press('Follow someone else')
+    expect(screen.getByText('From a newer app.')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Stop pairing' })).toBeTruthy()
+  })
+
+  it('cannot be left while one is starting, which would open with nobody asking it', async () => {
+    await open()
+    await press('Follow someone else')
+    client.pairing.start.mockReturnValue(new Promise(() => undefined))
+    await press('Start pairing')
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Back' }).disabled).toBe(true)
+  })
+
+  it('opens the form when what is kept cannot be read just now, or the last one is over', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    await open()
+    client.pairing.state.mockResolvedValue({ step: 'closed', reason: 'ended', words: 'Over.' })
+    await press('Follow someone else')
+    expect(screen.getByLabelText(/letters and numbers/)).toBeTruthy()
+    await press('Back')
+    client.pairing.state.mockRejectedValue(new Error('disk'))
+    await press('Follow someone else')
+    expect(screen.getByLabelText(/letters and numbers/)).toBeTruthy()
+  })
+
   it('stops one, even one it cannot read', async () => {
     client.pairing.state.mockResolvedValue({ step: 'unreadable', words: 'From a newer app.' })
     await open()
@@ -338,7 +448,7 @@ describe('pairing', () => {
 
 describe('for the hand and the eye that use it', () => {
   it('sizes and outlines every control, and hides nothing by colour alone', async () => {
-    shares = [{ ...MUM, name: null }, { id: 'b', name: 'Dad', ended: true }]
+    shares = [{ ...MUM, name: null }, { id: 'b', name: 'Dad', pairedAt: null, ended: true }]
     await open()
     const controls = [...document.querySelectorAll('button, input')]
     expect(controls.length).toBeGreaterThan(3)

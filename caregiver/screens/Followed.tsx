@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useState } from 'react'
+import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import { presentAsSent } from '@kinvue/core/scoring'
 import { asRecord, type SharedRecord } from '@kinvue/core/share'
 import { CARD_BOX } from '@kinvue/ui/boxes'
@@ -8,7 +8,7 @@ import type { CaregiverClient, ShareListed, ShareShown } from '../phone'
 import type { Received } from '../receive'
 import NameForm from './NameForm'
 import { BUTTON, NOTE } from './sizes'
-import { answerWords, asideWords, latestDay, notToday, SOMEONE, storageWords, troubleWords } from './words'
+import { answerWords, asideWords, latestDay, notToday, pairedWords, SOMEONE, storageWords, troubleWords } from './words'
 
 /**
  * How often a shown share asks the relay for more. The check-in computer sends within
@@ -46,7 +46,9 @@ export default function Followed({
   const [naming, setNaming] = useState(false)
   const ended = share.ended || held?.ended === true
 
-  const ask = useCallback(async (): Promise<void> => {
+  /** The one running, which another ask joins: two would end each other's "Asking…". */
+  const running = useRef<Promise<void> | null>(null)
+  const askOnce = useCallback(async (): Promise<void> => {
     setAsking(true)
     let problem: string | null = null
     try {
@@ -66,6 +68,19 @@ export default function Followed({
     setFailed(problem)
     setAsking(false)
   }, [client, id, now])
+  const ask = useCallback((): Promise<void> => {
+    running.current ??= askOnce().finally(() => {
+      running.current = null
+    })
+    return running.current
+  }, [askOnce])
+
+  // Reading an ended share is what deletes check-ins an app killed as it ended left behind
+  // (T12, review of #319), and tries again a removal that failed. Nothing of it is drawn.
+  useEffect(() => {
+    if (!ended) return
+    client.read(id).catch((e: unknown) => console.error('Could not tidy an ended share.', e))
+  }, [client, id, ended])
 
   useEffect(() => {
     if (ended) return
@@ -77,17 +92,19 @@ export default function Followed({
       })
       // Said by `ask`, which reads it again.
       .catch(() => undefined)
-    void ask()
-    const timer = setInterval(() => void ask(), ASK_EVERY_MS)
-    // Back from another app: what was drawn may be hours old.
-    const back = (): void => {
+    // Only while it is seen (review of #319): what a hidden app fetched at 3 in the morning
+    // the person's list would show as fetched then, with nobody looking.
+    const askIfSeen = (): void => {
       if (document.visibilityState === 'visible') void ask()
     }
-    document.addEventListener('visibilitychange', back)
+    askIfSeen()
+    const timer = setInterval(askIfSeen, ASK_EVERY_MS)
+    // Back from another app: what was drawn may be hours old.
+    document.addEventListener('visibilitychange', askIfSeen)
     return () => {
       gone = true
       clearInterval(timer)
-      document.removeEventListener('visibilitychange', back)
+      document.removeEventListener('visibilitychange', askIfSeen)
     }
   }, [client, id, ended, ask])
 
@@ -96,6 +113,7 @@ export default function Followed({
 
   const cards = held === null || held.ended ? null : latestDay(held.checkIns)
   const latest = cards?.[0]
+  const older = latest === undefined ? null : notToday(latest, now())
   const relay = answer === null ? null : answerWords(answer.was)
   const notes =
     held === null || held.ended
@@ -103,10 +121,15 @@ export default function Followed({
       : [...(held.trouble === null ? [] : [troubleWords(held.trouble)]), ...asideWords(held.aside)]
 
   return (
-    <section aria-labelledby={heading}>
+    <section aria-labelledby={`${heading} ${heading}-paired`}>
       <h2 id={heading} className="text-xl font-semibold">
         {name}
       </h2>
+      {share.name === null && share.pairedAt !== null && (
+        <p id={`${heading}-paired`} className="mt-1 text-(--color-muted)">
+          {pairedWords(share.pairedAt)}
+        </p>
+      )}
       {share.name === null || naming ? (
         <div className="mt-3">
           <NameForm
@@ -121,9 +144,15 @@ export default function Followed({
         </div>
       ) : null}
 
+      {/* The phone's own storage failing, as the list says it: at once, not in its turn. */}
+      {failed !== null && (
+        <p role="alert" className={`mt-3 ${NOTE}`}>
+          {failed}
+        </p>
+      )}
       {/* Always there, so what arrives in it is spoken. */}
       <div role="status" className="mt-3 space-y-3">
-        {[failed, relay, ...notes].map(
+        {[relay, ...notes].map(
           (words) =>
             words !== null && (
               <p key={words} className={NOTE}>
@@ -131,7 +160,7 @@ export default function Followed({
               </p>
             ),
         )}
-        {latest !== undefined && notToday(latest, now()) !== null && <p>{notToday(latest, now())}</p>}
+        {older !== null && <p>{older}</p>}
         {cards?.length === 0 && (
           <p>
             No check-in has reached this phone yet. Their check-in computer sends them when it is

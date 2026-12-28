@@ -77,6 +77,20 @@ describe('a check-in as a viewer shows it (KV-318)', () => {
     expect(shown?.firedRules[0]?.explanation).toBe('An explanation of 110, newly put.')
   })
 
+  it('still says of one scored by newer rules what was never compared, from the counts sent', () => {
+    const newer = withAssessment(taken(), {
+      rulesVersion: RULES_VERSION + 1,
+      flag: 'elevated',
+      uncomparedMetrics: [{ metric: 'pulse', readings: 2, needed: 3, mean: 72 }],
+    })
+    expect(presentAsSent(sent(newer))?.uncomparedNote).toMatch(/Pulse was measured .* not compared/)
+  })
+
+  it('does not call the rules that scored it that morning old, or its own today’s', () => {
+    // The phone was updated first: the check-in computer's current rules are what gave this.
+    expect(OLDER_RULES).not.toMatch(/today|earlier version/i)
+  })
+
   it('has nothing to say of one never scored, and never makes a reading of one withheld', () => {
     expect(presentAsSent(sent(session()))).toBeNull()
     expect(sent(session({ vitals: { hrvSdnnMs: 41 } })).vitals.hrvSdnnMs).toBeNull()

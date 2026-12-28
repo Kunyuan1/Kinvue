@@ -300,6 +300,7 @@ export function createViewerPairing(options: {
       address: h.address,
       device: h.device as Keys,
       name: null,
+      pairedAt: new Date(now()).toISOString(),
       secrets: h.secrets,
       filesKey: await random32(),
     })

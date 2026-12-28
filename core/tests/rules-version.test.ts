@@ -185,8 +185,8 @@ describe('RULES_VERSION (KV-30)', () => {
     expect(
       { movedIn: VERDICTS_MOVED_IN, fingerprint: now },
       'A verdict, a rule or a severity has moved. If that was meant, set VERDICTS_MOVED_IN to ' +
-        'the new RULES_VERSION: a viewer never rescores, and says "decided by an earlier ' +
-        'version of the rules" only of what was scored before it.',
+        'the new RULES_VERSION: a viewer never rescores, and says "decided by rules ' +
+        'that have since changed" only of what was scored before it.',
     ).toEqual(VERDICTS)
     expect(VERDICTS_MOVED_IN).toBeLessThanOrEqual(RULES_VERSION)
   })

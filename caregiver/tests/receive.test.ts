@@ -59,7 +59,7 @@ beforeEach(async () => {
   meddle = () => undefined
   const secrets = await newSecrets()
   const filesKey = await random32()
-  share = { id: SHARE, ended: false, name: null, address: home.base, device: home.keys, secrets, filesKey }
+  share = { id: SHARE, ended: false, name: null, pairedAt: null, address: home.base, device: home.keys, secrets, filesKey }
   me = await publicKeys(secrets)
   await createShareStore(kept.secrets).add(share)
   await home.relay.enrolViewer(me.key, me.receiveKey, home.clock.at)
@@ -335,7 +335,7 @@ describe('sharing that has ended (T5, T12)', () => {
     expect(kept.secrets.kept.get('shares')).toBe(
       JSON.stringify({ version: 1, shares: [{ id: SHARE, ended: true, name: null }] }),
     )
-    expect(await client.shares()).toEqual([{ id: SHARE, ended: true, name: null }])
+    expect(await client.shares()).toEqual([{ id: SHARE, ended: true, name: null, pairedAt: null }])
     expect(await client.read(SHARE)).toEqual({ ended: true })
     const asked = paths.length
     expect(await client.receive(SHARE)).toEqual({ kind: 'ended' })
@@ -406,7 +406,7 @@ describe('sharing that has ended (T5, T12)', () => {
     meddle = answering(status, body)
     expect(await client.receive(SHARE)).toMatchObject({ kind })
     expect((await held()).envelopes).toHaveLength(4)
-    expect(await client.shares()).toEqual([{ id: SHARE, ended: false, name: null }])
+    expect(await client.shares()).toEqual([{ id: SHARE, ended: false, name: null, pairedAt: null }])
   })
 
   it('does not let a share still live be taken off the list', async () => {

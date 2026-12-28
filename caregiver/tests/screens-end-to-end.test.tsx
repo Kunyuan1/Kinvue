@@ -4,8 +4,10 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { presentAll, scoreSession } from '@kinvue/core/scoring'
 import { checkInMessage } from '@kinvue/core/sync/message'
 import { toShared } from '@kinvue/core/share'
+import { newSecrets, publicKeys, random32 } from '../crypto'
 import { createCaregiverClient } from '../phone'
 import App from '../screens/App'
+import { createShareStore, type LiveShare } from '../shares'
 import { history, type Household, household, phone, sealAll } from './helpers'
 
 /**
@@ -41,6 +43,37 @@ afterEach(async () => {
 const press = (name: string): void => void fireEvent.click(screen.getByRole('button', { name }))
 const type = (label: RegExp, value: string): void =>
   void fireEvent.change(screen.getByLabelText(label), { target: { value } })
+
+it('deletes, on the next opening, what an app killed as sharing ended left behind (T12)', async () => {
+  const kept = phone()
+  const id = '11111111-2222-4333-8444-555555555555'
+  const secrets = await newSecrets()
+  const { key, receiveKey } = await publicKeys(secrets)
+  const share: LiveShare = {
+    id, ended: false, name: NAME, pairedAt: null, address: home.base, device: home.keys, secrets,
+    filesKey: await random32(),
+  }
+  await createShareStore(kept.secrets).add(share)
+  await home.relay.enrolViewer(key, receiveKey, home.clock.at)
+  const messages = history(2).map((r) => checkInMessage(toShared(r, { shareId: 's', painNote: false })!))
+  const envelopes = await sealAll(home.sealer, { key, receiveKey }, messages)
+  await home.client.postEnvelopes(envelopes.map(({ stream, sealed }) => ({ viewer: key, stream, sealed })))
+  const opened = () => createCaregiverClient({ phone: kept, now: () => home.clock.at })
+  expect(await opened().receive(id)).toMatchObject({ added: 2 })
+
+  // Killed between the two: the list says it ended, and the file is still there.
+  kept.files.before = (what) => {
+    if (what === 'remove') throw new Error('killed')
+  }
+  await home.client.endViewer(key)
+  await expect(opened().receive(id)).rejects.toThrow('killed')
+  expect(kept.files.kept.size).toBe(1)
+  kept.files.before = () => undefined
+
+  render(<App client={opened()} now={() => home.clock.at} />)
+  expect(await screen.findByText(`${NAME}: sharing with this phone has ended.`)).toBeTruthy()
+  await waitFor(() => expect(kept.files.kept.size).toBe(0))
+})
 
 it('pairs, names someone, and shows their latest check-in as their own computer does', async () => {
   const kept = phone()

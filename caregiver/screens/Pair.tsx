@@ -213,7 +213,10 @@ function Start({
   }
 
   return (
+    // Not the browser's own check, whose bubble a webview may never draw: `relayAddress` says
+    // what is wrong with an address, in words (review of #319).
     <form
+      noValidate
       className="mt-4 space-y-5"
       onSubmit={(e) => {
         e.preventDefault()
@@ -257,7 +260,8 @@ function Start({
         <button type="submit" disabled={busy} className={PRIMARY}>
           Start pairing
         </button>
-        <button type="button" onClick={onBack} className={BUTTON}>
+        {/* Not while one is starting: it would open behind the list, with nobody asking it. */}
+        <button type="button" disabled={busy} onClick={onBack} className={BUTTON}>
           Back
         </button>
       </div>

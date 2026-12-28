@@ -16,7 +16,17 @@ export const FRAMING = 'Not a diagnosis, and not an emergency alert.'
 /** Whose a share is, in a sentence, until the caregiver has named them. */
 export const SOMEONE = 'Someone you follow'
 
-/** What stopped the last delivery, or null. The cards already held stand in every case. */
+/** Said of someone not named yet: two of them are otherwise the same on the screen. */
+export const pairedWords = (pairedAt: string): string =>
+  `Paired with this phone on ${new Date(pairedAt).toLocaleString(undefined, {
+    weekday: 'long',
+    day: 'numeric',
+    month: 'long',
+    hour: 'numeric',
+    minute: '2-digit',
+  })}.`
+
+/** What stopped the last delivery. The cards already held stand in every case. */
 export function troubleWords({ what }: Trouble): string {
   const after = 'Nothing after it is shown, so the latest below may not be the latest there is.'
   switch (what) {

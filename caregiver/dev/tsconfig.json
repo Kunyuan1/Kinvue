@@ -1,0 +1,11 @@
+{
+  // The stand-in shell alone: vite's types are its own, so the phone's code cannot come to use
+  // `import.meta.env` and still typecheck (review of #319). vite.config.ts runs on Node, and
+  // is checked with the tests.
+  "extends": "../tsconfig.json",
+  "compilerOptions": {
+    "types": ["vite/client"]
+  },
+  "include": ["**/*.ts", "**/*.tsx"],
+  "exclude": ["vite.config.ts"]
+}

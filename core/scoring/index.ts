@@ -931,9 +931,13 @@ export function present(
   }
 }
 
-/** Said on a viewer's card whose verdict today's rules might not have given (KV-318). */
+/**
+ * Said on a viewer's card whose verdict the rules this app knows might not have given (KV-318).
+ * Never "today's rules": a phone updated before the check-in computer is sent verdicts that
+ * morning's own rules gave, which this app already knows have changed (review of #319).
+ */
 export const OLDER_RULES =
-  'This was decided by an earlier version of the rules. Today’s might have said something different.'
+  'This was decided by rules that have since changed. The newer ones might have said something different.'
 
 /**
  * What a card says on a viewer's device, which has only what it was sent (KV-32, KV-318).
@@ -941,12 +945,16 @@ export const OLDER_RULES =
  * `present` scores the check-in again to say what today's rules would. A viewer must not:
  * its history starts where sharing did and some of it is held back, so it would answer from
  * less than the check-in device had, and could tell a caregiver the verdict was wrong. So
- * the verdict is the one sent, and in place of the drift line it says when the rules that
- * gave it have since moved. The words are composed now from the facts the record keeps, as
+ * the verdict is the one sent, and in place of the drift line it says when this app knows
+ * the rules that gave it have since moved. The words are composed now from the facts the record keeps, as
  * they are there, so both screens say the same.
  *
- * **One scored by newer rules keeps the words it came with.** This app does not know what
- * they were changed to, and would put back the ones they replaced.
+ * **One scored by newer rules keeps the words it came with**, its summary's and its rules'.
+ * This app does not know what they were changed to, and would put back the ones they replaced.
+ * The two notes are composed here all the same (review of #319): no words were sent for them,
+ * only the counts and dates they state, whose meaning a newer version cannot move without a new
+ * record format, which holds the check-in aside (KV-30). Left out, a card would no longer say
+ * that a reading was never compared.
  */
 export function presentAsSent(session: SessionRecord): Presentation | null {
   const stored = session.assessment

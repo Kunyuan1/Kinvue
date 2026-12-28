@@ -194,6 +194,18 @@ describe('the workspaces (KV-38)', () => {
     expect(tsconfig.compilerOptions?.lib).toEqual(['ES2023'])
   })
 
+  it.each(['caregiver', 'ui'])('typecheck %s with no types but the browser’s', (workspace) => {
+    // What a phone's webview has (KV-315). Node's types would let `Buffer` in, and vite's
+    // `import.meta.env`, which nothing on a phone provides (review of #319). The stand-in
+    // shell has a tsconfig of its own, which the one typecheck runs too.
+    const text = readFileSync(resolve(__dirname, `../${workspace}/tsconfig.json`), 'utf8')
+    const tsconfig = JSON.parse(text.replace(/^\s*\/\/.*$/gm, '')) as {
+      compilerOptions?: { types?: string[] }
+    }
+    expect(tsconfig.compilerOptions?.types).toEqual([])
+    expect(pkg.scripts.typecheck).toContain('tsc -p caregiver/dev ')
+  })
+
   it('keep the desktop app named kinvue, so its history stays where it was', () => {
     // Electron names the user-data folder after the app's package (`%APPDATA%\kinvue`),
     // and the history, the API key and the protection all live there. Renaming the
