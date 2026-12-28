@@ -16,15 +16,17 @@ describe('a relay’s address', () => {
     ['https://relay.example', 'https://relay.example'],
     ['  https://Relay.Example:8443/ ', 'https://relay.example:8443'],
     ['http://127.0.0.1:8080', 'http://127.0.0.1:8080'],
-    ['http://[::1]:8080', 'http://[::1]:8080'],
   ])('takes %j', (typed, origin) => {
-    expect(relayAddress(typed)).toEqual({ origin })
+    expect(relayAddress(typed, true)).toEqual({ origin })
   })
 
   it.each([
     ['http://relay.example', 'https://'],
     ['http://localhost:8080', 'https://'],
     ['http://127.0.0.1.example', 'https://'],
+    // This machine too, and not where the phone's app would send (review of #328).
+    ['http://[::1]:8080', 'https://'],
+    ['http://127.0.0.2:8080', 'https://'],
     ['ftp://relay.example', 'https://'],
     ['relay.example', 'https://'],
     ['', 'https://'],
@@ -33,12 +35,16 @@ describe('a relay’s address', () => {
     ['https://relay.example/?x=1', 'at its name alone'],
     ['https://relay.example/#x', 'at its name alone'],
   ])('refuses %j, saying why', (typed, says) => {
-    expect(relayAddress(typed)).toEqual({ problem: expect.stringContaining(says) })
+    expect(relayAddress(typed, true)).toEqual({ problem: expect.stringContaining(says) })
   })
 
   it('is refused before anything is sent', async () => {
     const secrets = await newSecrets()
     expect(() => createViewerRelay({ address: 'http://relay.example', secrets })).toThrow('https://')
+    // This machine too, unless it is told otherwise (review of #328).
+    const here = { address: 'http://127.0.0.1:8080', secrets }
+    expect(() => createViewerRelay(here)).toThrow('https://')
+    expect(createViewerRelay({ ...here, thisMachine: true }).address).toBe(here.address)
   })
 })
 

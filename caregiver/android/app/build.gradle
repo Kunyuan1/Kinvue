@@ -1,0 +1,54 @@
+import groovy.json.JsonSlurper
+
+apply plugin: 'com.android.application'
+
+android {
+    namespace = 'app.kinvue.caregiver'
+    compileSdk = rootProject.ext.compileSdkVersion
+    defaultConfig {
+        // An app's name for good, once anyone has installed it (#179).
+        applicationId 'app.kinvue.caregiver'
+        minSdkVersion rootProject.ext.minSdkVersion
+        targetSdkVersion rootProject.ext.targetSdkVersion
+        versionCode 1
+        versionName '0.1.0'
+    }
+    buildFeatures {
+        buildConfig = true
+    }
+    buildTypes {
+        release {
+            minifyEnabled = true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt')
+        }
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_21
+        targetCompatibility JavaVersion.VERSION_21
+    }
+}
+
+dependencies {
+    implementation project(':capacitor-android')
+    implementation "androidx.appcompat:appcompat:${rootProject.ext.androidxAppCompatVersion}"
+    testImplementation "junit:junit:${rootProject.ext.junitVersion}"
+}
+
+// The page has to be in the app and nowhere else (KV-34). `caregiver/tests/shell.test.ts` holds
+// the committed files to that; this holds what is being packed to it, whatever wrote it:
+// Capacitor's live reload does it by putting an address in this very file.
+tasks.register('checkShell') {
+    def assets = file('src/main/assets')
+    doLast {
+        def config = new JsonSlurper().parse(new File(assets, 'capacitor.config.json'))
+        def allowed = ['androidScheme', 'errorPath'] as Set
+        def other = (config.server ?: [:]).keySet() - allowed
+        if (!other.isEmpty()) {
+            throw new GradleException("capacitor.config.json: server.${other.first()} is not allowed. The page ships in the app.")
+        }
+        if (!new File(assets, 'public/index.html').exists()) {
+            throw new GradleException('There is no page to pack. Run `npm run build -w caregiver` first.')
+        }
+    }
+}
+tasks.named('preBuild') { dependsOn 'checkShell' }

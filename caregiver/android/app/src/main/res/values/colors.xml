@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- As ui/theme.css has them. -->
+<resources>
+    <color name="ground">#0f1115</color>
+    <color name="raised">#171a21</color>
+    <color name="ink">#e8eaed</color>
+    <color name="muted">#9aa3b2</color>
+    <color name="series">#5b8def</color>
+</resources>

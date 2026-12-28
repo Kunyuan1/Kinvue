@@ -41,7 +41,7 @@ describe('the workspaces (KV-38)', () => {
     expect(pkg.workspaces).toEqual(['core', 'ui', 'app', 'relay', 'caregiver'])
   })
 
-  it('leave the caregiver’s client running on libsodium and React alone (KV-315, KV-318)', () => {
+  it('leave the caregiver’s client running on libsodium, React and its shell alone (KV-315, KV-318, KV-327)', () => {
     // It holds the phone's keys and a person's check-ins, so a package beside them is
     // decided, as the relay's are. Core and
     // ui are bundled in, `*` for the reason below, and esbuild is what its test bundles it
@@ -54,6 +54,8 @@ describe('the workspaces (KV-38)', () => {
       optionalDependencies: undefined,
     })
     expect(Object.keys(dependencies ?? {}).sort()).toEqual([
+      '@capacitor/android',
+      '@capacitor/core',
       'libsodium',
       'libsodium-wrappers',
       'react',

@@ -1,0 +1,132 @@
+package app.kinvue.caregiver;
+
+import android.app.KeyguardManager;
+import android.hardware.biometrics.BiometricManager.Authenticators;
+import android.hardware.biometrics.BiometricPrompt;
+import android.os.Bundle;
+import android.os.CancellationSignal;
+import android.os.SystemClock;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.WindowManager;
+import android.widget.TextView;
+import androidx.activity.OnBackPressedCallback;
+import com.getcapacitor.BridgeActivity;
+
+/** The app's one screen: the page, and over it the lock (KV-327, T5). */
+public class MainActivity extends BridgeActivity {
+
+    /** The app's, not this screen's: turning the phone or coming back can draw another screen. */
+    private AppLock lock;
+    private final Question question = new Question();
+    private View cover;
+
+    @Override
+    protected void onCreate(Bundle state) {
+        registerPlugin(PhonePlugin.class);
+        registerPlugin(NoWebViewPlugin.class);
+        super.onCreate(state);
+        lock = CaregiverApp.of(this).lock;
+        // No picture of it, on any version: not in the list of recent apps, which is there for
+        // anyone to see, and no screenshot or recording, which goes where photos are backed up to
+        // and stays when the check-in it shows is deleted (review of #328).
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        cover = getLayoutInflater().inflate(R.layout.locked, null);
+        addContentView(
+            cover,
+            new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+        );
+        cover.findViewById(R.id.unlock).setOnClickListener((pressed) -> ask());
+        // Opened from the start, and not drawn anew by Android, which hands back what it had: the
+        // last screen was closed, though the app may have gone on running.
+        if (state == null) lock.lock();
+        lock.watch(this, this::draw);
+        // Left to Android, Back puts the app behind the others and closes nothing, so it would come
+        // back open for a minute, to whoever was handed the phone (review of #328).
+        getOnBackPressedDispatcher().addCallback(
+            this,
+            new OnBackPressedCallback(true) {
+                @Override
+                public void handleOnBackPressed() {
+                    lock.lock();
+                    moveTaskToBack(true);
+                }
+            }
+        );
+    }
+
+    @Override
+    public void onStart() {
+        super.onStart();
+        lock.returned(SystemClock.elapsedRealtime());
+        draw();
+    }
+
+    @Override
+    public void onResume() {
+        super.onResume();
+        if (!lock.isOpen() && question.isDue()) ask();
+    }
+
+    @Override
+    public void onStop() {
+        super.onStop();
+        lock.left(SystemClock.elapsedRealtime());
+        question.left();
+    }
+
+    @Override
+    public void onDestroy() {
+        lock.forget(this);
+        super.onDestroy();
+    }
+
+    /**
+     * The page is taken out of sight, not only covered, so a screen reader does not find it under
+     * the lock and it knows it is hidden, and asks the relay for nothing. It is not loaded afresh:
+     * the key to what is kept is not tied to the unlock, so whoever could read this page's memory
+     * could open the files too, and somebody typing would lose it to a dark screen for nothing
+     * (review of #328).
+     */
+    private void draw() {
+        boolean open = lock.isOpen();
+        cover.setVisibility(open ? View.GONE : View.VISIBLE);
+        if (bridge != null) bridge.getWebView().setVisibility(open ? View.VISIBLE : View.INVISIBLE);
+    }
+
+    private void ask() {
+        if (!question.ask()) return;
+        if (!getSystemService(KeyguardManager.class).isDeviceSecure()) {
+            say(R.string.locked_no_screen_lock);
+            return;
+        }
+        say(R.string.locked_why);
+        question.putUp();
+        new BiometricPrompt.Builder(this)
+            .setTitle(getString(R.string.locked_title))
+            .setSubtitle(getString(R.string.locked_why))
+            // Strong alone: a face the camera takes from a photo is a weak one, and a phone with no
+            // better is asked for its PIN.
+            .setAllowedAuthenticators(Authenticators.BIOMETRIC_STRONG | Authenticators.DEVICE_CREDENTIAL)
+            .build()
+            .authenticate(new CancellationSignal(), getMainExecutor(), new BiometricPrompt.AuthenticationCallback() {
+                @Override
+                public void onAuthenticationSucceeded(BiometricPrompt.AuthenticationResult result) {
+                    question.takenDown(false);
+                    lock.opened();
+                }
+
+                @Override
+                public void onAuthenticationError(int code, CharSequence why) {
+                    boolean byThePhone = code == BiometricPrompt.BIOMETRIC_ERROR_CANCELED;
+                    question.takenDown(byThePhone);
+                    boolean theirs = code == BiometricPrompt.BIOMETRIC_ERROR_USER_CANCELED;
+                    if (!byThePhone && !theirs) say(R.string.locked_unavailable);
+                }
+            });
+    }
+
+    private void say(int words) {
+        ((TextView) cover.findViewById(R.id.locked_why)).setText(words);
+    }
+}

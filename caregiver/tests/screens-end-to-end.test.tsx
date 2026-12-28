@@ -59,7 +59,7 @@ it('deletes, on the next opening, what an app killed as sharing ended left behin
   const messages = history(2).map((r) => checkInMessage(toShared(r, { shareId: 's', painNote: false })!))
   const envelopes = await sealAll(home.sealer, { key, receiveKey }, messages)
   await home.client.postEnvelopes(envelopes.map(({ stream, sealed }) => ({ viewer: key, stream, sealed })))
-  const opened = () => createCaregiverClient({ phone: kept, now: () => home.clock.at })
+  const opened = () => createCaregiverClient({ phone: kept, now: () => home.clock.at, thisMachine: true })
   expect(await opened().receive(id)).toMatchObject({ added: 2 })
 
   // Killed between the two: the list says it ended, and the file is still there.
@@ -83,7 +83,7 @@ it('pairs, names someone, and shows their latest check-in as their own computer 
   const records = taken.map((r, i) => ({ ...r, assessment: scoreSession(r, taken.slice(0, i)) }))
   home.clock.at = Date.parse(records[8]!.capturedAt) + 60 * 60 * 1000
   const now = (): number => home.clock.at
-  render(<App client={createCaregiverClient({ phone: kept, now })} now={now} />)
+  render(<App client={createCaregiverClient({ phone: kept, now, thisMachine: true })} now={now} />)
   fireEvent.click(await screen.findByRole('button', { name: 'Follow someone' }))
 
   const opened = await home.pairing.open()

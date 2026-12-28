@@ -1,0 +1,19 @@
+// Capacitor 9.2.1's own, from its Android template, so what it was tested with is what is
+// built. Moved with it, never alone.
+ext {
+    // Android 11: the first where the system asks for a fingerprint, a face or the screen lock
+    // in one prompt, so the app lock needs no library (KV-327).
+    minSdkVersion = 30
+    compileSdkVersion = 37
+    targetSdkVersion = 37
+    androidxActivityVersion = '1.13.0'
+    androidxAppCompatVersion = '1.8.0'
+    androidxCoordinatorLayoutVersion = '1.3.0'
+    androidxCoreVersion = '1.19.1'
+    androidxFragmentVersion = '1.9.1'
+    androidxWebkitVersion = '1.17.1'
+    androidxWindowVersion = '1.5.1'
+    junitVersion = '4.13.2'
+    androidxJunitVersion = '1.3.0'
+    androidxEspressoCoreVersion = '3.7.0'
+}

@@ -26,8 +26,9 @@ It should be enough to understand how the system fits together and where to make
 > removed again (#40), and each approved phone is sent its check-ins through it, sealed so
 > only it can open them (#41, KV-304). Of the caregiver's app that reads them (#42), the
 > part that receives and checks them is built (KV-315), and its screens, to pair and to read
-> the latest check-ins (KV-318), their history and trends (KV-321); there is no phone app
-> around them, so nothing to install. Nothing here has been used by anyone it was built for.
+> the latest check-ins (KV-318), their history and trends (KV-321). The Android app around
+> them is written (KV-327) and has not run on a phone, so there is nothing to install yet.
+> Nothing here has been used by anyone it was built for.
 
 ---
 
@@ -41,7 +42,7 @@ It should be enough to understand how the system fits together and where to make
 | **core/** | Framework-free TypeScript: baseline, rules, scoring, session types, demo seed, the share set, the sync protocol |
 | **ui/** | React components and theme colours that both of the caregiver's screens draw with: a check-in, the trend (KV-318) |
 | **relay/** | Node 22+ · `node:http(s)` and `node:crypto` only, bundled with core into one file by esbuild — the household's own relay (KV-39), which the desktop app sends through (KV-304) |
-| **caregiver/** | TypeScript and React 19 for a phone's webview, with no Node: libsodium and WebCrypto — what receives, checks and keeps the check-ins sent to a caregiver (KV-315), and its screens for pairing, the latest check-ins (KV-318), and history and trends (KV-321); no phone app around it yet |
+| **caregiver/** | TypeScript and React 19 for a phone's webview, with no Node: libsodium and WebCrypto — what receives, checks and keeps the check-ins sent to a caregiver (KV-315), and its screens for pairing, the latest check-ins (KV-318), and history and trends (KV-321). Its Android app is Capacitor 9 and Java, with one plugin of ours and no other added (KV-327) |
 | **Vitals** | [Presage SmartSpectra](https://smartspectra.presagetech.com/) `@smartspectra/node-sdk` v3 — camera-based pulse, breathing and HRV |
 | **Data** | A single JSON file under Electron's `userData`. No server and no database of ours; the SDK itself calls out during a capture (KV-65) |
 | **Build** | electron-vite 5 on Vite 7 · TypeScript 5.9 · Vitest · ESLint 10 |
@@ -430,6 +431,10 @@ caregiver/               `@kinvue/caregiver`: the caregiver's client (#42), for 
     NameForm.tsx         what the caregiver calls them, kept on the phone alone
     words.ts             what is said when it is not simply a check-in
     sizes.ts, styles.css the phone's controls and text
+  shell/                 the page of the phone's app: the client over the phone's own
+                         storage and requests, and the build that packs it (KV-327)
+  android/               the Android app around that page: what it keeps, the lock, the
+                         requests to the relay, and nothing from a backup (KV-327)
   dev/                   those screens in a browser on this computer, for trying them. It
                          keeps keys where a page's scripts can read them: never shipped
   tests/                 against the real relay and the check-in device's own code, and
@@ -505,7 +510,7 @@ cp .env.example .env         # then paste the key into SMARTSPECTRA_API_KEY
 npm run dev
 ```
 
-Checks — these four are exactly what CI runs:
+Checks — these four are what CI runs, beside building the Android app (KV-327):
 
 ```bash
 npm run lint         # eslint, one config over every workspace
@@ -545,12 +550,32 @@ does, and keeps it encrypted in `userData` (KV-19). Going past that screen with 
 pressing "Take a reading" brings it back. There is no synthetic fallback, because a
 check-in that quietly invented vitals would be worse than no check-in at all.
 
+### The caregiver's app on Android (KV-327)
+
+Building it needs a JDK 21 or later and Android Studio, or its SDK, with Google's licences
+accepted there. CI builds it on every pull request without either. It opens on Android 11
+and later. The page is built first, and Gradle refuses to pack an app without one:
+
+```powershell
+npm run build -w caregiver
+```
+
+Then open `caregiver/android` in Android Studio and press Run, or, with a phone plugged in:
+
+```powershell
+caregiver\android\gradlew.bat -p caregiver\android installDebug
+```
+
+A debug build may reach a relay on this computer, at `http://127.0.0.1:8787`, once
+`adb reverse tcp:8787 tcp:8787` has pointed the phone's own port at it. A release speaks
+HTTPS alone. The app is not signed for release and is in no store: both are #179's.
+
 ### The relay (KV-39)
 
 The household's own relay, for remote access (Phase 5). The desktop app pairs phones
 through it (#40) and posts each one its check-ins, sealed so only that phone can open them
-(#41). There is no phone app to collect them with yet (#42, #179), so running one now is
-for trying it; what it is sent is under *Privacy*.
+(#41). The Android app that collects them has yet to run on a phone (KV-327, #179), so
+running one now is for trying it; what it is sent is under *Privacy*.
 
 To try it in a checkout, which builds it and then runs it:
 
@@ -991,7 +1016,9 @@ a push to it (KV-54).
 - **PR body** carries a bare `Closes #<issue-number>`. `KV-##` alone is plain text to
   GitHub and closes nothing.
 - **PRs** use the template (`.github/pull_request_template.md`). One ticket ≈ one PR.
-- **CI** (`.github/workflows/ci.yml`) runs on every PR: lint, typecheck, test, build.
+- **CI** (`.github/workflows/ci.yml`) runs on every PR: lint, typecheck, test, build,
+  and the caregiver's Android app compiled, its Java tested, and what it asks for and lets
+  in compared with `caregiver/android/app/merged.txt` (KV-327).
 - **Dependabot** (`.github/dependabot.yml`) opens dependency PRs — weekly for npm, with
   minor and patch bumps grouped into one. They are the one exception to the ticket,
   branch-naming and PR-title rules: no KV number and no `Closes` line. Major versions,
@@ -1003,6 +1030,13 @@ a push to it (KV-54).
   comment `@dependabot unignore @types/node`; `@dependabot show @types/node ignore
   conditions` lists what is held back, when a bump never arrives (see the comment in
   `dependabot.yml`).
+- **A red Capacitor bump from Dependabot is a notice, not a PR to fix** (KV-327).
+  `caregiver/tests/shell.test.ts` fails when the new release builds with other versions than
+  `caregiver/android/variables.gradle` and `caregiver/android/build.gradle` have, and
+  Dependabot edits neither. Open a ticket, and in its PR bump both packages, copy the versions
+  from the new `@capacitor/android/capacitor/build.gradle`, read what else that test says has
+  changed, and try the app on a phone. Dependabot closes its own PR once main has the new
+  version. A green one is tried on a phone too, before it is merged.
 - **A green Dependabot PR has not been run.** Dependabot PRs skip the template's *Ran the
   app* box. CI launches Electron only when a PR moves it, the SDK or koffi beneath the SDK
   in the lockfile, in the *Electron or SDK bump boots* job (KV-127). That job lists what
@@ -1200,5 +1234,8 @@ a push to it (KV-54).
   the caregiver's phone alike.
 - **Change the caregiver's phone screens** → `caregiver/screens/`; `npm run dev -w caregiver`
   serves them to a browser here, beside a running relay.
+- **Change what the caregiver's phone app may do** → `caregiver/android/` and
+  `caregiver/shell/`. `caregiver/tests/shell.test.ts` lists what it may ask Android for, load
+  and depend on, and fails on anything else.
 - **Change what a caregiver's phone does with a check-in** → `caregiver/receive.ts`. Read
   threat T13 in `ARCHITECTURE.md` first.

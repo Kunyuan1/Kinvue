@@ -1,0 +1,8 @@
+rootProject.name = 'kinvue-caregiver'
+
+include ':app'
+
+// Capacitor itself, as npm installed it: the one piece of native code here that is not ours
+// or Google's. No plugin is included beside it (KV-327).
+include ':capacitor-android'
+project(':capacitor-android').projectDir = new File(settingsDir, '../../node_modules/@capacitor/android/capacitor')

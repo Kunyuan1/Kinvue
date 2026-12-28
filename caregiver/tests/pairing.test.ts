@@ -33,7 +33,13 @@ function aPhone(meddle: { with: Meddle } = { with: () => undefined }) {
   }
   const shares = createShareStore(kept.secrets)
   const open = (): ViewerPairing =>
-    createViewerPairing({ secrets: kept.secrets, shares, fetch: send, now: () => home.clock.at })
+    createViewerPairing({
+      secrets: kept.secrets,
+      shares,
+      fetch: send,
+      now: () => home.clock.at,
+      thisMachine: true,
+    })
   const it = { kept, paths, shares, pairing: open(), restart: () => void (it.pairing = open()) }
   return it
 }
@@ -240,6 +246,7 @@ describe('a reveal whose answer was lost (review of #316)', () => {
     await home.pairing.confirm()
     const kept = down.kept.secrets.kept.get('pairing')
     const cut = createViewerPairing({
+      thisMachine: true,
       secrets: down.kept.secrets,
       shares: down.shares,
       now: () => home.clock.at + PAIRING_TTL_MS,
@@ -360,6 +367,7 @@ describe('a pairing that ends without this phone', () => {
   it('reads the relay’s own words for a clock that has drifted', async () => {
     const kept = phone()
     const drifted = createViewerPairing({
+      thisMachine: true,
       secrets: kept.secrets,
       shares: createShareStore(kept.secrets),
       now: () => home.clock.at + REQUEST_WINDOW_MS + 1,
@@ -495,7 +503,7 @@ describe('starting', () => {
 describe('what the relay takes a phone for', () => {
   it('is asked at a route of its own, before, while and after it is a viewer', async () => {
     const secrets = await newSecrets()
-    const relay = createViewerRelay({ address: home.base, secrets, now: () => home.clock.at })
+    const relay = createViewerRelay({ address: home.base, secrets, now: () => home.clock.at, thisMachine: true })
     expect(standingOf(await relay.standing())).toBe('not-enrolled')
     const { key, receiveKey } = await publicKeys(secrets)
     await home.relay.enrolViewer(key, receiveKey, home.clock.at)

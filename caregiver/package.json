@@ -5,9 +5,12 @@
   "description": "The caregiver's client: pairs with a check-in device, then receives, checks and keeps the check-ins it is sent (KV-34, #42).",
   "type": "module",
   "scripts": {
-    "dev": "vite dev --config dev/vite.config.ts"
+    "dev": "vite dev --config dev/vite.config.ts",
+    "build": "vite build --config shell/vite.config.ts"
   },
   "dependencies": {
+    "@capacitor/android": "9.2.1",
+    "@capacitor/core": "9.2.1",
     "libsodium": "0.8.4",
     "libsodium-wrappers": "0.8.4",
     "react": "^19.3.0",

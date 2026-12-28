@@ -10,7 +10,8 @@ import lock from '../package-lock.json'
 /**
  * Electron and the SDK are pinned to exact versions (KV-131), and so are
  * electron-builder (KV-19), which packages, fuses and will sign the app, and
- * libsodium (KV-231), which signs and seals what the app shares.
+ * libsodium (KV-231), which signs and seals what the app shares, and Capacitor (KV-327),
+ * the shell of the caregiver's app.
  *
  * The comment in `.github/dependabot.yml` asks that nobody relax them back to
  * a range, and a comment is all that would stop it: restore a caret by hand,
@@ -19,10 +20,10 @@ import lock from '../package-lock.json'
  * `lint-boundary.test.ts` — a green run cannot tell "pinned" from "someone
  * relaxed it" — so it is asserted here instead.
  *
- * Why these four and nothing else is in the dependabot.yml comment: CI cannot
+ * Why these five and nothing else is in the dependabot.yml comment: CI cannot
  * prove Electron's native ABI or the SDK's network behaviour, never builds the
- * installer, and cannot tell a crypto release that keeps the keys from one that
- * sends them somewhere; the build covers everything else.
+ * installer, never runs the phone's app, and cannot tell a crypto release that keeps
+ * the keys from one that sends them somewhere; the build covers everything else.
  */
 
 type Deps = Record<string, string>
@@ -31,7 +32,8 @@ type Deps = Record<string, string>
 // cast: a lockfile that records the workspace elsewhere fails the test below by name,
 // and every pin then reads as missing, rather than throwing at import (review of #214).
 type Workspace = { dependencies?: Deps; devDependencies?: Deps }
-const app: Workspace = (lock.packages as Record<string, Workspace | undefined>)['app'] ?? {}
+const workspaces = lock.packages as Record<string, Workspace | undefined>
+const app: Workspace = workspaces['app'] ?? {}
 const installed = lock.packages as Record<string, { version?: string } | undefined>
 
 const PINNED: [name: string, declared: string | undefined, locked: string | undefined][] = [
@@ -58,6 +60,15 @@ const PINNED: [name: string, declared: string | undefined, locked: string | unde
   // The build that does the cryptography, under the wrappers. They ask for it with a
   // caret, so it is pinned directly, or a bump of the wrappers alone leaves it behind.
   ['libsodium', (desktop.dependencies as Deps).libsodium, app.dependencies?.libsodium],
+  // KV-327: native code on the phone that holds a caregiver's keys. CI compiles it and
+  // never runs it.
+  ...(['@capacitor/android', '@capacitor/core'] as const).map(
+    (name): [string, string | undefined, string | undefined] => [
+      name,
+      caregiver.dependencies[name],
+      workspaces['caregiver']?.dependencies?.[name],
+    ],
+  ),
 ]
 
 /** dependabot.yml's groups other than the routine one, by name, with their patterns. */
@@ -121,7 +132,8 @@ describe('exact version pins (KV-131)', () => {
     // chore nobody reads as one — the thing the pin is for (dependabot.yml).
     const yml = readFileSync(join(__dirname, '../.github/dependabot.yml'), 'utf8')
     const excluded = /minor-and-patch:[\s\S]*?exclude-patterns: \[([^\]]*)\]/.exec(yml)?.[1] ?? ''
-    const pattern = name.startsWith('@smartspectra/') ? '"@smartspectra/*"' : `"${name}"`
+    const scope = /^@(?:smartspectra|capacitor)\//.exec(name)?.[0]
+    const pattern = scope === undefined ? `"${name}"` : `"${scope}*"`
     expect(excluded).toContain(pattern)
   })
 
@@ -141,6 +153,10 @@ describe('exact version pins (KV-131)', () => {
       libsodium: deps.libsodium,
       'libsodium-wrappers': deps['libsodium-wrappers'],
     })
+    // Capacitor's two are one release as well, and move together (KV-327).
+    expect(caregiver.dependencies['@capacitor/android']).toBe(caregiver.dependencies['@capacitor/core'])
+    expect(ownGroups(yml).get('capacitor')).toEqual(['"@capacitor/*"'])
+    expect(yml.indexOf('\n      capacitor:\n')).toBeLessThan(yml.indexOf('\n      minor-and-patch:\n'))
     expect(yml.indexOf('\n      libsodium:\n')).toBeLessThan(yml.indexOf('\n      minor-and-patch:\n'))
   })
 })

@@ -70,6 +70,8 @@ export function createCaregiverClient(options: {
   phone: Phone
   fetch?: typeof fetch
   now?: () => number
+  /** See `relayAddress`. Left out, https alone. */
+  thisMachine?: boolean
 }): CaregiverClient {
   const { phone, now } = options
   const shares = createShareStore(phone.secrets)
@@ -98,7 +100,13 @@ export function createCaregiverClient(options: {
   }
 
   return {
-    pairing: createViewerPairing({ secrets: phone.secrets, shares, fetch: options.fetch, now }),
+    pairing: createViewerPairing({
+      secrets: phone.secrets,
+      shares,
+      fetch: options.fetch,
+      now,
+      thisMachine: options.thisMachine,
+    }),
     shares: async () =>
       (await shares.list()).map((s) => ({
         id: s.id,
@@ -120,6 +128,7 @@ export function createCaregiverClient(options: {
             secrets: share.secrets,
             fetch: options.fetch,
             now,
+            thisMachine: options.thisMachine,
           })
           const received = await receiveOnce({ share, relay, store })
           if (received.kind === 'ended-unconfirmed') unsigned.add(id)

@@ -8,7 +8,7 @@ import { standIn, throughHere } from './stand-in'
 const root = document.getElementById('root')
 if (root === null) throw new Error('index.html is missing #root')
 
-const client = createCaregiverClient({ phone: standIn, fetch: throughHere })
+const client = createCaregiverClient({ phone: standIn, fetch: throughHere, thisMachine: true })
 createRoot(root).render(
   <StrictMode>
     <App client={client} />

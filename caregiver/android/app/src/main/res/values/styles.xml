@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="AppTheme" parent="Theme.AppCompat.NoActionBar">
+        <item name="android:windowBackground">@color/ground</item>
+        <item name="colorAccent">@color/series</item>
+    </style>
+
+    <!-- The one Capacitor's activity puts on itself. -->
+    <style name="AppTheme.NoActionBar" parent="AppTheme" />
+</resources>
