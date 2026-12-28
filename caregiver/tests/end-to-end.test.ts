@@ -9,7 +9,9 @@ import type { ApprovedViewer } from '../../app/main/device-viewers'
 import { createOutboxStore } from '../../app/main/outbox'
 import { fillOnce } from '../../app/main/outbox-fill'
 import { RENEW_AFTER_MS, sendOnce } from '../../app/main/outbox-send'
+import { createCheckInStore, whoseOf } from '../check-ins'
 import { createCaregiverClient } from '../phone'
+import { createShareStore } from '../shares'
 import { history, type Household, household, phone } from './helpers'
 
 /**
@@ -41,14 +43,20 @@ afterEach(async () => {
 })
 
 /** The check-in device's outbox over `records`, sending to whoever is in `viewers`. */
-function sending(records: SessionRecord[], viewers: ApprovedViewer[]) {
+function sending(records: SessionRecord[], viewers: ApprovedViewer[], gone: string[] = []) {
   const outbox = createOutboxStore(join(dir, 'outbox.json'), cipher)
   const list = { load: async () => 'ready' as const, list: () => viewers }
   const failed = (err: unknown): void => {
     throw err
   }
   return async () => {
-    await fillOnce({ viewers: list, outbox, sessions: async () => records, failed })
+    await fillOnce({
+      viewers: list,
+      outbox,
+      sessions: async () => records,
+      deleted: async () => gone,
+      failed,
+    })
     return sendOnce({
       viewers: list,
       outbox,
@@ -106,7 +114,13 @@ it('carries check-ins from the device to the phone, and takes them back', async 
   expect(await send()).toMatchObject({ kind: 'sent', posted: 9 })
   expect(await client.receive(share)).toEqual({ kind: 'received', added: 9, trouble: null, ack: 'done' })
   const read = await client.read(share)
-  expect(read).toEqual({ ended: false, trouble: null, checkIns: expected(), aside: [] })
+  expect(read).toEqual({
+    ended: false,
+    trouble: null,
+    checkIns: expected(),
+    aside: [],
+    deleted: { count: 0, latest: false },
+  })
   expect(expected()).toHaveLength(9)
   expect(JSON.stringify(read)).toContain('the left knee')
   expect(JSON.stringify([...kept.files.kept])).not.toContain('"pat"')
@@ -170,4 +184,84 @@ it('takes a check-in sealed again after thirteen days as the one it holds (T13)'
   // Without the grant the note's field is not sent at all.
   const [record] = history(1)
   expect(toShared(record!, { shareId: 'the-share', painNote: false })).not.toHaveProperty('answers.painNote')
+})
+
+it('deletes on the phone what is deleted at the check-in computer, though the app is killed (KV-325, T12)', async () => {
+  const kept = phone()
+  const open = () => createCaregiverClient({ phone: kept, now: () => home.clock.at })
+  const { share, approved } = await pairWith(open(), true)
+  const records = history(4)
+  records[1] = { ...records[1]!, answers: { ...records[1]!.answers, painNote: 'the left knee' } }
+  records[3] = { ...records[3]!, answers: { ...records[3]!.answers, painNote: 'both hands' } }
+  const gone: string[] = []
+  const send = sending(records, [approved], gone)
+  /** Deleted as the store deletes: out of the history, and its id kept. */
+  const remove = (at: number): void => void gone.push(records.splice(at, 1)[0]!.id)
+  /** What the phone keeps, opened with the share's own key: nothing hides behind the seal. */
+  const onPhone = async (): Promise<string> => {
+    const live = (await createShareStore(kept.secrets).list()).find((s) => s.id === share)
+    if (live === undefined || live.ended) throw new Error('no share')
+    return JSON.stringify(await createCheckInStore(kept.files).load(await whoseOf(live)))
+  }
+  const here = async (): Promise<string> =>
+    cipher.open((JSON.parse(await readFile(join(dir, 'outbox.json'), 'utf8')) as { sealed: string }).sealed)
+
+  await send()
+  await open().receive(share)
+  await send()
+  expect(await onPhone()).toContain('the left knee')
+
+  // One the phone holds, and one that waits at the relay when it is deleted.
+  remove(1)
+  const late = { ...history(6)[0]!, id: 'late', answers: { ...records[0]!.answers, painNote: 'a fall' } }
+  records.push(late)
+  await send()
+  expect(await here()).toContain('a fall')
+  remove(records.indexOf(late))
+  await send()
+  expect(await here()).not.toContain('a fall')
+
+  // Killed as it is about to keep them: nothing is said to have been taken, and it is as it was.
+  kept.files.before = () => {
+    throw new Error('killed')
+  }
+  await expect(open().receive(share)).rejects.toThrow('killed')
+  expect(await onPhone()).toContain('the left knee')
+  kept.files.before = () => undefined
+
+  // Kept in the one write, and killed before saying so: gone all the same.
+  const writes = kept.files.writes.length
+  const deaf = createCaregiverClient({
+    phone: kept,
+    now: () => home.clock.at,
+    fetch: async (input, init) => {
+      if (String(input).endsWith('/v1/ack')) throw new TypeError('network')
+      return fetch(input, init)
+    },
+  })
+  expect(await deaf.receive(share)).toMatchObject({ added: 3, trouble: null, ack: 'owed' })
+  expect(kept.files.writes).toHaveLength(writes + 1)
+  expect(await onPhone()).not.toContain('the left knee')
+  expect(await onPhone()).not.toContain('a fall')
+  expect(await onPhone()).toContain('both hands')
+
+  // The same envelopes again, the deleted check-in's among them: known by its link, not kept.
+  expect(await open().receive(share)).toEqual({ kind: 'received', added: 0, trouble: null, ack: 'done' })
+  expect(await onPhone()).not.toContain('a fall')
+  await send()
+  expect(await send()).toEqual({ kind: 'idle' })
+  const as = { shareId: 'the-share', painNote: true }
+  expect(await open().read(share)).toEqual({
+    ended: false,
+    trouble: null,
+    checkIns: shareSince(records, 'pat', as, approved.from!),
+    aside: [],
+    deleted: { count: 2, latest: true },
+  })
+
+  // And the chain still holds for what comes after.
+  records.push({ ...history(7)[0]!, id: 'after' })
+  await send()
+  expect(await open().receive(share)).toMatchObject({ added: 1, trouble: null, ack: 'done' })
+  expect(await open().read(share)).toMatchObject({ deleted: { count: 2, latest: false } })
 })

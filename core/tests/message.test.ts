@@ -1,6 +1,13 @@
 import { describe, expect, it } from 'vitest'
 import { envelopeBytes, FIRST_LINK, fitsSealed } from '@kinvue/core/sync/envelope'
-import { CHECK_IN, checkInMessage, readMessage } from '@kinvue/core/sync/message'
+import {
+  CHECK_IN,
+  checkInIdIn,
+  checkInMessage,
+  DELETION,
+  deletionMessage,
+  readMessage,
+} from '@kinvue/core/sync/message'
 import { VIEWER as VIEWER_KEYS } from '@kinvue/core/sync/vectors'
 import { toShared, type Viewer } from '@kinvue/core/share'
 import { MAX_PAIN_NOTE_LENGTH } from '@kinvue/core/session/validate'
@@ -57,7 +64,7 @@ describe('readMessage: what the caregiver client makes of one (KV-302)', () => {
   })
 
   it('holds aside a kind it does not read, naming it as JSON', () => {
-    // A deletion from #45 reaching a client from before it: held aside, not read as a check-in.
+    // A later kind reaching a client from before it: held aside, not read as a check-in.
     expect(readMessage(JSON.stringify({ kind: 'removed', id: 'r-1' }))).toEqual({
       heldAside: 'it is a kind this app does not read ("removed")', newer: true,
     })
@@ -80,5 +87,30 @@ describe('readMessage: what the caregiver client makes of one (KV-302)', () => {
     expect(readMessage(JSON.stringify({ kind: CHECK_IN }))).toMatchObject({
       heldAside: expect.stringMatching(/^its check-in was not readable: /) as unknown,
     })
+  })
+})
+
+describe('a deletion (KV-325)', () => {
+  it('says which check-in, and not when it was deleted or why', () => {
+    expect(JSON.parse(deletionMessage('r-1'))).toEqual({ kind: 'deletion', id: 'r-1' })
+    expect(readMessage(deletionMessage('r-1'))).toEqual({ kind: DELETION, id: 'r-1' })
+  })
+
+  it('is held aside when it does not say which', () => {
+    for (const id of [undefined, '', 7, null]) {
+      expect(readMessage(JSON.stringify({ kind: DELETION, id }))).toEqual({
+        heldAside: 'it does not say which check-in was deleted', newer: false,
+      })
+    }
+  })
+
+  it('finds the check-in in a message, one this app cannot read included', () => {
+    expect(checkInIdIn(checkInMessage(shared()))).toBe('r-1')
+    expect(checkInIdIn(JSON.stringify({ kind: CHECK_IN, record: { ...shared(), format: 99 } }))).toBe('r-1')
+    expect(checkInIdIn(JSON.stringify({ kind: 'later', record: { id: 'r-1' } }))).toBe('r-1')
+    // Not a deletion, which is never deleted itself, nor anything that holds none.
+    for (const text of [deletionMessage('r-1'), 'not json', 'null', '7', '{}', '{"record":7}', '{"record":{"id":""}}']) {
+      expect(checkInIdIn(text)).toBeNull()
+    }
   })
 })

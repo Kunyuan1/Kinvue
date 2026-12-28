@@ -832,6 +832,10 @@ describe('exporting, restoring and deleting (KV-21)', () => {
         { id: 'b', personId: 'test-person', removedAt: AT.toISOString() },
       ],
     })
+    // KV-325. What a phone they were sent to is told to delete: theirs alone.
+    expect(await store.deleted('test-person')).toEqual(['a', 'b'])
+    expect(await store.deleted('someone-else')).toEqual([])
+    expect(await store.deleted(DEMO_PERSON_ID)).toEqual([])
   })
 
   it('writes nothing for a deletion naming nothing, adding no list to a file', async () => {

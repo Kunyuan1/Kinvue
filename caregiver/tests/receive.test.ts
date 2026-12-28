@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import sodium from 'libsodium-wrappers'
 import { FIRST_LINK } from '@kinvue/core/sync/envelope'
+import { deletionMessage } from '@kinvue/core/sync/message'
 import { type DeviceSealer, signEnding } from '../../app/main/envelope-seal'
-import { createCheckInStore, type Held, whoseOf } from '../check-ins'
+import { CHECK_INS_VERSION, createCheckInStore, type Held, whoseOf } from '../check-ins'
 import {
   newSecrets,
   openFromStorage,
@@ -174,9 +175,57 @@ describe('a second delivery at a number already held (T13)', () => {
     const trouble = { stream: 1, what: 'changed' }
     expect(await client.receive(SHARE)).toEqual(received(0, trouble, 'owed'))
     expect(await acked()).toBe(0)
-    expect((await held()).envelopes[0]?.signed).toContain('{"kind":"test","n":1}')
+    expect(JSON.stringify((await held()).envelopes[0])).toContain(JSON.stringify('{"kind":"test","n":1}').slice(1, -1))
     // Said again after a restart, from what is kept.
     expect(await open().read(SHARE)).toMatchObject({ trouble })
+  })
+})
+
+describe('a check-in deleted at the check-in computer (KV-325)', () => {
+  const [ONE, TWO] = ['one', 'two'].map((id) => JSON.stringify({ kind: 'check-in', record: { id, said: `${id}!` } }))
+
+  it('is gone from what is kept when the deletion is acknowledged, and what follows is held to its link', async () => {
+    const stream = await sealAll(home.sealer, me, [ONE!, TWO!, deletionMessage('one'), RECORDS[0]!])
+    await post(stream.slice(0, 2))
+    expect(await client.receive(SHARE)).toEqual(received(2))
+    await post(stream.slice(2, 3))
+    expect(await client.receive(SHARE)).toEqual(received(1))
+    expect(await acked()).toBe(3)
+    const { envelopes } = await held()
+    expect(envelopes[0]).toEqual({ deleted: stream[0]!.link })
+    expect(JSON.stringify(envelopes)).not.toContain('one!')
+    expect(JSON.stringify(envelopes)).toContain('two!')
+    client = open()
+    await post(stream.slice(3))
+    expect(await client.receive(SHARE)).toEqual(received(1))
+  })
+
+  it('is known again by its link, and anything else at its number is refused', async () => {
+    const stream = await sealAll(home.sealer, me, [ONE!, deletionMessage('one')])
+    const [other] = await sealAll(home.sealer, me, [TWO!])
+    await post(stream)
+    await client.receive(SHARE)
+    serving(stream[0]!)
+    expect(await client.receive(SHARE)).toMatchObject({ trouble: null })
+    serving(other!)
+    expect(await client.receive(SHARE)).toMatchObject({ trouble: { stream: 1, what: 'changed' } })
+  })
+
+  it('is refused, read back, with a link that is not one or that the next does not name', async () => {
+    const stream = await sealAll(home.sealer, me, [ONE!, TWO!, deletionMessage('one')])
+    await post(stream)
+    await client.receive(SHARE)
+    const good = await held()
+    const store = createCheckInStore(kept.files)
+    for (const deleted of ['x', 'f'.repeat(64)]) {
+      await store.save(await whoseOf(share), { ...good, envelopes: [{ deleted }, ...good.envelopes.slice(1)] })
+      await expect(held()).rejects.toThrow('does not check')
+    }
+    // With nothing after it to name its link, it still has to be one.
+    await store.save(await whoseOf(share), { ...good, envelopes: [{ deleted: 'x' }] })
+    await expect(held()).rejects.toThrow('does not check')
+    await store.save(await whoseOf(share), good)
+    expect(await held()).toEqual(good)
   })
 })
 
@@ -385,7 +434,7 @@ describe('sharing that has ended (T5, T12)', () => {
 
   it('deletes a copy this app cannot read, without fetching anything for it', async () => {
     await give()
-    kept.files.kept.set(`check-ins-${SHARE}`, '{"version":2}')
+    kept.files.kept.set(`check-ins-${SHARE}`, '{"version":99}')
     paths.length = 0
     await expect(client.receive(SHARE)).rejects.toThrow('newer version')
     expect(paths).toEqual(['/v1/standing'])
@@ -460,7 +509,7 @@ describe('sharing that has ended (T5, T12)', () => {
 
     it('leaves a copy this app cannot read, which a newer one might', async () => {
       await give()
-      kept.files.kept.set(`check-ins-${SHARE}`, '{"version":2}')
+      kept.files.kept.set(`check-ins-${SHARE}`, '{"version":99}')
       await expect(client.receive(SHARE)).rejects.toThrow('newer version')
       await home.relay.revoke(me.key, home.clock.at)
       expect(await client.receive(SHARE)).toEqual(UNCONFIRMED)
@@ -578,7 +627,7 @@ describe('what is kept, read back', () => {
     const f = await file()
     change(f)
     const sealed = await sealForStorage(share.filesKey, JSON.stringify(f))
-    const text = JSON.stringify({ version: 1, sealed })
+    const text = JSON.stringify({ version: CHECK_INS_VERSION, sealed })
     kept.files.kept.set(NAME, text)
     await expect(client.read(SHARE)).rejects.toThrow(UnreadableKeptError)
     await expect(client.receive(SHARE)).rejects.toThrow(UnreadableKeptError)
@@ -608,7 +657,7 @@ describe('what is kept, read back', () => {
     // relay blamed for damage on this phone, and the share stopped for good.
     const bytes = Buffer.from(sealedIn(), 'base64url')
     bytes[60] = (bytes[60] ?? 0) ^ 1
-    kept.files.kept.set(NAME, JSON.stringify({ version: 1, sealed: bytes.toString('base64url') }))
+    kept.files.kept.set(NAME, JSON.stringify({ version: CHECK_INS_VERSION, sealed: bytes.toString('base64url') }))
     await expect(client.receive(SHARE)).rejects.toThrow('do not open')
   })
 

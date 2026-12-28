@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import ts from 'typescript'
 import type { SessionRecord } from '@kinvue/core/session/types'
 import { shareSet, shareSetStart, toShared } from '@kinvue/core/share'
-import { checkInMessage } from '@kinvue/core/sync/message'
+import { checkInMessage, deletionMessage } from '@kinvue/core/sync/message'
 import { session } from '../../core/tests/helpers'
 import type { TrustCipher } from '../main/cipher'
 import { type ApprovedViewer, createViewerStore, sharingWith, type ViewerStore } from '../main/device-viewers'
@@ -63,6 +63,8 @@ function steps(
   box: OutboxStore,
   list: ApprovedViewer[] | null,
   history: Record<string, SessionRecord[]>,
+  /** The ids deleted here, by the person whose they were. */
+  gone: Record<string, string[]> = {},
 ): FillSteps & { failures: unknown[]; list: ApprovedViewer[] | null } {
   const s = {
     list,
@@ -78,6 +80,7 @@ function steps(
         ? Promise.reject(new Error(`no history for ${personId}`))
         : Promise.resolve([...records])
     },
+    deleted: (personId: string) => Promise.resolve([...(gone[personId] ?? [])]),
     failed: (err: unknown) => {
       s.failures.push(err)
     },
@@ -93,7 +96,7 @@ describe('fillOnce: who is given what (KV-302)', () => {
     const ana = viewer(1)
     const history = { 'test-person': twenty() }
     expect(ana.from).toBe(shareSetStart(history['test-person'], 'test-person')!.capturedAt)
-    expect(await fillOnce(steps(box, [ana], history))).toEqual({ given: 15, withdrawn: 0 })
+    expect(await fillOnce(steps(box, [ana], history))).toEqual({ given: 15, withdrawn: 0, deleted: 0 })
     const [stream] = box.streams()!
     const chosen = shareSet(history['test-person'], 'test-person', sharingWith(ana))
     expect(stream!.given).toEqual(chosen.map((r) => r.id))
@@ -109,8 +112,8 @@ describe('fillOnce: who is given what (KV-302)', () => {
     history['test-person'].push(...Array.from({ length: 10 }, (_, i) => on(20 + i)))
     // Today's usual begins ten days later; the stream still holds what came before it.
     expect(shareSetStart(history['test-person'], 'test-person')!.capturedAt > at(5)).toBe(true)
-    expect(await fillOnce(s)).toEqual({ given: 10, withdrawn: 0 })
-    expect(await fillOnce(s)).toEqual({ given: 0, withdrawn: 0 })
+    expect(await fillOnce(s)).toEqual({ given: 10, withdrawn: 0, deleted: 0 })
+    expect(await fillOnce(s)).toEqual({ given: 0, withdrawn: 0, deleted: 0 })
     const [stream] = box.streams()!
     expect(stream!.given[0]).toBe('d-5')
     expect(stream!.given.slice(-10)).toEqual(Array.from({ length: 10 }, (_, i) => `d-${20 + i}`))
@@ -144,7 +147,7 @@ describe('fillOnce: who is given what (KV-302)', () => {
     await fillOnce(s)
     history['test-person'].unshift(...Array.from({ length: 10 }, (_, i) => on(i)))
     expect(shareSetStart(history['test-person'], 'test-person')!.capturedAt < at(10)).toBe(true)
-    expect(await fillOnce(s)).toEqual({ given: 0, withdrawn: 0 })
+    expect(await fillOnce(s)).toEqual({ given: 0, withdrawn: 0, deleted: 0 })
     expect(box.streams()![0]!.given).toEqual(Array.from({ length: 10 }, (_, i) => `d-${10 + i}`))
   })
 
@@ -155,10 +158,10 @@ describe('fillOnce: who is given what (KV-302)', () => {
     const s = steps(box, [viewer(1)], history)
     await fillOnce(s)
     history['test-person'].push(on(7))
-    expect(await fillOnce(s)).toEqual({ given: 1, withdrawn: 0 })
+    expect(await fillOnce(s)).toEqual({ given: 1, withdrawn: 0, deleted: 0 })
     const [stream] = box.streams()!
     expect(stream!.given.slice(-2)).toEqual(['d-19', 'd-7'])
-    const last = JSON.parse(stream!.entries.at(-1)!.record) as { record: { capturedAt: string } }
+    const last = JSON.parse(stream!.entries.at(-1)!.record!) as { record: { capturedAt: string } }
     expect(last.record.capturedAt).toBe(at(7))
     expect(stream!.entries.at(-1)!.stream).toBe(15)
   })
@@ -169,26 +172,26 @@ describe('fillOnce: who is given what (KV-302)', () => {
     const s = steps(box, [viewer(1)], history)
     await fillOnce(s)
     history['test-person'] = history['test-person'].filter((r) => r.id !== 'd-9')
-    expect(await fillOnce(s)).toEqual({ given: 0, withdrawn: 1 })
-    expect(await fillOnce(s)).toEqual({ given: 0, withdrawn: 0 })
+    expect(await fillOnce(s)).toEqual({ given: 0, withdrawn: 1, deleted: 0 })
+    expect(await fillOnce(s)).toEqual({ given: 0, withdrawn: 0, deleted: 0 })
     const [stream] = box.streams()!
     expect(stream!.given).not.toContain('d-9')
     expect(stream!.entries.map((e) => e.stream)).toEqual(Array.from({ length: 14 }, (_, i) => i + 1))
     expect(stream!.next).toBe(15)
   })
 
-  it('cannot take out what was offered to the relay or acknowledged: those wait for #45 (review of #305)', async () => {
+  it('cannot take out what was offered to the relay or acknowledged, nor says any was deleted that is only missing (review of #305)', async () => {
     const box = await outbox()
     const history = { 'test-person': twenty() }
     const s = steps(box, [viewer(1)], history)
     await fillOnce(s)
     await box.acknowledged('share-1', 5)
     const offered = box.streams()![0]!.entries.filter((e) => e.stream <= 8)
-    await box.keepSealed('share-1', offered.map((e) => ({ stream: e.stream, previous: e.previous, record: e.record, sealed: 'AAAA' })))
+    await box.keepSealed('share-1', offered.map((e) => ({ stream: e.stream, previous: e.previous, record: e.record!, sealed: 'AAAA' })))
     await box.offering('share-1', offered.map((e) => e.stream), 1000)
     history['test-person'] = []
     // 9 to 15, never offered, go; 6 to 8 stay as they were.
-    expect(await fillOnce(s)).toEqual({ given: 0, withdrawn: 7 })
+    expect(await fillOnce(s)).toEqual({ given: 0, withdrawn: 7, deleted: 0 })
     const [stream] = box.streams()!
     expect(stream!.entries.map((e) => [e.stream, e.sealed])).toEqual([
       [6, 'AAAA'],
@@ -198,6 +201,40 @@ describe('fillOnce: who is given what (KV-302)', () => {
     expect(stream!.next).toBe(9)
   })
 
+  it('follows one offered or acknowledged with its deletion, before anything new, once (KV-325)', async () => {
+    const box = await outbox()
+    const history = { 'test-person': twenty() }
+    const gone: Record<string, string[]> = { 'test-person': [], 'someone-else': ['d-10'] }
+    const s = steps(box, [viewer(1)], history, gone)
+    await fillOnce(s)
+    await box.acknowledged('share-1', 2)
+    const offered = box.streams()![0]!.entries.filter((e) => e.stream <= 5)
+    await box.keepSealed('share-1', offered.map((e) => ({ stream: e.stream, previous: e.previous, record: e.record!, sealed: 'AAAA' })))
+    await box.offering('share-1', offered.map((e) => e.stream), 1000)
+    // d-5 acknowledged, d-8 offered, d-19 neither, d-1 from before this viewer's start.
+    const deleted = ['d-5', 'd-8', 'd-19', 'd-1']
+    gone['test-person'] = deleted
+    history['test-person'] = [...history['test-person'].filter((r) => !deleted.includes(r.id)), on(20)]
+    expect(await fillOnce(s)).toEqual({ given: 1, withdrawn: 1, deleted: 2 })
+    const [stream] = box.streams()!
+    expect(stream!.given.slice(-3)).toEqual(['d-5', 'd-8', 'd-20'])
+    expect(stream!.entries.slice(-3, -1).map((e) => e.record)).toEqual(['d-5', 'd-8'].map(deletionMessage))
+    expect(stream!.given).not.toContain('d-19')
+    expect(stream!.given).not.toContain('d-1')
+    expect(await fillOnce(s)).toEqual({ given: 0, withdrawn: 0, deleted: 0 })
+  })
+
+  it('says nothing was deleted that the history still holds, until a pass finds it gone', async () => {
+    const box = await outbox()
+    const history = { 'test-person': twenty() }
+    const s = steps(box, [viewer(1)], history, { 'test-person': ['d-8'] })
+    await fillOnce(s)
+    expect(await fillOnce(s)).toEqual({ given: 0, withdrawn: 0, deleted: 0 })
+    history['test-person'] = history['test-person'].filter((r) => r.id !== 'd-8')
+    // Never offered, so it is taken out, and nobody is told there was one.
+    expect(await fillOnce(s)).toEqual({ given: 0, withdrawn: 1, deleted: 0 })
+  })
+
   it('takes out nothing from a history that cannot be read, and says so', async () => {
     const box = await outbox()
     const history: Record<string, SessionRecord[]> = { 'test-person': twenty() }
@@ -205,7 +242,7 @@ describe('fillOnce: who is given what (KV-302)', () => {
     await fillOnce(s)
     const was = box.streams()
     delete history['test-person']
-    expect(await fillOnce(s)).toEqual({ given: 0, withdrawn: 0 })
+    expect(await fillOnce(s)).toEqual({ given: 0, withdrawn: 0, deleted: 0 })
     expect(s.failures).toHaveLength(1)
     expect(box.streams()).toEqual(was)
   })
@@ -230,10 +267,10 @@ describe('fillOnce: who is given what (KV-302)', () => {
     expect(box.streams()!.map((x) => x.shareId)).toEqual(['share-1', 'share-2'])
     s.list = [viewer(1, { ending: at(21) }), viewer(2), viewer(3, { confirmed: false })]
     history['test-person'].push(on(22))
-    expect(await fillOnce(s)).toEqual({ given: 1, withdrawn: 0 })
+    expect(await fillOnce(s)).toEqual({ given: 1, withdrawn: 0, deleted: 0 })
     expect(box.streams()!.map((x) => x.shareId)).toEqual(['share-2'])
     s.list = [viewer(2)]
-    expect(await fillOnce(s)).toEqual({ given: 0, withdrawn: 0 })
+    expect(await fillOnce(s)).toEqual({ given: 0, withdrawn: 0, deleted: 0 })
     expect(s.failures).toEqual([])
   })
 
@@ -264,7 +301,7 @@ describe('fillOnce: who is given what (KV-302)', () => {
         return { ...made, skipped: ['d-7'] }
       },
     }
-    expect(await fillOnce(s)).toEqual({ given: 14, withdrawn: 0 })
+    expect(await fillOnce(s)).toEqual({ given: 14, withdrawn: 0, deleted: 0 })
     expect(s.failures).toHaveLength(1)
     expect(String(s.failures[0])).toMatch(/1 check-in\(s\) were too long to seal and send.*: d-7$/)
   })
@@ -272,7 +309,7 @@ describe('fillOnce: who is given what (KV-302)', () => {
   it('fills every other viewer when one cannot be, and says which failed', async () => {
     const box = await outbox()
     const s = steps(box, [viewer(1, { personId: 'gone' }), viewer(2)], { 'test-person': twenty() })
-    expect(await fillOnce(s)).toEqual({ given: 15, withdrawn: 0 })
+    expect(await fillOnce(s)).toEqual({ given: 15, withdrawn: 0, deleted: 0 })
     expect(s.failures).toEqual([new Error('no history for gone')])
     expect(box.streams()!.map((x) => x.shareId)).toEqual(['share-2'])
   })
@@ -433,6 +470,11 @@ describe('main fills and sends the outbox wherever what is sent may have changed
       (n) => ts.isAwaitExpression(n) && /changed|filler\.fill|sender\.send/.test(text(n.expression)),
     )
     expect(awaited.map(text)).toEqual([])
+  })
+
+  it('tells the filler what was deleted here from the store that kept it (KV-325)', () => {
+    const [filler] = calls(source, 'createOutboxFiller')
+    expect(filler !== undefined && /deleted: \(personId\) => store\.deleted\(personId\)/.test(text(filler))).toBe(true)
   })
 
   it('on each change to who is sent to, filling and sending from the list itself', () => {

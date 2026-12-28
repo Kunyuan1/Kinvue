@@ -2835,8 +2835,8 @@ and acknowledges.
 
 - **What an envelope's record holds** (`core/sync/message.ts`): one message per
   check-in, `{"kind":"check-in","record":…}`, the record exactly what `toShared` returned
-  for that viewer. The kind is said so #45's deletions can travel in the same stream as a
-  kind of their own; a client that does not know a kind, or whose `checkShared` refuses
+  for that viewer. The kind is said so deletions can travel in the same stream as a kind of
+  their own (KV-325, *Deleting on the phones*, below); a client that does not know a kind, or whose `checkShared` refuses
   the record, holds that message aside and reads on, as KV-181 does for a record — the
   envelope around it has already been checked and linked, and refusing the stream would
   cost the caregiver every check-in after it. Lives in `core/` so #42 reads it with the
@@ -2914,8 +2914,8 @@ client is sharing's (`relayToSend`), handed to the sender alone and never past I
   A fresh seal of the same text each time would differ in every byte, and the relay would
   take each as a new delivery. The seal is kept in `outbox.json` beside the entry,
   sealed again there under the operating system's key, and only while the entry still
-  says what it was sealed over (`outbox.json` is version 2; a version 1 file, from before
-  anything was sent, reads with nothing sealed).
+  says what it was sealed over (`outbox.json` has been at version 2 since this, and 3 since
+  KV-325; a version 1 file, from before anything was sent, reads with nothing sealed).
 - **What is due:** an entry the relay has not said it took; one above what the relay says
   it holds, or all of them when it holds nothing; and one whose bytes were first offered
   thirteen days ago and that the viewer has not collected (`RENEW_AFTER_MS`). That one is
@@ -2934,9 +2934,8 @@ client is sharing's (`relayToSend`), handed to the sender alone and never past I
   entry whose check-in is no longer in the history — deleted on its own, with its person,
   or with the history — goes, and the entries after it, none offered either, are numbered
   again and linked again, so the relay never sees those numbers and the phone never learns
-  there was one. One offered already stays, and reaches the phone; deleting it there, and
-  what a phone already holds, is #45's, as an appended message that changes no link
-  already sent. Most entries are offered seconds after the check-in is saved, so this
+  there was one. One offered already is followed by its deletion (KV-325), an appended
+  message that changes no link already sent. Most entries are offered seconds after the check-in is saved, so this
   mostly covers a deletion while the relay could not be reached. An unreadable history
   takes out nothing.
 - **Each viewer stops only their own (T21).** A viewer the relay does not hold (422), one
@@ -3117,6 +3116,54 @@ open.
 
 *Seen outside the tests:* the bundled client matched every vector, and spoke to a server, in
 Chromium 152 with no Node in the page. No iPhone or Android webview has run it.
+
+**Deleting on the phones (KV-325).** Built 2026-12-28, for #45 and before #42 ships. A check-in
+deleted at the check-in device stayed on every phone that had been sent it. Now each of those
+phones is told, and deletes it.
+
+- **What is sent** (`core/sync/message.ts`): `{"kind":"deletion","id":…}`, one for each check-in, at
+  the next number in that viewer's stream. It is signed, linked, sealed, posted again and
+  acknowledged as every message is, so there is no new route, and nobody who carries it can make
+  one. It says **which check-in and nothing else**: not when it was deleted, nor why.
+- **Only a deletion is sent, never an absence.** The filler reads the tombstones (KV-21) for what
+  was deleted. A history set aside because it would not open (KV-98) has no tombstone for what
+  was in it, and must not empty a caregiver's phone. Nor is a check-in this device still holds
+  ever said to be deleted, whatever a restored file's tombstones say (T16).
+- **What it leaves here.** The deleted check-in's entry in `outbox.json` keeps its number, its link
+  and its sealed bytes, which only that phone can open, and **loses its text**, in the write that
+  adds the deletion. Its place has to be filled or no later check-in could be read. Without the
+  text it cannot be sealed again at thirteen days, so the same bytes are posted again an hour
+  after the relay's fourteen days have dropped them. For up to that hour the phone meets a gap,
+  which closes by itself.
+- **What the phone does** (`caregiver/check-ins.ts`). In the one write that keeps the deletion, the
+  check-in's text and signature go and its link stays, before anything is acknowledged. An app
+  killed at any point either has both to do again or has done both. The check-ins after it are
+  still held to the chain by the link, and the same envelope handed over again is known by it and
+  not kept. Every copy goes, one this version cannot read included, whichever came first.
+- **What is given up for it.** The signature of the last check-in still held covers, through the
+  links, every text back to the latest one deleted. What is before that is no longer covered when
+  it is read back, only by the seal on the phone's own file. Each was checked when it came.
+- **What the caregiver is told: that a check-in was deleted**, and how many, never which or when.
+  The history says it always; the first screen says it only while a deleted one is later than
+  everything shown, or nothing is left. Saying nothing was the other choice, and more private. But
+  a history that changes without a word reads as a fault, or as check-ins that never came, and
+  the usual on the chart goes with it.
+- **What the person is told.** Before deleting: whose phones it reaches, that each deletes it when
+  it next collects, and that what was seen cannot be unseen. After: under the same controls, a
+  line for each phone, that some may still be on it or that it says it has deleted them. Counted
+  from the tombstones and not from the deletions given, so nothing is called done before a pass
+  has seen it. "Says", because an acknowledgement is that phone's word. The device asks the
+  relay every five minutes while anything waits, so the line can be that far behind the phone.
+- **Limits.** A phone that never collects keeps what it had, as with removal (T5, T12). A copy of the
+  phone's file made before the deletion opens with the share's key until sharing ends, so a backup
+  can hold one (#179). A deleted person needs none of this: they cannot be deleted while anyone
+  has access, and ending access deletes everything (KV-317).
+
+*Seen outside the tests:* in the built desktop app on a scratch profile, over a local relay, with
+the caregiver client's own code (no screens) as the phone: four check-ins arrived; the
+confirmation named Ana's phone; the line said one might still be on it; the phone's next collection
+left three and the count of one deleted; and after the app was opened again the line said the phone
+had deleted it. Not on a phone.
 
 **The signed ending (KV-317).** Built 2026-12-28, for #45 and before #42 ships. A phone deleted
 what it held when the relay said sharing had ended, so whoever runs the relay could wipe every
@@ -3360,8 +3407,8 @@ code that wrote it. What #30 asked, and what was decided:
   the two unseen. Key order, and a format of 1 left unsaid, are not differences. A record
   that does have to change on a viewer — the pain note turned on or off for them later, or
   a deletion — travels as its own message, by id (#41, #45), never as a second copy that
-  quietly replaces the first. A tombstone, whatever #45 makes it, must win over the record
-  it names whichever of the two arrives first.
+  quietly replaces the first. A deletion wins over the record it names whichever of the two
+  arrives first (KV-325).
 - **Every field is checked as it is read (KV-181).** A signature proves who sent a record,
   not that it is well formed, so the format is not the only thing read before a record is
   trusted. `checkRecord` (`core/session/check.ts`) checks each field against its type —
@@ -3444,7 +3491,7 @@ screens show), with tombstones in `store.ts` and the controls in `HistoryPanel` 
   copy to keep, not an undo (review of #184). The record is removed from the store, not
   hidden in it; what a disk keeps of a file rewritten over is a cost below. What is kept
   is a **tombstone**: the record's id, whose it was, and when it was deleted — no reading,
-  no answer, no note — so a deletion can travel (#45) and outlast an export. **Tombstones
+  no answer, no note — so a deletion can travel (KV-325) and outlast an export. **Tombstones
   live in `sessions.json`, beside the records.** **A seeded day leaves none**: it never
   leaves the device, so there is nothing to tell, and its id repeats across installs —
   a tombstone for `seed-demo-margaret-4`, exported and restored elsewhere, would delete
@@ -3459,7 +3506,8 @@ screens show), with tombstones in `store.ts` and the controls in `HistoryPanel` 
   Deleting stays one action: the person's own, confirmed on screen. An export is not
   signed (T16), so a restore that could delete would hand that power to whoever could edit
   the file on its way; and it would be a deletion reached by choosing a file, with no
-  confirm. When tombstones travel by sync (#45), they travel signed (KV-33).
+  confirm. A deletion that travels to a phone travels signed (KV-33, KV-325). A tombstone from
+  an edited file can still reach one, but only for a check-in this device no longer holds.
 - **A tombstone does not yet say where the deletion happened** (review of #185). There is
   no device identity to record until #40 brings device keys — KV-30 chose no device field
   for records for the same reason. Adding one then is additive under KV-30's rule; the
@@ -4197,7 +4245,7 @@ to check a card against. Integrity is protected as deliberately as confidentiali
 | T9 | A malicious release reaches installs through the update channel or a dependency | Supply-chain attacker | **Today:** Electron and the SDK pinned exactly, each bump alone and launched before merge (KV-131, KV-145). **Decided (KV-19):** installers signed with Microsoft's Artifact Signing from a release workflow whose credentials never reach a developer's machine, and updates installed only when signed by the publisher the running app was built to trust — a name the release build refuses to leave empty, since without it the updater checks nothing; a build that is not signed never updates itself, by a build-time flag only the signing workflow sets. **Not yet:** building that (#19), deferred by the owner on 2026-10-11, and since KV-35 a public release is a tripwire; which dependencies may run install scripts (#147); and the caregiver app's native shell and its plugins — code on the phone holding the viewer's keys — pinned and reviewed, with its web code kept in the signed bundle (KV-34, #179). | #19, #147, #179 | Partly done; decided on #19, deferred; open on #147, #179 |
 | T10 | **The SDK's own traffic reveals the routine:** the licence meter carries each session's times and per-metric datapoint counts to the vendor, today, whatever Kinvue builds | The SDK vendor; whoever breaches it | Not mitigable in the app: a capture cannot run without it (KV-65). Established from the runtime's own schema, not by decrypting the traffic; *when* each report is sent is only partly known, but a report carrying the session's times says when the check-in happened whenever it arrives. `README.md` says so. Under KV-19 each household registers its own key, so the meter arrives under that household's registration rather than pooled under a developer's: the vendor can tie the routine to a named account (review of #192). Under KV-35's scope the vendor's terms are the household's own, accepted by whoever registered; the person measured is someone else, and no screen tells them what the meter reports — telling them at the device is owed, and not yet built. | #19, #35 | **Accepted, disclosed in the docs only; telling the person measured is open (KV-35)** |
 | T11 | The pain note, the most personal field, reaches people the person did not mean it for | Any viewer | Off by default; turned on per viewer by the person; the note field says who will read it as they type (KV-32). The grant is kept with each viewer on the device, sealed, and read by `toShared` from there (KV-286). What is sent is `toShared`'s output and nothing else, made for each viewer from the grant kept with them, when the check-in is given to their stream (`shareSince`, `sharingWith`, KV-302). | #31, #37, #40, #286, #302 | Decided; the grant's keeping built (KV-286), and what is sent read from it (KV-302) |
-| T12 | Data the person deleted, or withdrew, survives elsewhere | Any copy holder | Deletion travels as a tombstone; a revoked viewer's app deletes its copy on next contact, and one that never reconnects keeps it — a limit; partial deletion is tested as a flow because it looks like success. **Since KV-304, a check-in deleted here reaches a viewer anyway once it was handed to the relay:** one deleted before it was ever offered is taken out of what waits, and the entries after it numbered again, so the phone never learns of it; one already offered is not changed, since the phone may hold it, and reaches it. Most are offered within seconds of being saved, so this mostly covers a deletion while the relay could not be reached. Sending the deletion after it is #45's tombstone, as an appended message. **What an offered one leaves here** (review of #309): its entry in `outbox.json` keeps the check-in's message text itself (`record`) beside its seal, until that viewer's phone acknowledges it or the viewer is removed, with no time limit. A phone that never collects (T5), or a viewer who fetches without acknowledging (T1), keeps a deleted check-in's contents on this computer for as long as the share lasts. Check-ins set aside by starting a new history (KV-98) go the same way. This copy is T7's: sealed under the operating system's key, and brought back with the rest by a same-account rollback. | #21, #45, #175, #179, #304, #315, #317 | Decided (KV-21: a tombstone wins over a copy coming back through restore or sync); #21, #45 to build; revocation built at the device and the relay (KV-300) and on the phone (KV-315), which deletes when the check-in device signed that sharing ended, and never on the relay's word (KV-317). A relay that withholds that signature leaves a removed phone with what it already had — a limit, as a phone that never reconnects is; it gets nothing new. A copy of the phone's files in a cloud backup is sealed under a key the ending deletes (KV-315), which rests on #179 keeping that key out of the backup; a check-in deleted after it was handed to the relay still reaches the phone, until #45 (KV-304). A rollback of the store file restores records and tombstones together — T7's limit |
+| T12 | Data the person deleted, or withdrew, survives elsewhere | Any copy holder | Deletion travels as a tombstone; a revoked viewer's app deletes its copy on next contact, and one that never reconnects keeps it — a limit; partial deletion is tested as a flow because it looks like success. **A check-in deleted here is deleted on the phones** (KV-325): one never offered to the relay is taken out of what waits, so the phone never learns of it; one offered is followed by a signed deletion, and the phone removes it in the write that keeps the deletion, before it acknowledges. The person sees which phones have said they did. A phone that never collects keeps its copy, as does one made not to delete — a limit. **What an offered one leaves here:** its place, its link and its sealed bytes in `outbox.json`, which only that phone can open; its text goes as its deletion is added. Check-ins set aside by starting a new history (KV-98) were not deleted, so no phone is told, and the text of any still waiting stays in `outbox.json` until acknowledged. That copy is T7's: sealed under the operating system's key, and brought back with the rest by a same-account rollback. | #21, #45, #175, #179, #304, #315, #317, #325 | Decided (KV-21: a tombstone wins over a copy coming back through restore or sync); #21 built, and its deletions reach the phones (KV-325); revocation built at the device and the relay (KV-300) and on the phone (KV-315), which deletes when the check-in device signed that sharing ended, and never on the relay's word (KV-317). A relay that withholds that signature leaves a removed phone with what it already had — a limit, as a phone that never reconnects is; it gets nothing new. A copy of the phone's files in a cloud backup is sealed under a key the ending deletes (KV-315), which rests on #179 keeping that key out of the backup, and until sharing ends an old copy of the file can still hold a check-in deleted since. A rollback of the store file restores records and tombstones together — T7's limit |
 | T13 | **A delivered card is altered, fabricated, replayed or dropped**, so a viewer reads a day that did not happen, or misses one that did | The relay; a network attacker; whoever breaches the relay | A per-viewer envelope — viewer id, stream number, previous envelope's hash, record — signed by the check-in device (Ed25519) and verified on the viewer's device before it is shown, so drops, renumbering, replays and reordering show, and a gap is shown as one (with #44); the pairing code derived from all four public keys; the daily summary composed from verified records only (KV-33). **Rests on the check-in device's signing key**, which is protected only as T7's data is: malware running as the person can sign forgeries. **Kept (KV-231):** in the main process, encrypted with `safeStorage`, never in an export; sharing is not offered where the operating system holds no key. **Read only from a seal made under the operating system's own key** (KV-288): a keys file sealed under a fixed key, as Linux's `basic_text` seals, could have been written by anyone who can write to the folder, so it is refused rather than signed with. The pairing commits before it reveals (KV-276), so its six-digit code leaves a relay in the middle one guess in a million per pairing; each further guess costs a pairing the household opens. A miss shows as two codes that differ, or as a pairing that stalls once the viewer could show its code. The device's pairing closes a stall, or a reveal that does not match its commitment, by itself (KV-283); codes that differ it closes when the person says so, since only the person compares them (T18). #40's screen says each (review of #279), in the words main's pairing gives (KV-298). **The chain is now made** (KV-302, KV-304): each viewer's stream numbered and linked from `FIRST_LINK`, and nothing once handed to the relay changed again, so a phone that fetched an envelope without acknowledging it is never sent a different one at that number. One waiting 13 days is sealed again so the relay does not drop it: the signed text — viewer, number, link and record — is byte for byte the same, and Ed25519 signs deterministically, so the signature is too; only the sealed bytes around them are new. So **#42 must take a second delivery at a number it already holds, whose signed text and signature are byte-identical to the one it holds, as the same envelope**, and anything else at that number as tampering. It compares bytes, never parsed fields, which could call a reordered field the same or a true reseal different (review of #309). **The phone does** (KV-315): it keeps the signed text and signature themselves, and checks each envelope — opened, signed, its own key and number, linked — before keeping it and before acknowledging it. It stops at the first that fails, naming what failed, and what it holds is checked again each time it is read. The relay can always withhold — a limit. It cannot say falsely that sharing ended either (KV-317): the check-in device signs that, and without its signature the phone keeps what it holds and says it could not check. It cannot make the phone show, or delete, anything the device did not sign for. | #33, #39, #40, #42, #43, #175, #231, #276, #280, #288, #302, #304, #315, #317, #318 | Decided; the device's key built (KV-280, KV-288), the chain it signs (KV-302, KV-304), and the phone's checks (KV-315); rests on #175; the screens say what failed (KV-318); a false ending deletes nothing (KV-317) |
 | T14 | **The check-in device is lost, broken, wiped or replaced**, and with it every share's authority: nothing can be revoked, and the person cannot see who still holds their check-ins | Accident; theft | A printed recovery card that can see who has access and end every share, never approve anyone new; using it is delayed 72 hours and announced to every viewer, and can be cancelled from the check-in device if it still exists, so a card misused to cut the person off alerts every caregiver instead of silencing them (KV-33). A replacement device starts fresh, each viewer approved again at it. **When the operating system's key is gone and the device is not** (KV-292), it is worse than a lost device, which a replacement starts fresh from. The device's keys are sealed with that key (KV-280) and read only under it (KV-288), so after a password reset that loses it — the case KV-175's history already says can leave a file readable nowhere — or on a profile copied to another computer, the keys file will not open. Then: no share can be ended from that device; nothing can sign, so its check-ins stop reaching viewers, who see a gap (#44); the recovery card is the way to end the shares. And it cannot start fresh either: the keys, the list of viewers, the relay's address and the outbox are each kept rather than replaced when they will not open (KV-280, KV-286, KV-290, KV-302), sharing says so and offers no set-up while the keys will not open (KV-290), and the relay still has a check-in device enrolled, under a key nobody holds, so new keys could not enrol there (T17). **Nor can the recovery card's ending be signed by the device** (KV-317): #45 has to settle what a phone takes from the card before it deletes. Today the way back is deleting those files by hand and starting the relay again. **A start-again step** that sets the unreadable files aside, and says what it means at the relay, is not built: **Gap → #40**. **The history is recovered only if it was exported:** a restored export brings back the history and its baseline as of that export (KV-21); without one it goes with the device — a backup of the encrypted file cannot be read under another account or on another machine (KV-175) — and the baseline restarts from zero. | #33, #40, #45, #21, #302 | Decided; #40, #45 to build; history loss a limit, unless exported (KV-21); the operating system's key lost, with no way to start again on that device: **Gap → #40** (KV-292) |
 | T15 | **The SmartSpectra API key at rest.** In development it is plain text in `.env`, beside `sessions.json`; an installed copy keeps the household's own key in `userData`, beside the history (KV-19). A stolen key means vendor account abuse and billing, and reaches the metered record of when check-ins happen (T10) | The same actors as T7 | **Built (KV-19):** a packaged install never carries a key, and ignores `SMARTSPECTRA_API_KEY` in its environment; the household's own is asked for on first run and held encrypted with the operating system's key, as the history is (KV-175), and kept unencrypted, said so, where there is no key store. | #19, #175 | Done (KV-19): the household's key, sealed; the vendor can tie the meter to it (T10) |

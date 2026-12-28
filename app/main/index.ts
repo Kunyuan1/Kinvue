@@ -46,7 +46,7 @@ import { createDeviceKeyStore } from "./device-keys";
 import { createViewerStore } from "./device-viewers";
 import { createOutboxStore } from "./outbox";
 import { createOutboxFiller, tellingOnChange } from "./outbox-fill";
-import { createOutboxSender, deliveryOf } from "./outbox-send";
+import { createOutboxSender, deletedThere, deliveryOf } from "./outbox-send";
 import { createRelayAddressStore } from "./relay-address";
 import { createAccessShownStore } from "./access-shown";
 import { type AskLimit, createAskLimit, OUTBOX_ASKS, PAGE_ASKS } from "./ask-limit";
@@ -77,6 +77,7 @@ import type {
   FetchedNow,
   ApproveResult,
   CheckInDelivery,
+  DeletedThere,
   RemoveResult,
   ForgetResult,
   PairingResult,
@@ -314,6 +315,7 @@ function registerIpc(
   outbox: {
     changed: () => void;
     delivery: (personId: string, checkInId: string) => Promise<CheckInDelivery>;
+    deleted: (personId: string) => Promise<DeletedThere>;
   },
 ): void {
   // Which key a capture uses: the stored key in a packaged build, `.env`'s in
@@ -732,8 +734,8 @@ function registerIpc(
       const removal = parseRemoval(which);
       if (removal === null) throw new Error("history:remove received a malformed request.");
       const removed = await store.remove(id, removal, new Date());
-      // KV-304. A check-in deleted before it was ever handed to the relay is taken out of
-      // what waits; one handed over already still reaches the phone, until #45.
+      // KV-304, KV-325. A check-in deleted before it was ever handed to the relay is taken
+      // out of what waits; one handed over already is followed to the phone by its deletion.
       outbox.changed();
       return removed;
     },
@@ -867,6 +869,10 @@ function registerIpc(
       return outbox.delivery(id, checkInId);
     },
   );
+  // KV-325. Whose phones have deleted what was deleted here: names and counts, as above.
+  handle("sharing:deleted", (_e, personId: unknown): Promise<DeletedThere> =>
+    outbox.deleted(personFor("sharing:deleted", personId)),
+  );
 }
 
 app.whenReady().then(async () => {
@@ -997,6 +1003,7 @@ app.whenReady().then(async () => {
     viewers: listed,
     outbox,
     sessions: (personId) => store.list(personId),
+    deleted: (personId) => store.deleted(personId),
     failed: (err) => console.error("The outbox could not be filled.", err),
   });
   // One queue for both (review of #305): a fill, which takes out deleted check-ins, never
@@ -1027,6 +1034,12 @@ app.whenReady().then(async () => {
     if (record === undefined) return { viewers: [], unreachableSince: null };
     return deliveryOf(record, listed.list(), outbox.streams(), sender.now());
   };
+  const deleted = async (personId: string): Promise<DeletedThere> => {
+    const ids = await store.deleted(personId);
+    await listed.load();
+    await outbox.load();
+    return deletedThere(personId, ids, listed.list(), outbox.streams(), sender.now());
+  };
   const relayAddress = createRelayAddressStore(join(userData, "relay.json"), cipher);
   // Not read here (review of #291): each sharing call reads what it needs, so nothing
   // waits on a store, or on the operating system's key, before the window opens.
@@ -1050,7 +1063,7 @@ app.whenReady().then(async () => {
       createRelayClient(createRelayTransport({ address, signer, turn: () => limits[asker].turn() })),
   });
 
-  registerIpc(store, protection, keys, sharing, { changed, delivery });
+  registerIpc(store, protection, keys, sharing, { changed, delivery, deleted });
   createWindow();
   started = true;
   // What a check-in saved before a crash, the outbox's key landing since, or the relay

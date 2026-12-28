@@ -4,8 +4,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { FIRST_LINK, MAX_SIGNED_BYTES } from '@kinvue/core/sync/envelope'
 import type { TrustCipher } from '../main/cipher'
+import { deletionMessage } from '@kinvue/core/sync/message'
 import { linkOf } from '../main/envelope-seal'
-import { createOutboxStore, type Stream } from '../main/outbox'
+import { createOutboxStore, deletionAt, LAPSED_AFTER_MS, type Stream } from '../main/outbox'
 
 /**
  * The outbox's streams (KV-302), with a stand-in for the operating system's cipher, as
@@ -65,7 +66,7 @@ function checkChain(stream: Stream): void {
   let link = stream.entries[0]?.stream === 1 ? FIRST_LINK : stream.entries[0]?.previous
   for (const entry of stream.entries) {
     expect(entry.previous).toBe(link)
-    link = linkOf({ viewer: stream.viewer, ...entry })
+    link = entry.record === null ? entry.link! : linkOf({ viewer: stream.viewer, ...entry, record: entry.record })
   }
   if (stream.entries.length > 0) expect(stream.link).toBe(link)
 }
@@ -117,7 +118,7 @@ describe('giving a stream its check-ins', () => {
     const text = await readFile(path, 'utf8')
     expect(text).not.toContain('check-in')
     expect(text).not.toContain(ANA.shareId)
-    expect(JSON.parse(text)).toEqual({ version: 2, sealed: expect.any(String) as unknown })
+    expect(JSON.parse(text)).toEqual({ version: 3, sealed: expect.any(String) as unknown })
     const again = createOutboxStore(path, cipher('ours'))
     expect(await again.load()).toBe('ready')
     expect(again.streams()).toEqual(store.streams())
@@ -254,7 +255,7 @@ describe('an outbox that cannot be kept or read', () => {
   it('keeps a file that will not open as it is, and writes nothing over it', async () => {
     for (const text of [
       'not json',
-      JSON.stringify({ version: 3, sealed: cipher('ours').seal('{"streams":[]}') }),
+      JSON.stringify({ version: 4, sealed: cipher('ours').seal('{"streams":[]}') }),
       JSON.stringify({ version: 1, sealed: cipher('theirs').seal('{"streams":[]}') }),
       sealedFile({ streams: 'none' }),
     ]) {
@@ -333,9 +334,9 @@ describe('reading a stream whole or not at all', () => {
       [null, false, null, null],
       [null, false, null, null],
     ])
-    // Written again as version 2.
+    // Written again as this version.
     await store.give(ANA, items('d'))
-    expect(JSON.parse(await readFile(path, 'utf8'))).toMatchObject({ version: 2 })
+    expect(JSON.parse(await readFile(path, 'utf8'))).toMatchObject({ version: 3 })
   })
 
   it('refuses a chain that does not hold', async () => {
@@ -391,7 +392,7 @@ describe('reading a stream whole or not at all', () => {
 describe('keeping each entry’s seal, and what the relay was given (KV-304)', () => {
   const sealOf = (stream: Stream, n: number, sealed: string) => {
     const e = stream.entries.find((x) => x.stream === n)!
-    return { stream: n, previous: e.previous, record: e.record, sealed }
+    return { stream: n, previous: e.previous, record: e.record!, sealed }
   }
 
   it('keeps a seal once, notes it offered before it is posted, and keeps the first times', async () => {
@@ -468,7 +469,7 @@ describe('taking out a check-in deleted before it was ever offered to the relay 
     await store.give(ANA, items(...ids))
     const s = store.streams()![0]!
     const first = s.entries.slice(0, offered)
-    await store.keepSealed(ANA.shareId, first.map((e) => ({ stream: e.stream, previous: e.previous, record: e.record, sealed: 'AAAA' })))
+    await store.keepSealed(ANA.shareId, first.map((e) => ({ stream: e.stream, previous: e.previous, record: e.record!, sealed: 'AAAA' })))
     await store.offering(ANA.shareId, first.map((e) => e.stream), 1000)
     return { store, path }
   }
@@ -491,7 +492,7 @@ describe('taking out a check-in deleted before it was ever offered to the relay 
     ])
   })
 
-  it('never changes an entry offered, nor one before an entry offered: those wait for #45', async () => {
+  it('never changes an entry offered, nor one before an entry offered', async () => {
     const { store, path } = await withOffered(['a', 'b', 'c', 'd'], 3)
     const before = await readFile(path, 'utf8')
     // b and c were offered, so the phone may hold them: left as they are.
@@ -555,5 +556,126 @@ describe('taking out a check-in deleted before it was ever offered to the relay 
     const again = createOutboxStore(path, cipher('ours'))
     expect(await again.load()).toBe('ready')
     expect(again.streams()).toEqual(store.streams())
+  })
+})
+
+describe('following a check-in offered already with its deletion (KV-325)', () => {
+  /** Entries 1 to `offered` sealed and offered, 1 to `acknowledged` let go of. */
+  async function sent(ids: string[], offered: number, acknowledged = 0) {
+    const path = await outboxPath()
+    const store = createOutboxStore(path, cipher('ours'))
+    await store.give(ANA, items(...ids))
+    const first = store.streams()![0]!.entries.slice(0, offered)
+    await store.keepSealed(ANA.shareId, first.map((e) => ({ stream: e.stream, previous: e.previous, record: e.record!, sealed: 'AAAA' })))
+    await store.offering(ANA.shareId, first.map((e) => e.stream), 1000)
+    await store.posted(ANA.shareId, first.map((e) => e.stream), 1000)
+    if (acknowledged > 0) await store.acknowledged(ANA.shareId, acknowledged)
+    return { store, path, now: () => store.streams()![0]! }
+  }
+
+  it('gives the deletion the next number, linked, and lets go of the text of one still waiting', async () => {
+    const { store, path, now } = await sent(['a', 'b', 'c'], 3)
+    const was = now()
+    expect(await store.followDeleted(ANA.shareId, ['b'])).toBe(1)
+    const s = now()
+    checkChain(s)
+    expect(s.given).toEqual(['a', 'b', 'c', 'b'])
+    expect(deletionAt(s, 'b')).toBe(4)
+    expect(deletionAt(s, 'a')).toBeNull()
+    expect(s.entries[3]).toMatchObject({ stream: 4, record: deletionMessage('b'), sealed: null, offered: false })
+    // The rest of the entry is as it was: its place, and the bytes only that phone opens.
+    expect(s.entries[1]).toEqual({ ...was.entries[1], record: null, link: was.entries[2]!.previous })
+    expect(s.entries[0]).toEqual(was.entries[0])
+    // Nothing of it is left in the file, opened.
+    const inside = cipher('ours').open((JSON.parse(await readFile(path, 'utf8')) as { sealed: string }).sealed)
+    expect(inside).not.toContain(JSON.stringify(items('b')[0]!.message).slice(1, -1))
+    expect(inside).toContain(JSON.stringify(items('a')[0]!.message).slice(1, -1))
+  })
+
+  it('gives one for a check-in acknowledged long ago, and none for one never given', async () => {
+    const { store, now } = await sent(['a', 'b'], 2, 2)
+    expect(await store.followDeleted(ANA.shareId, ['a', 'x'])).toBe(1)
+    expect(now().given).toEqual(['a', 'b', 'a'])
+    expect(now().entries.map((e) => [e.stream, e.record])).toEqual([[3, deletionMessage('a')]])
+  })
+
+  it('gives each once, writing nothing the second time, across a restart', async () => {
+    const { store, path } = await sent(['a', 'b'], 2)
+    await store.followDeleted(ANA.shareId, ['a'])
+    const before = await readFile(path, 'utf8')
+    expect(await store.followDeleted(ANA.shareId, ['a'])).toBe(0)
+    const again = createOutboxStore(path, cipher('ours'))
+    expect(await again.load()).toBe('ready')
+    expect(again.streams()).toEqual(store.streams())
+    expect(await again.followDeleted(ANA.shareId, ['a'])).toBe(0)
+    expect(await readFile(path, 'utf8')).toBe(before)
+    expect(await again.followDeleted(BEN.shareId, ['a'])).toBe(0)
+  })
+
+  it('keeps the text of one not sealed yet, whose place could not be filled without it, until it is', async () => {
+    // a's seal is thrown away by a change to the store, never by this app: kept safe anyway.
+    const { store, now } = await sent(['a', 'b'], 0)
+    expect(await store.followDeleted(ANA.shareId, ['a'])).toBe(1)
+    expect(now().entries[0]!.record).toBe(items('a')[0]!.message)
+    const e = now().entries[0]!
+    await store.keepSealed(ANA.shareId, [{ stream: 1, previous: e.previous, record: e.record!, sealed: 'AAAA' }])
+    expect(await store.followDeleted(ANA.shareId, ['a'])).toBe(0)
+    expect(now().entries[0]!.record).toBeNull()
+    checkChain(now())
+  })
+
+  it('never takes out a deletion, though its check-in is gone, and renumbers it with the rest', async () => {
+    const { store, now } = await sent(['a', 'b'], 1)
+    await store.followDeleted(ANA.shareId, ['a'])
+    expect(now().given).toEqual(['a', 'b', 'a'])
+    // b was never offered: it goes, and the deletion after it moves up.
+    expect(await store.withdraw(ANA.shareId, ['a', 'b'])).toBe(1)
+    expect(now().given).toEqual(['a', 'a'])
+    expect(now().entries.map((e) => [e.stream, e.record])).toEqual([[1, null], [2, deletionMessage('a')]])
+    checkChain(now())
+    expect(await store.withdraw(ANA.shareId, ['a'])).toBe(0)
+  })
+
+  it('takes out a deletion with its check-in, when neither was ever offered', async () => {
+    const { store, now } = await sent(['a', 'b', 'c'], 1)
+    await store.followDeleted(ANA.shareId, ['b'])
+    expect(await store.withdraw(ANA.shareId, ['b'])).toBe(2)
+    expect(now().given).toEqual(['a', 'c'])
+    checkChain(now())
+  })
+
+  it('counts a textless entry as offered again only once the relay has dropped it', async () => {
+    const { store, now } = await sent(['a', 'b'], 2)
+    await store.followDeleted(ANA.shareId, ['a'])
+    await store.offering(ANA.shareId, [1, 2], 1000 + LAPSED_AFTER_MS - 1)
+    expect(now().entries[0]).toMatchObject({ offeredAt: 1000, postedAt: 1000 })
+    await store.offering(ANA.shareId, [1, 2], 1000 + LAPSED_AFTER_MS)
+    expect(now().entries[0]).toMatchObject({ offeredAt: 1000 + LAPSED_AFTER_MS, postedAt: null, sealed: 'AAAA' })
+    // One with its text is sealed anew instead, and its times are not moved by an offer.
+    expect(now().entries[1]).toMatchObject({ offeredAt: 1000, postedAt: 1000 })
+  })
+
+  it('refuses a stream whose textless entry is not a deleted check-in that can still be posted', async () => {
+    const { store, now } = await sent(['a', 'b'], 2)
+    await store.followDeleted(ANA.shareId, ['a'])
+    const good = now()
+    const [first, ...rest] = good.entries
+    const reads = async (stream: unknown, version = 3): Promise<string> => {
+      const path = await outboxPath()
+      await writeFile(path, sealedFile({ streams: [stream] }, version))
+      return createOutboxStore(path, cipher('ours')).load()
+    }
+    expect(await reads(good)).toBe('ready')
+    const broken: unknown[] = [
+      { ...good, entries: [{ ...first, link: null }, ...rest] },
+      { ...good, entries: [{ ...first, link: 'f'.repeat(64) }, ...rest] },
+      { ...good, entries: [{ ...first, sealed: null, offered: false, offeredAt: null, postedAt: null }, ...rest] },
+      // No deletion of it was given, or one was given twice over.
+      { ...good, given: ['a', 'b', 'b'] },
+      { ...good, given: ['a', 'a', 'a'] },
+    ]
+    for (const stream of broken) expect(await reads(stream)).toBe('unreadable')
+    // A version 2 file held neither.
+    expect(await reads(good, 2)).toBe('unreadable')
   })
 })

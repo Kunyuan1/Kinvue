@@ -36,7 +36,7 @@ const SETUP_HEADING = /^Before the (first|next) reading$/
 import { failureTag } from '@kinvue/core/capture/failure'
 import type { CameraAccess } from '../shared/camera-access'
 import type { KeyStatus, SetKeyResult } from '../shared/api-key'
-import type { AccessNow, CheckInDelivery, SharingStatus } from '../shared/sharing'
+import type { AccessNow, CheckInDelivery, DeletedThere, SharingStatus } from '../shared/sharing'
 
 /**
  * A card, or the chart, that can be made to throw while drawing (KV-163).
@@ -182,6 +182,7 @@ let openKeyRegistration: ReturnType<typeof vi.fn<() => Promise<void>>>
 let forgetApiKey: ReturnType<typeof vi.fn<() => Promise<KeyStatus>>>
 let listPeople: ReturnType<typeof vi.fn<() => Promise<PeopleNow>>>
 let sharingStatus: ReturnType<typeof vi.fn<() => Promise<SharingStatus>>>
+let deletedThere: ReturnType<typeof vi.fn<(personId: string) => Promise<DeletedThere>>>
 let checkInDelivery: ReturnType<typeof vi.fn<(personId: string, id: string) => Promise<CheckInDelivery>>>
 
 beforeEach(() => {
@@ -214,6 +215,7 @@ beforeEach(() => {
     Promise.resolve({ step: 'not-offered', why: 'not-yet', words: 'Sharing is not offered yet.' }),
   )
   // Sent to nobody unless a test says otherwise (KV-304).
+  deletedThere = vi.fn(() => Promise.resolve({ known: true, deletions: 0, viewers: [] }))
   checkInDelivery = vi.fn<(personId: string, id: string) => Promise<CheckInDelivery>>(() =>
     Promise.resolve({ viewers: [], unreachableSince: null }),
   )
@@ -225,6 +227,7 @@ beforeEach(() => {
       sharingAccess: () => Promise.resolve({ known: true, viewers: [], offers: [] }),
       sharingFetched: () => Promise.resolve({ known: true, readAt: 0, viewers: [] }),
       checkInDelivery,
+      deletedThere,
       listSessions,
       seedDemo,
       reseedDemo,
@@ -3269,6 +3272,14 @@ describe('whether the latest check-in was sent (KV-304)', () => {
     await screen.findByRole('heading', { level: 1 })
     await vi.waitFor(() => expect(listSessions).toHaveBeenCalled())
     expect(checkInDelivery).not.toHaveBeenCalled()
+  })
+
+  it('says under the history whose phones have not deleted what was deleted here, but not for the demo (KV-325)', async () => {
+    const ana = { shareId: 'share-1', name: 'Ana', done: 0, waiting: 1, stuck: null }
+    deletedThere.mockResolvedValue({ known: true, deletions: 1, viewers: [ana] })
+    listSessions.mockResolvedValue([session({ id: 'a', capturedAt: '2026-09-15T09:00:00.000Z' })])
+    render(<App />)
+    expect(await screen.findByText(/1 check-in deleted here may still be on Ana's phone/)).toBeTruthy()
   })
 })
 

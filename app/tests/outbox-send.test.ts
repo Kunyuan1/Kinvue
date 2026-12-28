@@ -15,11 +15,12 @@ import { DEVICE } from '@kinvue/core/sync/vectors'
 import type { TrustCipher } from '../main/cipher'
 import type { ApprovedViewer } from '../main/device-viewers'
 import { type DeviceSealer, publicKeys, sealEnvelope } from '../main/envelope-seal'
-import { createOutboxStore, type OutboxStore } from '../main/outbox'
+import { createOutboxStore, LAPSED_AFTER_MS, type OutboxStore } from '../main/outbox'
 import {
   ASK_AGAIN_MS,
   batchesOf,
   createOutboxSender,
+  deletedThere,
   deliveryOf,
   type Later,
   RENEW_AFTER_MS,
@@ -213,7 +214,7 @@ describe('sendOnce: what is posted (KV-304)', () => {
     const entries = box.streams()![0]!.entries
     for (const [i, e] of post!.entries()) {
       const entry = entries[i]!
-      expect(opened(e.sealed, 1)).toBe(envelopeBytes({ viewer: ana.viewer.key, ...entry }))
+      expect(opened(e.sealed, 1)).toBe(envelopeBytes({ viewer: ana.viewer.key, ...entry, record: entry.record! }))
       expect(entry).toMatchObject({ sealed: e.sealed, postedAt: s.clock.now })
       // Signed by this device: what the phone checks against the key it paired with.
       const phone = phones[0]!
@@ -353,6 +354,34 @@ describe('sendOnce: what is posted (KV-304)', () => {
     expect([...waiting.keys()]).toEqual([1, 2, 3])
     expect(recordOf(2)).toBe(items('b')[0]!.message)
     expect(recordOf(3)).toBe(items('d')[0]!.message)
+  })
+
+  it('never seals a deleted check-in again, and posts the same bytes once the relay has dropped them (KV-325)', async () => {
+    const box = await outbox()
+    const ana = viewer(1)
+    await box.give({ shareId: ana.shareId, key: ana.viewer.key }, items('a', 'b'))
+    const { r, client } = relay()
+    r.hold(ana.viewer.key)
+    const s = steps(box, [ana], client)
+    await sendOnce(s)
+    const first = s.clock.now
+    const [bytes] = r.posts[0]!
+    await box.followDeleted(ana.shareId, ['a'])
+    // The deletion goes on its own; the check-in's bytes are not touched.
+    expect(await sendOnce(s)).toMatchObject({ posted: 1, waiting: 3 })
+    expect(JSON.parse(opened(r.posts[1]![0]!.sealed, 1).split('\n').slice(4).join('\n'))).toEqual({ kind: 'deletion', id: 'a' })
+    s.clock.now = first + RENEW_AFTER_MS
+    expect(await sendOnce(s)).toMatchObject({ posted: 2 })
+    expect(r.posts[2]!.map((e) => e.stream)).toEqual([2, 3])
+    expect(box.streams()![0]!.entries[0]!.sealed).toBe(bytes!.sealed)
+    // Dropped by the relay after its fourteen days: the same bytes fill the place again.
+    r.boxes.get(ana.viewer.key)!.waiting.delete(1)
+    s.clock.now = first + LAPSED_AFTER_MS
+    expect(await sendOnce(s)).toMatchObject({ posted: 1 })
+    expect(r.posts[3]).toEqual([bytes])
+    expect(box.streams()![0]!.entries[0]).toMatchObject({ offeredAt: s.clock.now, postedAt: s.clock.now })
+    // And then not until they lapse again.
+    expect(await sendOnce(s)).toMatchObject({ posted: 0 })
   })
 
   it('posts each viewer apart: one the relay does not hold stops only their own', async () => {
@@ -761,5 +790,56 @@ describe('deliveryOf: whether a check-in reached each viewer (KV-304)', () => {
     expect(deliveryOf(checkIn('a'), [ana], box.streams(), down).unreachableSince).toBe(5)
     await box.acknowledged(ana.shareId, 1)
     expect(deliveryOf(checkIn('a'), [ana], box.streams(), down).unreachableSince).toBeNull()
+  })
+})
+
+describe('deletedThere: whose phones have deleted what was deleted here (KV-325)', () => {
+  const notTried = { lastAt: null, unreachableSince: null, stuck: {} }
+
+  it('says waiting from the moment one is deleted, and done only once the phone has taken the deletion', async () => {
+    const box = await outbox()
+    const ana = viewer(1)
+    await box.give({ shareId: ana.shareId, key: ana.viewer.key }, items('a', 'b', 'c'))
+    const { r, client } = relay()
+    r.hold(ana.viewer.key)
+    const s = steps(box, [ana], client)
+    const say = (...ids: string[]) => {
+      const { done, waiting } = deletedThere('p', ids, [ana], box.streams(), notTried).viewers[0]!
+      return { done, waiting }
+    }
+    // Never offered: on nobody's phone. Nor is one this viewer was never given.
+    expect(say('a', 'x')).toEqual({ done: 0, waiting: 0 })
+    await sendOnce(s)
+    expect(say('a')).toEqual({ done: 0, waiting: 1 })
+    r.ack(ana.viewer.key, 3)
+    await sendOnce(s)
+    // On the phone, and no pass has seen that it was deleted yet: still not done.
+    expect(say('a', 'b')).toEqual({ done: 0, waiting: 2 })
+    await box.followDeleted(ana.shareId, ['a', 'b'])
+    await sendOnce(s)
+    expect(say('a', 'b')).toEqual({ done: 0, waiting: 2 })
+    r.ack(ana.viewer.key, 4)
+    await sendOnce(s)
+    expect(say('a', 'b')).toEqual({ done: 1, waiting: 1 })
+    r.ack(ana.viewer.key, 5)
+    await sendOnce(s)
+    expect(say('a', 'b')).toEqual({ done: 2, waiting: 0 })
+  })
+
+  it('names those still sent to, whether or not anything was deleted, and why one is not posted to', () => {
+    const list = [
+      viewer(1),
+      viewer(2, { confirmed: false }),
+      viewer(1, { shareId: 'share-3', name: 'Cy', ending: '2026-12-02T09:00:00.000Z' }),
+      viewer(1, { shareId: 'share-4', name: 'Di', personId: 'q' }),
+    ]
+    const stuck = { ...notTried, stuck: { 'share-1': 'full' as const } }
+    expect(deletedThere('p', [], list, [], stuck)).toEqual({
+      known: true,
+      deletions: 0,
+      viewers: [{ shareId: 'share-1', name: 'Ana', done: 0, waiting: 0, stuck: 'full' }],
+    })
+    expect(deletedThere('p', ['a'], null, [], notTried)).toEqual({ known: false, deletions: 1, viewers: [] })
+    expect(deletedThere('p', ['a'], list, null, notTried)).toMatchObject({ known: false })
   })
 })

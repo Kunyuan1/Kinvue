@@ -8,10 +8,18 @@ import {
   MAX_POST_BYTES_AT_MIN_UPLINK,
   MINUTE_MS,
 } from '@kinvue/core/sync/protocol'
-import type { CheckInDelivery, DeliveryState, StuckWhy } from '../shared/sharing'
+import type { CheckInDelivery, DeletedThere, DeliveryState, StuckWhy } from '../shared/sharing'
 import type { ApprovedViewer, ViewerStore, ViewersStatus } from './device-viewers'
 import type { DeviceSealer } from './envelope-seal'
-import type { Kept, MadeSeal, OutboxStatus, OutboxStore, Stream } from './outbox'
+import {
+  deletionAt,
+  hasLapsed,
+  type Kept,
+  type MadeSeal,
+  type OutboxStatus,
+  type OutboxStore,
+  type Stream,
+} from './outbox'
 import type { RelayAnswer, RelayClient } from './relay-client'
 
 /**
@@ -136,17 +144,19 @@ export const RENEW_AFTER_MS = ENVELOPE_RETENTION_MS - 24 * 60 * MINUTE_MS
 /**
  * Whether `entry` is near enough to expiring at the relay to be sealed again: counted from
  * when its bytes were first offered, the earliest the relay can have started its time,
- * never from a repost it only held (review of #305).
+ * never from a repost it only held (review of #305). Not one whose text is gone, which
+ * nothing can be sealed from: those bytes go again once the relay has dropped them (KV-325).
  */
 const isAgeing = (entry: Kept, now: number): boolean =>
-  entry.offeredAt !== null && now - entry.offeredAt >= RENEW_AFTER_MS
+  entry.record !== null && entry.offeredAt !== null && now - entry.offeredAt >= RENEW_AFTER_MS
 
 /** Whether `entry` is to be posted this pass, given the relay's `standing`. */
 const isDue = (entry: Kept, standing: Standing, now: number): boolean =>
   entry.postedAt === null ||
   standing.highestWaiting === null ||
   entry.stream > standing.highestWaiting ||
-  isAgeing(entry, now)
+  isAgeing(entry, now) ||
+  hasLapsed(entry, now)
 
 /** Whether a store's status is one that may read as ready soon: unread, its key not saved yet, or locked. */
 const notYet = (status: OutboxStatus | ViewersStatus): boolean =>
@@ -226,9 +236,10 @@ export async function sendOnce(steps: SendSteps): Promise<Sent> {
       const made: MadeSeal[] = []
       for (const e of due) {
         const renewed = isAgeing(e, now)
-        if (e.sealed !== null && !renewed) continue
-        const s = await sealer.seal(v.viewer, e)
-        const seal = { stream: e.stream, previous: e.previous, record: e.record, sealed: s.envelope.sealed }
+        const { stream, previous, record } = e
+        if (record === null || (e.sealed !== null && !renewed)) continue
+        const s = await sealer.seal(v.viewer, { stream, previous, record })
+        const seal = { stream, previous, record, sealed: s.envelope.sealed }
         made.push(renewed ? { ...seal, renewed } : seal)
       }
       if (made.length > 0) await steps.outbox.keepSealed(v.shareId, made)
@@ -392,4 +403,44 @@ export function deliveryOf(
   }
   const unreachableSince = viewers.some((v) => v.state === 'waiting') ? sending.unreachableSince : null
   return { viewers, unreachableSince }
+}
+
+/**
+ * Which phones have deleted `personId`'s deleted check-ins (KV-325), from the list and the
+ * outbox alone, as `deliveryOf`. One line for each viewer still sent to, whether or not
+ * there is anything to delete, so a deletion can say beforehand whose phones it reaches.
+ *
+ * `ids` are the check-ins deleted here. Counted from them and not from the deletions given,
+ * so one deleted a moment ago, which no pass has seen yet, is never said to be done. One
+ * never offered to the relay is not counted: it is on nobody's phone, and is taken out.
+ */
+export function deletedThere(
+  personId: string,
+  ids: readonly string[],
+  list: readonly ApprovedViewer[] | null,
+  streams: readonly Stream[] | null,
+  sending: SendingNow,
+): DeletedThere {
+  const viewers = (list ?? [])
+    .filter((v) => v.confirmed && v.ending === null && v.personId === personId)
+    .map((v) => {
+      const stream = streams?.find((s) => s.shareId === v.shareId && s.viewer === v.viewer.key)
+      let done = 0
+      let waiting = 0
+      for (const id of stream === undefined ? [] : ids) {
+        const number = stream!.given.indexOf(id) + 1
+        if (number === 0) continue
+        const said = deletionAt(stream!, id)
+        if (said !== null && said <= stream!.acknowledged) done += 1
+        else if (
+          said !== null ||
+          number <= stream!.acknowledged ||
+          stream!.entries.some((e) => e.stream === number && e.offered)
+        ) {
+          waiting += 1
+        }
+      }
+      return { shareId: v.shareId, name: v.name, done, waiting, stuck: sending.stuck[v.shareId] ?? null }
+    })
+  return { known: list !== null && streams !== null, deletions: ids.length, viewers }
 }
