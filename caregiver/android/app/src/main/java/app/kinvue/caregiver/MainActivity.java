@@ -9,9 +9,11 @@ import android.os.SystemClock;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowManager;
+import android.webkit.WebView;
 import android.widget.TextView;
 import androidx.activity.OnBackPressedCallback;
 import com.getcapacitor.BridgeActivity;
+import com.getcapacitor.WebViewListener;
 
 /** The app's one screen: the page, and over it the lock (KV-327, T5). */
 public class MainActivity extends BridgeActivity {
@@ -20,6 +22,8 @@ public class MainActivity extends BridgeActivity {
     private AppLock lock;
     private final Question question = new Question();
     private View cover;
+    /** Whether the page has been drawn: one hidden before that never hears that it is. */
+    private boolean drawn = false;
 
     /** False when the page had somewhere of its own to go back to, and went (`screens/back.ts`). */
     private static final String BACK = "window.dispatchEvent(new Event('kinvue:back', { cancelable: true }))";
@@ -44,6 +48,17 @@ public class MainActivity extends BridgeActivity {
         // last screen was closed, though the app may have gone on running.
         if (state == null) lock.lock();
         lock.watch(this, this::changed);
+        if (bridge != null) {
+            bridge.addWebViewListener(
+                new WebViewListener() {
+                    @Override
+                    public void onPageCommitVisible(WebView view, String url) {
+                        drawn = true;
+                        draw();
+                    }
+                }
+            );
+        }
         // The page's own way back first, from a person's history to the list. A page that is locked
         // is not asked, and one that shows neither, as an old webview's, takes nothing.
         // Left to Android, Back puts the app behind the others and closes nothing, so it would come
@@ -108,7 +123,9 @@ public class MainActivity extends BridgeActivity {
 
     /**
      * The page is taken out of sight, not only covered, so a screen reader does not find it under
-     * the lock and it knows it is hidden, and asks the relay for nothing. It is not loaded afresh:
+     * the lock and it knows it is hidden, and asks the relay for nothing. Only once it is drawn: a
+     * webview tells its page of a change, so one hidden from the start took itself to be seen
+     * (KV-329). Until then it is under the cover with nothing in it, since what it reads waits. It is not loaded afresh:
      * the key to what is kept is not tied to the unlock, so whoever could read this page's memory
      * could open the files too, and somebody typing would lose it to a dark screen for nothing
      * (review of #328).
@@ -116,7 +133,12 @@ public class MainActivity extends BridgeActivity {
     private void draw() {
         boolean open = lock.isOpen();
         cover.setVisibility(open ? View.GONE : View.VISIBLE);
-        if (bridge != null) bridge.getWebView().setVisibility(open ? View.VISIBLE : View.INVISIBLE);
+        if (bridge == null) return;
+        WebView page = bridge.getWebView();
+        page.setVisibility(open || !drawn ? View.VISIBLE : View.INVISIBLE);
+        page.setImportantForAccessibility(
+            open ? View.IMPORTANT_FOR_ACCESSIBILITY_AUTO : View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+        );
     }
 
     private void ask() {

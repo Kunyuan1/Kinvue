@@ -58,17 +58,27 @@ public class PageTest {
         Phone.until("the page has read who it follows", () -> words().contains("does not follow anyone yet"));
     }
 
+    /** It asks the relay for nothing while it is (`Followed.tsx`). */
+    private static void untilThePageTakesItselfToBe(String seen) throws Exception {
+        Phone.until("the page takes itself to be " + seen, () -> ('"' + seen + '"').equals(Phone.inPage("document.visibilityState")));
+    }
+
     @Test
-    public void knowsItIsHiddenWhileLocked() throws Exception {
-        Phone.until("the phone asks", Phone::isAsking);
-        Phone.until("the page is told it is hidden", () -> "\"hidden\"".equals(Phone.inPage("document.visibilityState")));
+    public void knowsItIsHiddenBehindTheLockItStartsUnder() throws Exception {
+        untilThePageTakesItselfToBe("hidden");
         Phone.unlock();
-        Phone.until("the page is told it is seen", () -> "\"visible\"".equals(Phone.inPage("document.visibilityState")));
+        untilThePageTakesItselfToBe("visible");
+    }
+
+    @Test
+    public void knowsItIsHiddenWhenItLocksInFront() throws Exception {
+        Phone.unlock();
+        untilThePageTakesItselfToBe("visible");
         Phone.onScreen(() -> {
             Phone.app().lock.lock();
             return null;
         });
-        Phone.until("the page is told it is not", () -> "\"hidden\"".equals(Phone.inPage("document.visibilityState")));
+        untilThePageTakesItselfToBe("hidden");
     }
 
     @Test

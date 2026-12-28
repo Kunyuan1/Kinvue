@@ -50,7 +50,7 @@ public class LockTest {
         Phone.until("the phone asks", Phone::isAsking);
         assertFalse(lock.isOpen());
         assertTrue(Phone.isCovered());
-        assertFalse(Phone.isPageShown());
+        Phone.until("the page is out of sight", () -> !Phone.isPageShown());
         Phone.unlock();
         assertFalse(Phone.isCovered());
         assertTrue(Phone.isPageShown());
