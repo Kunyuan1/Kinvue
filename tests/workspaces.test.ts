@@ -6,13 +6,15 @@ import pkg from '../package.json'
 import core from '../core/package.json'
 import desktop from '../app/package.json'
 import relay from '../relay/package.json'
+import caregiver from '../caregiver/package.json'
 import lock from '../package-lock.json'
 import config from '../vitest.config'
 
 /**
  * The repo is split into workspaces (KV-38): `core` as the `@kinvue/core` package, the
- * desktop app as `app`, and the household's relay as `relay` (KV-39). What #38 said must
- * survive the move, and nothing else would notice going wrong, is held here.
+ * desktop app as `app`, the household's relay as `relay` (KV-39), and the caregiver's
+ * client as `caregiver` (KV-315). What #38 said must survive the move, and nothing else
+ * would notice going wrong, is held here.
  */
 
 /**
@@ -32,10 +34,28 @@ type Manifest = {
 }
 
 describe('the workspaces (KV-38)', () => {
-  it('are core, the desktop app and the relay', () => {
-    // A new workspace is a decision (the caregiver app, #42, is the next), and the checks
-    // below have to learn it, so adding one fails here first.
-    expect(pkg.workspaces).toEqual(['core', 'app', 'relay'])
+  it('are core, the desktop app, the relay and the caregiver’s client', () => {
+    // A new workspace is a decision, and the checks below have to learn it, so adding one
+    // fails here first.
+    expect(pkg.workspaces).toEqual(['core', 'app', 'relay', 'caregiver'])
+  })
+
+  it('leave the caregiver’s client depending on libsodium alone when it runs (KV-315)', () => {
+    // It holds the phone's keys and a person's check-ins, so a package beside them is
+    // decided, as the relay's are. Core is bundled in, `*` for the reason below, and
+    // esbuild is what its test bundles it with: the tree's one copy, held next.
+    const { dependencies, devDependencies, peerDependencies, optionalDependencies } =
+      caregiver as Manifest
+    expect({ peerDependencies, optionalDependencies }).toEqual({
+      peerDependencies: undefined,
+      optionalDependencies: undefined,
+    })
+    expect(Object.keys(dependencies ?? {}).sort()).toEqual(['libsodium', 'libsodium-wrappers'])
+    expect(Object.keys(devDependencies ?? {}).sort()).toEqual(['@kinvue/core', 'esbuild'])
+    expect(devDependencies?.['@kinvue/core']).toBe('*')
+    expect(devDependencies?.esbuild).toBe((relay as Manifest).devDependencies?.esbuild)
+    const nested = Object.keys(lock.packages).filter((p) => p.startsWith('caregiver/node_modules/'))
+    expect(nested).toEqual([])
   })
 
   it('leave the relay depending on nothing when it runs', () => {

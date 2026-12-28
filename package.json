@@ -6,7 +6,8 @@
   "workspaces": [
     "core",
     "app",
-    "relay"
+    "relay",
+    "caregiver"
   ],
   "engines": {
     "node": "^22.22.2 || ^24.15.0 || >=26.0.0"
@@ -17,7 +18,7 @@
     "preview": "npm run preview -w app",
     "dist": "npm run dist -w app",
     "relay": "npm run build -w relay && npm run start -w relay",
-    "typecheck": "tsc -p core && tsc -p app && tsc -p relay && tsc -p .",
+    "typecheck": "tsc -p core && tsc -p app && tsc -p relay && tsc -p caregiver && tsc -p caregiver/tests && tsc -p .",
     "lint": "eslint . --max-warnings=0",
     "test": "vitest run",
     "test:watch": "vitest"

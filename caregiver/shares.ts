@@ -1,0 +1,119 @@
+import { isKey, isObject, isPairingValue, type Keys } from '@kinvue/core/sync/protocol'
+import type { Secrets } from './crypto'
+import { type Keeping, oneAtATime, readKept, UnreadableKeptError } from './keeping'
+import { relayAddress } from './relay-client'
+
+/**
+ * Who this phone receives check-ins from (KV-315): one share for each person who approved
+ * it, with the relay it comes through, the check-in device's keys as the pairing's code
+ * covered them, and this phone's own secrets for it.
+ *
+ * **One item in the phone's secure storage**, so a share and its keys are kept, or ended,
+ * in one write: there is no moment when the app holds one without the other. The device's
+ * keys are public, and are here because everything shown rests on them: they are what a
+ * forged check-in is refused by (T13).
+ */
+
+/** A share this phone receives. */
+export interface LiveShare {
+  /** The phone's own name for it, made at pairing. Sent to nobody. */
+  id: string
+  ended: false
+  /** The relay's address, as an origin. */
+  address: string
+  /** The check-in device's keys, from the pairing whose code the caregiver compared. */
+  device: Keys
+  secrets: Secrets
+}
+
+/**
+ * A share that has ended: that it did, and nothing else — no keys, no address, no date
+ * (KV-31). Kept so the app can say so until the caregiver has seen it.
+ */
+export interface EndedShare {
+  id: string
+  ended: true
+}
+
+export type Share = LiveShare | EndedShare
+
+export interface ShareStore {
+  list(): Promise<Share[]>
+  get(id: string): Promise<Share | null>
+  /** Keeps a new share. One already kept under its id is left as it is. */
+  add(share: LiveShare): Promise<void>
+  /** Ends a share: its keys go in the same write that says so. */
+  end(id: string): Promise<void>
+  /** Takes an ended share off the list, once the caregiver has been told. */
+  forget(id: string): Promise<void>
+}
+
+const NAME = 'shares'
+export const SHARES_VERSION = 1
+const WHAT = 'The list of who this phone receives check-ins from'
+
+const isKeys = (value: unknown): value is Keys =>
+  isObject(value) && isKey(value.key) && isKey(value.receiveKey)
+
+/** Both secrets are 32 bytes in base64url, as a pairing's value is. */
+export const isSecrets = (value: unknown): value is Secrets =>
+  isObject(value) && isPairingValue(value.signSeed) && isPairingValue(value.receiveSecret)
+
+/** An id this app made: it names a file, so it is held to a UUID's shape. */
+export const isShareId = (value: unknown): value is string =>
+  typeof value === 'string' && /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(value)
+
+function shareOf(value: unknown): Share {
+  const unreadable = (why: string): Error => new UnreadableKeptError(WHAT, why)
+  if (!isObject(value) || !isShareId(value.id)) throw unreadable('an entry has no id')
+  const { id, ended, address, device, secrets } = value
+  if (ended === true) return { id, ended }
+  if (ended !== false) throw unreadable('an entry does not say whether it ended')
+  if (typeof address !== 'string' || 'problem' in relayAddress(address)) {
+    throw unreadable('an entry has no relay')
+  }
+  if (!isKeys(device) || !isSecrets(secrets)) throw unreadable('an entry has no keys')
+  return { id, ended, address, device, secrets }
+}
+
+export function createShareStore(secrets: Keeping): ShareStore {
+  const exclusive = oneAtATime()
+
+  /** Read whole or not at all: a share left out would look like one that never was. */
+  const load = async (): Promise<Share[]> => {
+    const kept = await readKept(secrets, NAME, SHARES_VERSION, WHAT)
+    if (kept === null) return []
+    if (!Array.isArray(kept.shares)) throw new UnreadableKeptError(WHAT, 'it holds no list')
+    const shares = kept.shares.map(shareOf)
+    if (new Set(shares.map((s) => s.id)).size !== shares.length) {
+      throw new UnreadableKeptError(WHAT, 'it names one share twice')
+    }
+    return shares
+  }
+  const save = (shares: Share[]): Promise<void> =>
+    secrets.write(NAME, JSON.stringify({ version: SHARES_VERSION, shares }))
+
+  return {
+    list: () => exclusive(load),
+    get: (id) => exclusive(async () => (await load()).find((s) => s.id === id) ?? null),
+    add: (share) =>
+      exclusive(async () => {
+        const shares = await load()
+        if (shares.some((s) => s.id === share.id)) return
+        await save([...shares, share])
+      }),
+    end: (id) =>
+      exclusive(async () => {
+        const shares = await load()
+        await save(shares.map((s) => (s.id === id ? { id, ended: true } : s)))
+      }),
+    forget: (id) =>
+      exclusive(async () => {
+        const shares = await load()
+        const share = shares.find((s) => s.id === id)
+        if (share === undefined) return
+        if (!share.ended) throw new Error('Only a share that has ended is taken off the list.')
+        await save(shares.filter((s) => s.id !== id))
+      }),
+  }
+}

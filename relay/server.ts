@@ -413,7 +413,7 @@ const BAD_SIGNATURE = 'bad signature'
  * 404, as an unknown one is, but worded apart and never counted, since only an id that
  * existed is remembered and whoever asks at one is not guessing.
  */
-const CLOSED = 'that pairing has closed'
+const CLOSED = REFUSED.pairingClosed
 
 /**
  * A request that ended before it was whole: the caller hung up, or lost its network, or
@@ -687,7 +687,7 @@ export function createRelayServer({
 
   const only = (role: Role, wanted: Role): void => {
     if (role === wanted) return
-    throw new Refusal(403, wanted === 'device' ? 'for the check-in device' : 'for a viewer')
+    throw new Refusal(403, wanted === 'device' ? REFUSED.forDevice : 'for a viewer')
   }
 
   async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
@@ -759,7 +759,7 @@ export function createRelayServer({
       // Not counted (review of #279): a viewer polling its join, or its device, when the
       // pairing closed is not guessing at an id. The relay remembers only ids that existed.
       if (result.kind === 'closed') throw new Refusal(404, CLOSED)
-      if (result.kind === 'taken') throw new Refusal(409, 'someone joined it already')
+      if (result.kind === 'taken') throw new Refusal(409, REFUSED.joinedAlready)
       if (result.kind === 'recommitted') {
         throw new Refusal(409, 'joined already, with another commitment')
       }

@@ -344,6 +344,12 @@ export const REFUSED = {
   notEnrolled: 'not enrolled',
   /** 401: the request's time is more than `REQUEST_WINDOW_MS` from the relay's clock. */
   clock: 'outside the time window',
+  /** 409 at a join: someone else joined that pairing first (T18). */
+  joinedAlready: 'someone joined it already',
+  /** 404 at a pairing that ended in the last `PAIRING_TTL_MS`: not counted as a guess. */
+  pairingClosed: 'that pairing has closed',
+  /** 403: a viewer the relay knows, at a route that is the check-in device's. */
+  forDevice: 'for the check-in device',
 } as const
 
 /**

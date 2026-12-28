@@ -48,6 +48,14 @@ export default defineConfig({
       },
       {
         test: {
+          name: 'caregiver',
+          root: resolve(__dirname, 'caregiver'),
+          environment: 'node',
+          include: TESTS,
+        },
+      },
+      {
+        test: {
           name: 'repo',
           root: __dirname,
           environment: 'node',

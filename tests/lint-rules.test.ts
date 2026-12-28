@@ -127,7 +127,7 @@ const ENABLED_FOR_JS = [
   ...ENABLED_ONLY_FOR_JS,
 ]
 
-/** The `core/` guard, on top of the above (KV-15, KV-129). */
+/** The `core/` guard, on top of the above (KV-15, KV-129), and `caregiver/`'s (KV-315). */
 const ENABLED_IN_CORE = ['no-restricted-imports', 'no-restricted-syntax']
 
 /**
@@ -180,6 +180,7 @@ describe('the enabled lint rule set (KV-134)', () => {
     ['app/main', 'app/main/__lint_probe__.ts', [...ENABLED_FOR_TS, ...ENABLED_IN_MAIN]],
     ['a folder in app/main', 'app/main/remote/__lint_probe__.ts', [...ENABLED_FOR_TS, ...ENABLED_IN_MAIN]],
     ['app/renderer', 'app/renderer/__lint_probe__.tsx', ENABLED_FOR_TS],
+    ['caregiver/', 'caregiver/__lint_probe__.ts', [...ENABLED_FOR_TS, ...ENABLED_IN_CORE]],
     ['tests/', 'tests/__lint_probe__.test.ts', ENABLED_FOR_TS],
     // The one JavaScript file `eslint .` lints, and the one tsc never sees.
     ['eslint.config.mjs', 'eslint.config.mjs', ENABLED_FOR_JS],
@@ -216,6 +217,7 @@ describe('type-aware linting, in app/main only (KV-135)', () => {
     'core/session/__lint_probe__.ts',
     'core/ui/__lint_probe__.tsx',
     'relay/__lint_probe__.ts',
+    'caregiver/__lint_probe__.ts',
     'app/preload/__lint_probe__.ts',
     'app/renderer/__lint_probe__.tsx',
     'app/scripts/__lint_probe__.ts',

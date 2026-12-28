@@ -1,0 +1,15 @@
+{
+  "name": "@kinvue/caregiver",
+  "version": "0.1.0",
+  "private": true,
+  "description": "The caregiver's client: pairs with a check-in device, then receives, checks and keeps the check-ins it is sent (KV-34, #42).",
+  "type": "module",
+  "dependencies": {
+    "libsodium": "0.8.4",
+    "libsodium-wrappers": "0.8.4"
+  },
+  "devDependencies": {
+    "@kinvue/core": "*",
+    "esbuild": "^0.25.11"
+  }
+}
