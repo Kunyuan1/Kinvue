@@ -13,6 +13,9 @@ here=$(cd "$(dirname "$0")" && pwd)
 tools=$(ls -d "$ANDROID_HOME"/cmdline-tools/*/bin | sort -V | tail -1)
 adb="$ANDROID_HOME/platform-tools/adb -s emulator-5554"
 log=$(mktemp -d)
+# Said, or the one that makes it and the one that starts it look in different places.
+export ANDROID_AVD_HOME="$log/avd"
+mkdir "$ANDROID_AVD_HOME"
 
 "$tools/sdkmanager" --install emulator "$image" < /dev/null > "$log/sdk" || { cat "$log/sdk"; exit 1; }
 "$tools/avdmanager" create avd --force --name kinvue --package "$image" --device pixel_5 <<< no > /dev/null
@@ -37,13 +40,15 @@ $adb shell settings put system screen_off_timeout 1800000
 $adb install -r "$here/app/build/outputs/apk/debug/app-debug.apk"
 $adb install -r "$here/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk"
 
-# `am instrument` ends well whatever became of the tests, so what it says is read.
+# `am instrument` ends well whatever became of the tests, so what it says is read. All of them are
+# run before this fails.
+failed=0
 run() {
   $adb logcat -c || true
   $adb shell am instrument -w "$@" app.kinvue.caregiver.test/androidx.test.runner.AndroidJUnitRunner | tee "$log/run"
   if ! grep -qE '^OK \([1-9][0-9]* tests?\)' "$log/run"; then
     $adb logcat -d -t 400 '*:W' 'chromium:I' 'TestRunner:I'
-    exit 1
+    failed=1
   fi
 }
 kept=app.kinvue.caregiver.RestartTest
@@ -51,3 +56,4 @@ run -e notClass $kept
 run -e class "$kept#leaves"
 $adb shell am force-stop app.kinvue.caregiver
 run -e class "$kept#finds"
+exit $failed
