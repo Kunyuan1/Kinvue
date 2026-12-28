@@ -1,0 +1,191 @@
+package app.kinvue.caregiver;
+
+import android.app.Activity;
+import android.app.Application;
+import android.app.Instrumentation;
+import android.os.Bundle;
+import android.os.ParcelFileDescriptor;
+import android.os.SystemClock;
+import android.view.View;
+import androidx.test.platform.app.InstrumentationRegistry;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
+
+/**
+ * The phone a test is on (KV-329), held as a person would hold it: keys are pressed, the app is
+ * opened as its icon opens it, and the PIN is typed into Android's own prompt.
+ */
+final class Phone {
+
+    static final String PIN = "1111";
+    private static final Instrumentation TEST = InstrumentationRegistry.getInstrumentation();
+
+    /** The app's screen now, and whether it is the one in front. */
+    static volatile MainActivity screen;
+    static volatile boolean inFront;
+
+    static {
+        ((Application) TEST.getTargetContext().getApplicationContext()).registerActivityLifecycleCallbacks(new Watch());
+    }
+
+    static CaregiverApp app() {
+        return CaregiverApp.of(TEST.getTargetContext());
+    }
+
+    /** As `adb shell` would, without a shell to read quotes or pipes. */
+    static String shell(String command) throws IOException {
+        ParcelFileDescriptor said = TEST.getUiAutomation().executeShellCommand(command);
+        try (InputStream in = new ParcelFileDescriptor.AutoCloseInputStream(said)) {
+            ByteArrayOutputStream all = new ByteArrayOutputStream();
+            byte[] some = new byte[8192];
+            for (int n; (n = in.read(some)) != -1; ) all.write(some, 0, n);
+            return new String(all.toByteArray(), StandardCharsets.UTF_8);
+        }
+    }
+
+    static void press(String key) throws IOException {
+        shell("input keyevent " + key);
+    }
+
+    static void openTheApp() throws Exception {
+        shell("am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n app.kinvue.caregiver/.MainActivity");
+        until("the app is in front", () -> inFront);
+    }
+
+    /** As swiping it away from the recent apps does, when the app goes on running. */
+    static void closeTheApp() throws Exception {
+        MainActivity last = screen;
+        if (last == null) return;
+        onScreen(() -> {
+            last.finishAndRemoveTask();
+            return null;
+        });
+        until("the screen is gone", last::isDestroyed);
+        screen = null;
+    }
+
+    static void awake() throws Exception {
+        press("KEYCODE_WAKEUP");
+        shell("wm dismiss-keyguard");
+        SystemClock.sleep(500);
+        if (shell("dumpsys window").contains("mDreamingLockscreen=true") || locked()) {
+            typePin();
+            until("the phone is unlocked", () -> !locked());
+        }
+    }
+
+    private static boolean locked() {
+        return TEST.getTargetContext().getSystemService(android.app.KeyguardManager.class).isKeyguardLocked();
+    }
+
+    static void typePin() throws Exception {
+        SystemClock.sleep(1000);
+        shell("input text " + PIN);
+        press("KEYCODE_ENTER");
+    }
+
+    /** Whether Android's prompt is what a key would go to. */
+    static boolean isAsking() throws IOException {
+        String focus = focus();
+        return focus.contains("BiometricPrompt") || focus.contains("ConfirmDevice") || focus.contains("ConfirmLock");
+    }
+
+    static String focus() throws IOException {
+        StringBuilder found = new StringBuilder();
+        for (String line : shell("dumpsys window").split("\n")) {
+            if (line.contains("mCurrentFocus")) found.append(line.trim()).append(' ');
+        }
+        return found.toString();
+    }
+
+    static void unlock() throws Exception {
+        until("the phone asks for the PIN", Phone::isAsking);
+        typePin();
+        until("the app is open", () -> app().lock.isOpen());
+        until("the prompt is gone", () -> !isAsking());
+    }
+
+    /** What {@code look} sees, on the thread the screen is drawn on. */
+    static <T> T onScreen(Callable<T> look) throws Exception {
+        AtomicReference<T> seen = new AtomicReference<>();
+        AtomicReference<Exception> failed = new AtomicReference<>();
+        TEST.runOnMainSync(() -> {
+            try {
+                seen.set(look.call());
+            } catch (Exception e) {
+                failed.set(e);
+            }
+        });
+        if (failed.get() != null) throw failed.get();
+        return seen.get();
+    }
+
+    static boolean isCovered() throws Exception {
+        return onScreen(() -> screen.findViewById(R.id.unlock).isShown());
+    }
+
+    static boolean isPageShown() throws Exception {
+        return onScreen(() -> screen.getBridge().getWebView().getVisibility() == View.VISIBLE);
+    }
+
+    /** What {@code script} comes to in the page, as JSON. */
+    static String inPage(String script) throws Exception {
+        CountDownLatch answered = new CountDownLatch(1);
+        AtomicReference<String> answer = new AtomicReference<>("");
+        onScreen(() -> {
+            screen.getBridge().getWebView().evaluateJavascript(script, (said) -> {
+                answer.set(said);
+                answered.countDown();
+            });
+            return null;
+        });
+        if (!answered.await(20, TimeUnit.SECONDS)) throw new AssertionError("the page did not answer: " + script);
+        return answer.get();
+    }
+
+    static void until(String what, Callable<Boolean> so) throws Exception {
+        long end = SystemClock.elapsedRealtime() + 30_000;
+        while (!so.call()) {
+            if (SystemClock.elapsedRealtime() > end) throw new AssertionError("never came: " + what + "; " + focus());
+            SystemClock.sleep(100);
+        }
+    }
+
+    private static final class Watch implements Application.ActivityLifecycleCallbacks {
+
+        @Override
+        public void onActivityCreated(Activity made, Bundle state) {
+            if (made instanceof MainActivity ours) screen = ours;
+        }
+
+        @Override
+        public void onActivityResumed(Activity shown) {
+            if (shown == screen) inFront = true;
+        }
+
+        @Override
+        public void onActivityPaused(Activity shown) {
+            if (shown == screen) inFront = false;
+        }
+
+        @Override
+        public void onActivityStarted(Activity a) {}
+
+        @Override
+        public void onActivityStopped(Activity a) {}
+
+        @Override
+        public void onActivitySaveInstanceState(Activity a, Bundle state) {}
+
+        @Override
+        public void onActivityDestroyed(Activity a) {}
+    }
+
+    private Phone() {}
+}

@@ -35,7 +35,7 @@ public class KeptTest {
 
     private static List<String> names(File folder) {
         String[] all = folder.list();
-        return all == null ? List.of() : java.util.Arrays.stream(all).sorted().toList();
+        return all == null ? List.of() : java.util.Arrays.stream(all).sorted().collect(java.util.stream.Collectors.toList());
     }
 
     private File folder() {
@@ -74,12 +74,12 @@ public class KeptTest {
         Kept kept = here(folder(), null);
         kept.write("shares", "whole");
         // As a kill between the two steps leaves it.
-        Files.writeString(new File(folder(), "shares.next").toPath(), "ha");
+        Files.write(new File(folder(), "shares.next").toPath(), new byte[] { 'h', 'a' });
         assertEquals("whole", kept.read("shares"));
         kept.write("shares", "after");
         assertEquals("after", kept.read("shares"));
         assertEquals(List.of("shares"), names(folder()));
-        Files.writeString(new File(folder(), "shares.next").toPath(), "ha");
+        Files.write(new File(folder(), "shares.next").toPath(), new byte[] { 'h', 'a' });
         kept.remove("shares");
         assertEquals(List.of(), names(folder()));
     }

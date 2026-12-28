@@ -21,6 +21,9 @@ public class MainActivity extends BridgeActivity {
     private final Question question = new Question();
     private View cover;
 
+    /** False when the page had somewhere of its own to go back to, and went (`screens/back.ts`). */
+    private static final String BACK = "window.dispatchEvent(new Event('kinvue:back', { cancelable: true }))";
+
     @Override
     protected void onCreate(Bundle state) {
         registerPlugin(PhonePlugin.class);
@@ -41,6 +44,8 @@ public class MainActivity extends BridgeActivity {
         // last screen was closed, though the app may have gone on running.
         if (state == null) lock.lock();
         lock.watch(this, this::draw);
+        // The page's own way back first, from a person's history to the list. A page that is locked
+        // is not asked, and one that shows neither, as an old webview's, takes nothing.
         // Left to Android, Back puts the app behind the others and closes nothing, so it would come
         // back open for a minute, to whoever was handed the phone (review of #328).
         getOnBackPressedDispatcher().addCallback(
@@ -48,11 +53,21 @@ public class MainActivity extends BridgeActivity {
             new OnBackPressedCallback(true) {
                 @Override
                 public void handleOnBackPressed() {
-                    lock.lock();
-                    moveTaskToBack(true);
+                    if (!lock.isOpen() || bridge == null) {
+                        leave();
+                        return;
+                    }
+                    bridge.getWebView().evaluateJavascript(BACK, (untaken) -> {
+                        if (!"false".equals(untaken)) leave();
+                    });
                 }
             }
         );
+    }
+
+    private void leave() {
+        lock.lock();
+        moveTaskToBack(true);
     }
 
     @Override

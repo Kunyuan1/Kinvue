@@ -3,6 +3,7 @@ import { useFocusWhenShown } from '@kinvue/ui/focus'
 import { JOIN_POLL_MS } from '@kinvue/core/sync/protocol'
 import type { PairingState } from '../pairing'
 import type { CaregiverClient } from '../phone'
+import { useBack } from './back'
 import NameForm from './NameForm'
 import { BUTTON, FIELD, PRIMARY } from './sizes'
 
@@ -35,6 +36,8 @@ export default function Pair({
   const [busy, setBusy] = useState(false)
   const heading = useFocusWhenShown<HTMLHeadingElement>(state.step)
   const { step } = state
+  // Where there is a Back to press on the screen; the form has its own.
+  useBack(step === 'closed' || step === 'unreadable' ? onDone : null)
 
   useEffect(() => {
     if (!asks(step)) return
@@ -197,6 +200,7 @@ function Start({
   const [pairing, setPairing] = useState('')
   const [busy, setBusy] = useState(false)
   const [problem, setProblem] = useState<string | null>(null)
+  useBack(busy ? null : onBack)
 
   const start = async (): Promise<void> => {
     setBusy(true)

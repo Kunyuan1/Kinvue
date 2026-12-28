@@ -91,6 +91,37 @@ jobs:
           aapt2="$(ls -d "$ANDROID_HOME"/build-tools/*/ | sort -V | tail -1)aapt2"
           node caregiver/tests/merged.ts "$aapt2" caregiver/android/app/build/outputs/apk/release/app-release-unsigned.apk
 
+  # The same app's Java where it has to work: on Android, at the oldest version the app takes and
+  # the one it is built for (KV-329). A debug build, and the tests are an app of their own.
+  android-emulator:
+    name: Caregiver app on an emulator (Android ${{ matrix.api }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        api: ['30', '37.0']
+    env:
+      ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 21
+          cache: gradle
+      - run: npm ci
+      - run: npm run build -w caregiver
+      - run: ./gradlew --no-daemon assembleDebug assembleDebugAndroidTest
+        working-directory: caregiver/android
+      # The runner has the hardware for it, and leaves it to root.
+      - run: sudo chmod 666 /dev/kvm
+      - run: caregiver/android/emulator.sh ${{ matrix.api }}
+
   # Every other job skips the Electron binary, so a green check on an Electron or
   # SDK bump proved nothing about the app starting (KV-127). This one boots the
   # real binary and loads the SDK's native runtime in it, only when the lockfile

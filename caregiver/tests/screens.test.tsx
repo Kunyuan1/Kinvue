@@ -9,6 +9,7 @@ import type { PairingState } from '../pairing'
 import type { CaregiverClient, ShareListed, ShareShown } from '../phone'
 import type { Received } from '../receive'
 import App from '../screens/App'
+import { BACK } from '../screens/back'
 import { DAYS_AT_ONCE } from '../screens/History'
 import { ASK_EVERY_MS } from '../screens/share-states'
 
@@ -69,6 +70,14 @@ async function open(): Promise<void> {
 const press = async (name: string): Promise<void> => {
   fireEvent.click(screen.getByRole('button', { name }))
   await settle()
+}
+
+/** The phone's own Back: whether the page took it, or the phone is to leave the app. */
+const phoneBack = async (): Promise<boolean> => {
+  let untaken = true
+  await act(async () => void (untaken = window.dispatchEvent(new Event(BACK, { cancelable: true }))))
+  await settle()
+  return !untaken
 }
 
 beforeEach(() => {
@@ -457,6 +466,35 @@ describe('pairing', () => {
     await press('Save the name')
     expect(client.rename).toHaveBeenCalledWith('a', 'Mum')
     expect(screen.getByRole('region', { name: 'Mum' })).toBeTruthy()
+  })
+
+  it('goes back by the phone’s own Back only where the screen has a way back (KV-329)', async () => {
+    shares = []
+    await open()
+    await press('Follow someone')
+    expect(await phoneBack()).toBe(true)
+    expect(screen.getByRole('heading', { name: 'Latest check-ins' })).toBeTruthy()
+    cleanup()
+
+    // One under way is stopped by its own button or not at all: leaving the app keeps it.
+    await begin()
+    expect(await phoneBack()).toBe(false)
+    expect(client.pairing.cancel).not.toHaveBeenCalled()
+    expect(screen.getByRole('heading', { name: 'Pairing' })).toBeTruthy()
+    client.pairing.poll.mockResolvedValue({ step: 'closed', reason: 'ended', words: 'It ran out.' })
+    await pass(JOIN_POLL_MS)
+    expect(await phoneBack()).toBe(true)
+    expect(screen.getByRole('heading', { name: 'Latest check-ins' })).toBeTruthy()
+  })
+
+  it('does not go back while a pairing is starting, which would go on behind the list (KV-329)', async () => {
+    shares = []
+    await open()
+    await press('Follow someone')
+    client.pairing.start.mockReturnValue(new Promise(() => undefined))
+    await press('Start pairing')
+    expect(await phoneBack()).toBe(false)
+    expect(screen.getByRole('heading', { name: 'Follow someone' })).toBeTruthy()
   })
 
   it('says why it closed, in the words it is given, and can start again', async () => {
@@ -865,6 +903,19 @@ describe('several people (KV-321)', () => {
     // And each is asked after when it would have been, not that long after coming back.
     await pass(ASK_EVERY_MS)
     expect(client.receive).toHaveBeenCalledTimes(asked + 2)
+  })
+
+  it('comes back the same way by the phone’s own Back, which then leaves the app (KV-329)', async () => {
+    shares = [MUM, DAD]
+    held(HELD, holding(checkIn('w', '2026-09-20T09:00:00.000Z', LOOKS_DIFFERENT)))
+    await open()
+    expect(await phoneBack()).toBe(false)
+    fireEvent.click(screen.getAllByRole('button', { name: 'History and trends' })[1]!)
+    await settle()
+    expect(await phoneBack()).toBe(true)
+    expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Dad' }))
+    expect(lines()).toEqual(['MumLooks normal', 'DadLooks different'])
+    expect(await phoneBack()).toBe(false)
   })
 
   it('is due when it was, however the screens were gone between (review of #322)', async () => {

@@ -1,0 +1,91 @@
+package app.kinvue.caregiver;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertTrue;
+
+import android.webkit.WebView;
+import org.junit.After;
+import org.junit.AfterClass;
+import org.junit.Before;
+import org.junit.BeforeClass;
+import org.junit.Test;
+
+/** The page in the phone's own webview, under its policy, over the phone's own code (KV-329). */
+public class PageTest {
+
+    @BeforeClass
+    public static void setAPin() throws Exception {
+        LockTest.setAPin();
+    }
+
+    @AfterClass
+    public static void takeItOff() throws Exception {
+        LockTest.takeItOff();
+    }
+
+    @Before
+    public void openIt() throws Exception {
+        Phone.awake();
+        Phone.openTheApp();
+    }
+
+    @After
+    public void closeIt() throws Exception {
+        if (Phone.isAsking()) Phone.press("KEYCODE_BACK");
+        Phone.closeTheApp();
+    }
+
+    /** `minWebViewVersion`. The oldest Android the app runs on comes with an older one. */
+    private static boolean isTooOld() {
+        return Integer.parseInt(WebView.getCurrentWebViewPackage().versionName.split("\\.")[0]) < 111;
+    }
+
+    private static String words() throws Exception {
+        return Phone.inPage("document.body.innerText");
+    }
+
+    @Test
+    public void readsWhatIsKeptOnceUnlockedAndNotBefore() throws Exception {
+        if (isTooOld()) {
+            Phone.until("it says the webview is too old", () -> Phone.inPage("location.pathname").contains("update-webview"));
+            Phone.unlock();
+            assertTrue(words(), words().contains("Android System WebView"));
+            return;
+        }
+        Phone.until("the page is drawn", () -> words().contains("Latest check-ins"));
+        assertFalse(words(), words().contains("does not follow anyone yet"));
+        Phone.unlock();
+        Phone.until("the page has read who it follows", () -> words().contains("does not follow anyone yet"));
+    }
+
+    @Test
+    public void knowsItIsHiddenWhileLocked() throws Exception {
+        Phone.until("the phone asks", Phone::isAsking);
+        assertEquals("\"hidden\"", Phone.inPage("document.visibilityState"));
+        Phone.unlock();
+        Phone.until("the page is told it is seen", () -> "\"visible\"".equals(Phone.inPage("document.visibilityState")));
+        Phone.onScreen(() -> {
+            Phone.app().lock.lock();
+            return null;
+        });
+        Phone.until("the page is told it is not", () -> "\"hidden\"".equals(Phone.inPage("document.visibilityState")));
+    }
+
+    @Test
+    public void goesBackInThePageBeforeItLeavesTheApp() throws Exception {
+        if (isTooOld()) return;
+        Phone.until("the page is drawn", () -> words().contains("Latest check-ins"));
+        Phone.unlock();
+        Phone.until("the page has read who it follows", () -> words().contains("Follow someone"));
+        Phone.inPage("[...document.querySelectorAll('button')].find((b) => b.innerText === 'Follow someone').click()");
+        Phone.until("the form is shown", () -> words().contains("Start pairing"));
+        Phone.press("KEYCODE_BACK");
+        Phone.until("the list is back", () -> words().contains("does not follow anyone yet"));
+        assertTrue(Phone.app().lock.isOpen());
+        assertTrue(Phone.inFront);
+        Phone.press("KEYCODE_BACK");
+        Phone.until("the app is behind", () -> !Phone.inFront);
+        assertFalse(Phone.app().lock.isOpen());
+    }
+}

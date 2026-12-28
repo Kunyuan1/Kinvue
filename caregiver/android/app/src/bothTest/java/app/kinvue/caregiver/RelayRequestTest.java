@@ -6,6 +6,7 @@ import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
 import java.io.ByteArrayOutputStream;
+import java.io.DataInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.CookieHandler;
@@ -26,12 +27,15 @@ import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
 
+/** On a computer and on a phone, whose HTTP is other code (KV-329). */
 public class RelayRequestTest {
 
     private final List<String> heard = new CopyOnWriteArrayList<>();
     private final CountDownLatch arrived = new CountDownLatch(1);
     private volatile String answer = "";
     private volatile Charset sentAs = StandardCharsets.UTF_8;
+    /** Heard whole and never answered: the connection is dropped. */
+    private volatile String hangsUpOn = null;
     private ServerSocket server;
 
     @Before
@@ -40,14 +44,19 @@ public class RelayRequestTest {
         Thread thread = new Thread(() -> {
             while (!server.isClosed()) {
                 try (Socket socket = server.accept()) {
-                    heard.add(request(socket.getInputStream()));
-                    arrived.countDown();
-                    if (answer.isEmpty()) {
-                        // Never answers, until whoever asked hangs up.
-                        while (socket.getInputStream().read() != -1);
-                        continue;
+                    // More than one on a connection, when the answer leaves it open.
+                    for (String asked; !(asked = request(socket.getInputStream())).isEmpty(); ) {
+                        heard.add(asked);
+                        arrived.countDown();
+                        if (hangsUpOn != null && asked.contains(hangsUpOn)) break;
+                        if (answer.isEmpty()) {
+                            // Never answers, until whoever asked hangs up.
+                            while (socket.getInputStream().read() != -1);
+                            break;
+                        }
+                        socket.getOutputStream().write(answer.getBytes(sentAs));
+                        if (answer.contains("connection: close")) break;
                     }
-                    socket.getOutputStream().write(answer.getBytes(sentAs));
                 } catch (IOException closed) {
                     // The next one, or the end of the test.
                 }
@@ -64,19 +73,25 @@ public class RelayRequestTest {
 
     private static String request(InputStream in) throws IOException {
         ByteArrayOutputStream head = new ByteArrayOutputStream();
-        while (!head.toString(StandardCharsets.UTF_8).endsWith("\r\n\r\n")) {
+        while (!text(head).endsWith("\r\n\r\n")) {
             int next = in.read();
             if (next == -1) break;
             head.write(next);
         }
-        String text = head.toString(StandardCharsets.UTF_8);
+        String text = text(head);
         for (String line : text.split("\r\n")) {
             if (line.toLowerCase().startsWith("content-length:")) {
                 int length = Integer.parseInt(line.substring(line.indexOf(':') + 1).trim());
-                text += new String(in.readNBytes(length), StandardCharsets.UTF_8);
+                byte[] body = new byte[length];
+                new DataInputStream(in).readFully(body);
+                text += new String(body, StandardCharsets.UTF_8);
             }
         }
         return text;
+    }
+
+    private static String text(ByteArrayOutputStream bytes) {
+        return new String(bytes.toByteArray(), StandardCharsets.UTF_8);
     }
 
     private static String http(String status, String headers, String body) {
@@ -137,6 +152,20 @@ public class RelayRequestTest {
         answer = http("302 Found", "location: http://127.0.0.1:" + server.getLocalPort() + "/elsewhere\r\n", "");
         assertThrows(IOException.class, () -> new RelayRequest().send(url("/here"), "GET", Map.of(), null));
         assertEquals(1, heard.size());
+    }
+
+    @Test
+    public void isNotSentASecondTimeByItself() throws Exception {
+        // On a connection left open from the one before, which both a computer's HTTP and a phone's
+        // make again for themselves when it drops, unless told the length.
+        answer = "HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\n{}";
+        hangsUpOn = "POST /second";
+        for (int i = 0; i < 5; i++) {
+            heard.clear();
+            new RelayRequest().send(url("/first"), "POST", Map.of(), "{}");
+            assertThrows(IOException.class, () -> new RelayRequest().send(url("/second"), "POST", Map.of(), "{\"signed\":\"once\"}"));
+            assertEquals(2, heard.size());
+        }
     }
 
     @Test
