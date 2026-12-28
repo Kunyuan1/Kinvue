@@ -1,7 +1,13 @@
 import { createHash } from 'node:crypto'
 import { describe, expect, it } from 'vitest'
 import { computeBaseline } from '@kinvue/core/baseline'
-import { ALL_RULES, RULES_VERSION, scoreSession, usualRangeOf } from '@kinvue/core/scoring'
+import {
+  ALL_RULES,
+  RULES_VERSION,
+  VERDICTS_MOVED_IN,
+  scoreSession,
+  usualRangeOf,
+} from '@kinvue/core/scoring'
 import type { Assessment, ComparedMetric, SessionRecord, Vitals } from '@kinvue/core/session/types'
 import { session, sessionBeforeKV16 } from './helpers'
 
@@ -25,6 +31,9 @@ const PINNED = {
   rulesVersion: 2,
   fingerprint: 'ce89c2c6204018f6',
 }
+
+/** The same, for the verdicts alone: what no change of words may move (KV-318). */
+const VERDICTS = { movedIn: 1, fingerprint: 'e313c27d683e9719' }
 
 /** mulberry32: the same check-ins on every run, without fixtures to keep. */
 function rng(seed: number): () => number {
@@ -164,6 +173,22 @@ describe('RULES_VERSION (KV-30)', () => {
         'core/scoring and update PINNED here to the new version and fingerprint, together. ' +
         'If it was not, this is the change to look at.',
     ).toEqual(PINNED)
+  })
+
+  it('says which version last moved a verdict, so a change of words alone is not one', () => {
+    const verdicts = scored().map(({ flag, withheld, firedRules }) => ({
+      flag,
+      withheld,
+      fired: firedRules.map(({ id, severity }) => ({ id, severity })),
+    }))
+    const now = createHash('sha256').update(JSON.stringify(verdicts)).digest('hex').slice(0, 16)
+    expect(
+      { movedIn: VERDICTS_MOVED_IN, fingerprint: now },
+      'A verdict, a rule or a severity has moved. If that was meant, set VERDICTS_MOVED_IN to ' +
+        'the new RULES_VERSION: a viewer never rescores, and says "decided by an earlier ' +
+        'version of the rules" only of what was scored before it.',
+    ).toEqual(VERDICTS)
+    expect(VERDICTS_MOVED_IN).toBeLessThanOrEqual(RULES_VERSION)
   })
 
   it('is written on every verdict', () => {

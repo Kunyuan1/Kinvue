@@ -38,9 +38,16 @@ describe('what is held, as a screen shows it', () => {
     const { checkIns, aside } = shownIn(holding(newer, '{"kind":"later"}', checkInMessage(b)))
     expect(checkIns).toEqual([b])
     expect(aside).toEqual([
-      { stream: 1, why: expect.stringContaining('newer format (99)') },
-      { stream: 2, why: expect.stringContaining('"later"') },
+      { stream: 1, why: expect.stringContaining('newer format (99)'), kind: 'newer' },
+      { stream: 2, why: expect.stringContaining('"later"'), kind: 'newer' },
     ])
+  })
+
+  it('does not send a caregiver to an update for what no version reads', () => {
+    const [a] = shared(1) as [SharedRecord]
+    const { format: _, ...broken } = a
+    const { aside } = shownIn(holding('not json', JSON.stringify({ kind: 'check-in', record: broken })))
+    expect(aside.map((x) => x.kind)).toEqual(['unreadable', 'unreadable'])
   })
 
   it('shows one check-in for two copies, and holds a different one under its id aside', () => {
@@ -49,7 +56,7 @@ describe('what is held, as a screen shows it', () => {
       holding(...[a, a, { ...b, id: a.id }].map(checkInMessage)),
     )
     expect(checkIns).toEqual([a])
-    expect(aside).toEqual([{ stream: 3, why: expect.stringContaining('under the same id') }])
+    expect(aside).toEqual([{ stream: 3, why: expect.stringContaining('under the same id'), kind: 'differs' }])
   })
 })
 
@@ -57,6 +64,7 @@ const ID = '11111111-2222-4333-8444-555555555555'
 const live = async (id = ID): Promise<LiveShare> => ({
   id,
   ended: false,
+  name: null,
   address: 'https://relay.example',
   device: (await deviceKeys()).keys,
   secrets: await newSecrets(),
@@ -86,10 +94,23 @@ describe('the list of shares', () => {
     await store.add(first)
     await store.add(second)
     await store.end(first.id)
-    expect(await store.list()).toEqual([{ id: first.id, ended: true }, second])
+    expect(await store.list()).toEqual([{ id: first.id, ended: true, name: null }, second])
     expect(secrets.kept.get('shares')).not.toContain(first.secrets.signSeed)
     expect(secrets.kept.get('shares')).not.toContain(first.device.key)
     expect(secrets.kept.get('shares')).not.toContain(first.filesKey)
+  })
+
+  it('keeps the caregiver’s name for someone, through the share ending, and nothing else of it', async () => {
+    const secrets = memory()
+    const store = createShareStore(secrets)
+    const first = await live()
+    await store.add(first)
+    await store.rename(first.id, '  Mum ')
+    expect(await store.list()).toEqual([{ ...first, name: 'Mum' }])
+    await expect(store.rename(first.id, '  ')).rejects.toThrow('not a name')
+    await expect(store.rename('nobody', 'Dad')).rejects.toThrow('no such share')
+    await store.end(first.id)
+    expect(await store.list()).toEqual([{ id: first.id, ended: true, name: 'Mum' }])
   })
 
   it.each<[string, (s: LiveShare) => unknown]>([

@@ -59,7 +59,7 @@ beforeEach(async () => {
   meddle = () => undefined
   const secrets = await newSecrets()
   const filesKey = await random32()
-  share = { id: SHARE, ended: false, address: home.base, device: home.keys, secrets, filesKey }
+  share = { id: SHARE, ended: false, name: null, address: home.base, device: home.keys, secrets, filesKey }
   me = await publicKeys(secrets)
   await createShareStore(kept.secrets).add(share)
   await home.relay.enrolViewer(me.key, me.receiveKey, home.clock.at)
@@ -302,6 +302,24 @@ describe('an acknowledgement the relay refuses', () => {
   })
 })
 
+describe('what the caregiver calls someone (KV-318)', () => {
+  it('is kept, and is refused in words when it is no name or someone else’s here', async () => {
+    const other = '99999999-2222-4333-8444-555555555555'
+    const { shares } = JSON.parse(kept.secrets.kept.get('shares')!) as { shares: object[] }
+    kept.secrets.kept.set(
+      'shares',
+      JSON.stringify({ version: 1, shares: [...shares, { ...shares[0], id: other, name: 'Dad' }] }),
+    )
+    client = open()
+    expect(await client.rename(SHARE, 'Mum')).toEqual({ ok: true })
+    // Its own name again is no clash; another's is, however it is written.
+    expect(await client.rename(SHARE, 'MUM')).toEqual({ ok: true })
+    expect(await client.rename(SHARE, ' dad')).toMatchObject({ ok: false, words: expect.stringContaining('already follow') as unknown })
+    expect(await client.rename(SHARE, ' ')).toMatchObject({ ok: false })
+    expect((await client.shares()).map((s) => s.name)).toEqual(['MUM', 'Dad'])
+  })
+})
+
 describe('sharing that has ended (T5, T12)', () => {
   const give = async () => {
     await post(await sealAll(home.sealer, me, RECORDS))
@@ -315,9 +333,9 @@ describe('sharing that has ended (T5, T12)', () => {
     expect(await client.receive(SHARE)).toEqual({ kind: 'ended' })
     expect(kept.files.kept.size).toBe(0)
     expect(kept.secrets.kept.get('shares')).toBe(
-      JSON.stringify({ version: 1, shares: [{ id: SHARE, ended: true }] }),
+      JSON.stringify({ version: 1, shares: [{ id: SHARE, ended: true, name: null }] }),
     )
-    expect(await client.shares()).toEqual([{ id: SHARE, ended: true }])
+    expect(await client.shares()).toEqual([{ id: SHARE, ended: true, name: null }])
     expect(await client.read(SHARE)).toEqual({ ended: true })
     const asked = paths.length
     expect(await client.receive(SHARE)).toEqual({ kind: 'ended' })
@@ -388,7 +406,7 @@ describe('sharing that has ended (T5, T12)', () => {
     meddle = answering(status, body)
     expect(await client.receive(SHARE)).toMatchObject({ kind })
     expect((await held()).envelopes).toHaveLength(4)
-    expect(await client.shares()).toEqual([{ id: SHARE, ended: false }])
+    expect(await client.shares()).toEqual([{ id: SHARE, ended: false, name: null }])
   })
 
   it('does not let a share still live be taken off the list', async () => {

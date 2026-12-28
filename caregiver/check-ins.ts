@@ -137,6 +137,11 @@ export function createCheckInStore(files: Keeping): CheckInStore {
 export interface Aside {
   stream: number
   why: string
+  /**
+   * `newer`: a later version of this app may read it. `differs`: a second copy of a check-in
+   * held, that is not the same. `unreadable`: neither.
+   */
+  kind: 'newer' | 'differs' | 'unreadable'
 }
 
 /** What is held, as a screen shows it. */
@@ -162,14 +167,22 @@ export function shownIn(held: Held): Shown {
     if (typeof contents === 'string') throw new UnreadableKeptError(WHAT, contents)
     const message = readMessage(contents.record)
     if ('heldAside' in message) {
-      aside.push({ stream: i + 1, why: message.heldAside })
+      aside.push({
+        stream: i + 1,
+        why: message.heldAside,
+        kind: message.newer ? 'newer' : 'unreadable',
+      })
       return
     }
     const { record } = message
     const first = byId.get(record.id)
     if (first === undefined) byId.set(record.id, { record, text: contents.record })
     else if (first.text !== contents.record) {
-      aside.push({ stream: i + 1, why: 'it differs from a check-in already held under the same id' })
+      aside.push({
+        stream: i + 1,
+        why: 'it differs from a check-in already held under the same id',
+        kind: 'differs',
+      })
     }
   })
   const checkIns = [...byId.values()]

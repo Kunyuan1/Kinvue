@@ -334,6 +334,86 @@ export default tseslint.config(
   },
   {
     /**
+     * ui/ is drawn by both apps (KV-34, KV-318): the desktop's window and a phone's webview.
+     * So it may reach neither app, nor anything only one of them has. React and core/ are
+     * what it is made of. Type-only imports too, for core/'s reason above. Its tests run on
+     * Node, and are left out. `tests/lint-boundary.test.ts` checks every group fires.
+     */
+    files: ['ui/**/*.ts', 'ui/**/*.tsx'],
+    ignores: ['ui/tests/**'],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          patterns: [
+            {
+              group: ['electron', 'electron/*'],
+              message: 'ui/ must not import Electron, including its subpaths: a phone draws it too.',
+            },
+            {
+              group: ['@renderer', '@renderer/*'],
+              message: 'ui/ must not reach into the renderer. The renderer imports ui/, never the reverse.',
+            },
+            {
+              group: ['@smartspectra/node-sdk', '@smartspectra/node-sdk/*'],
+              message: 'ui/ must not import the SDK: it draws a check-in, and never takes one.',
+            },
+            {
+              group: ['**/app/**', '../app/**', '../../app/**'],
+              message: 'ui/ must not import from app/, in any spelling: the caregiver’s phone draws it too.',
+            },
+            {
+              group: ['**/relay/**', '../relay/**', '../../relay/**', '@kinvue/relay', '@kinvue/relay/*'],
+              message: 'ui/ must not import from relay/: it draws what it is handed, and asks nobody.',
+            },
+            {
+              group: ['**/caregiver/**', '../caregiver/**', '../../caregiver/**', '@kinvue/caregiver', '@kinvue/caregiver/*'],
+              message: 'ui/ must not import from caregiver/, in any spelling: the desktop app draws it too.',
+            },
+            {
+              group: ['../core', '../core/**', '../../core', '../../core/**'],
+              message:
+                'ui/ must not import core/ by a relative path. Import it as @kinvue/core, the ' +
+                'dependency its package.json declares.',
+            },
+            {
+              regex: `^(node:.*|(${builtinModules.join('|')})(/.*)?)$`,
+              message: 'ui/ must not import a Node module: neither window it is drawn in has one.',
+            },
+          ],
+        },
+      ],
+      'no-restricted-syntax': [
+        'error',
+        {
+          selector: 'ImportExpression',
+          message:
+            'ui/ does not use dynamic import(). Import statically, so the ui/ import ' +
+            'guard can see what is loaded.',
+        },
+        {
+          selector: "CallExpression[callee.name='require']",
+          message:
+            'ui/ does not use require(). Import statically, so the ui/ import ' +
+            'guard can see what is loaded.',
+        },
+        {
+          selector: "CallExpression[callee.name='createRequire']",
+          message:
+            'ui/ does not use createRequire(). Import statically, so the ui/ import ' +
+            'guard can see what is loaded.',
+        },
+        {
+          selector: 'TSImportEqualsDeclaration',
+          message:
+            'ui/ does not use `import x = require()`. Import statically, so the ui/ import ' +
+            'guard can see what is loaded.',
+        },
+      ],
+    },
+  },
+  {
+    /**
      * caregiver/ is an app in a phone's webview (KV-34, KV-315): no Node, no Electron, and
      * neither of the other two ends' code. What it holds the relay and the check-in device
      * to is only worth something while it shares nothing with them but core/. Type-only
@@ -342,11 +422,11 @@ export default tseslint.config(
      * What core/ itself reaches is not seen from here: `caregiver/tests/bundle.test.ts`
      * bundles the client as a webview loads it and fails on any Node module, whoever asked
      * for it. Its tests run on Node beside the real other ends, so they are left out. React
-     * is not refused, because the screens will be written in it. `tests/lint-boundary.test.ts`
+     * is not refused, because the screens are written in it. `tests/lint-boundary.test.ts`
      * checks every group fires.
      */
     files: ['caregiver/**/*.ts', 'caregiver/**/*.tsx'],
-    ignores: ['caregiver/tests/**'],
+    ignores: ['caregiver/tests/**', 'caregiver/dev/vite.config.ts'],
     rules: {
       'no-restricted-imports': [
         'error',
@@ -362,7 +442,7 @@ export default tseslint.config(
               group: ['@renderer', '@renderer/*'],
               message:
                 'caregiver/ must not reach into the renderer. What the two apps share lives in ' +
-                '@kinvue/core.',
+                '@kinvue/core and @kinvue/ui.',
             },
             {
               group: ['@smartspectra/node-sdk', '@smartspectra/node-sdk/*'],
@@ -381,6 +461,14 @@ export default tseslint.config(
               message:
                 'caregiver/ must not import from relay/: the relay is the party its checks are ' +
                 'against, and what the two share is @kinvue/core/sync.',
+            },
+            {
+              // The stand-in shell keeps a phone's keys in a browser's localStorage. Its own
+              // entry page is the one thing that loads it.
+              group: ['**/dev/**', './dev/*', '../dev/*'],
+              message:
+                'caregiver/ must not import from dev/: that shell keeps keys where any page ' +
+                'script can read them, for trying the screens on this computer (KV-318).',
             },
             {
               group: ['../core', '../core/**', '../../core', '../../core/**'],

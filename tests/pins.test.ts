@@ -137,7 +137,7 @@ describe('exact version pins (KV-131)', () => {
     expect(ownGroups(yml).get('libsodium')).toEqual(['"libsodium"', '"libsodium-wrappers"'])
     // The caregiver's client opens what the app seals (KV-315), at the same release: one
     // copy in the tree, and one PR, since a group moves every workspace that declares it.
-    expect(caregiver.dependencies).toEqual({
+    expect(caregiver.dependencies).toMatchObject({
       libsodium: deps.libsodium,
       'libsodium-wrappers': deps['libsodium-wrappers'],
     })

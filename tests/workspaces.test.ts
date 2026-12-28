@@ -7,13 +7,14 @@ import core from '../core/package.json'
 import desktop from '../app/package.json'
 import relay from '../relay/package.json'
 import caregiver from '../caregiver/package.json'
+import ui from '../ui/package.json'
 import lock from '../package-lock.json'
 import config from '../vitest.config'
 
 /**
  * The repo is split into workspaces (KV-38): `core` as the `@kinvue/core` package, the
  * desktop app as `app`, the household's relay as `relay` (KV-39), and the caregiver's
- * client as `caregiver` (KV-315). What #38 said must survive the move, and nothing else
+ * client as `caregiver` (KV-315). What the two apps both draw is `ui` (KV-318). What #38 said must survive the move, and nothing else
  * would notice going wrong, is held here.
  */
 
@@ -34,28 +35,63 @@ type Manifest = {
 }
 
 describe('the workspaces (KV-38)', () => {
-  it('are core, the desktop app, the relay and the caregiver’s client', () => {
+  it('are core, what both apps draw, and the three programs', () => {
     // A new workspace is a decision, and the checks below have to learn it, so adding one
     // fails here first.
-    expect(pkg.workspaces).toEqual(['core', 'app', 'relay', 'caregiver'])
+    expect(pkg.workspaces).toEqual(['core', 'ui', 'app', 'relay', 'caregiver'])
   })
 
-  it('leave the caregiver’s client depending on libsodium alone when it runs (KV-315)', () => {
+  it('leave the caregiver’s client running on libsodium and React alone (KV-315, KV-318)', () => {
     // It holds the phone's keys and a person's check-ins, so a package beside them is
-    // decided, as the relay's are. Core is bundled in, `*` for the reason below, and
-    // esbuild is what its test bundles it with: the tree's one copy, held next.
+    // decided, as the relay's are. Core and
+    // ui are bundled in, `*` for the reason below, and esbuild is what its test bundles it
+    // with: the tree's one copy, held next. The rest draw and test the screens, each at the
+    // desktop app's own range, so the phone's React is the one the shared cards are tested on.
     const { dependencies, devDependencies, peerDependencies, optionalDependencies } =
       caregiver as Manifest
     expect({ peerDependencies, optionalDependencies }).toEqual({
       peerDependencies: undefined,
       optionalDependencies: undefined,
     })
-    expect(Object.keys(dependencies ?? {}).sort()).toEqual(['libsodium', 'libsodium-wrappers'])
-    expect(Object.keys(devDependencies ?? {}).sort()).toEqual(['@kinvue/core', 'esbuild'])
-    expect(devDependencies?.['@kinvue/core']).toBe('*')
-    expect(devDependencies?.esbuild).toBe((relay as Manifest).devDependencies?.esbuild)
+    expect(Object.keys(dependencies ?? {}).sort()).toEqual([
+      'libsodium',
+      'libsodium-wrappers',
+      'react',
+      'react-dom',
+    ])
+    const { ['@kinvue/core']: ofCore, ['@kinvue/ui']: ofUi, esbuild, ...tools } = devDependencies ?? {}
+    expect([ofCore, ofUi]).toEqual(['*', '*'])
+    const app = desktop as Manifest
+    const declared = { ...app.dependencies, ...app.devDependencies }
+    const theirs = { react: dependencies?.react, 'react-dom': dependencies?.['react-dom'], ...tools }
+    for (const [name, range] of Object.entries(theirs)) expect(range, name).toBe(declared[name])
+    expect(Object.keys(tools).sort()).toEqual([
+      '@tailwindcss/vite',
+      '@testing-library/react',
+      '@types/react',
+      '@types/react-dom',
+      '@vitejs/plugin-react',
+      'jsdom',
+      'tailwindcss',
+      'vite',
+    ])
+    expect(esbuild).toBe((relay as Manifest).devDependencies?.esbuild)
     const nested = Object.keys(lock.packages).filter((p) => p.startsWith('caregiver/node_modules/'))
     expect(nested).toEqual([])
+  })
+
+  it('leave ui made of React and core, and bringing no React of its own (KV-318)', () => {
+    // Two copies of React in one window break its hooks, so the app that draws it brings the
+    // one there is. Both bundle it, as they do core.
+    const { dependencies, devDependencies, peerDependencies } = ui as Manifest
+    const { dependencies: app, devDependencies: tools } = desktop as Manifest
+    expect(dependencies).toBeUndefined()
+    expect(peerDependencies).toEqual({ react: app?.react })
+    expect(devDependencies).toEqual({ '@kinvue/core': '*', '@types/react': tools?.['@types/react'] })
+    expect([app?.['@kinvue/ui'], tools?.['@kinvue/ui']]).toEqual([undefined, '*'])
+    expect(Object.keys(lock.packages).filter((p) => p.endsWith('node_modules/react'))).toEqual([
+      'node_modules/react',
+    ])
   })
 
   it('leave the relay depending on nothing when it runs', () => {

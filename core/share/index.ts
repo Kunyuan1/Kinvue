@@ -670,3 +670,14 @@ function checkSharedField(
   // spec says, which is never looser than the type.
   return checkField(field, value, at)
 }
+
+/**
+ * A record as a viewer holds it, for what is drawn from a `SessionRecord` (KV-318). What the
+ * tables hold back is absent, as a reading nobody took is: `null`, never 0. Its `personId`
+ * is the share's id. It is not the record the check-in device has, so it is never scored
+ * (KV-32): `presentAsSent` says what its card says.
+ */
+export const asRecord = (shared: SharedRecord): SessionRecord => ({
+  ...shared,
+  vitals: { ...shared.vitals, hrvSdnnMs: null },
+})

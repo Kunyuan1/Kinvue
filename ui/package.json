@@ -1,0 +1,22 @@
+{
+  "name": "@kinvue/ui",
+  "version": "0.1.0",
+  "private": true,
+  "description": "What both of the caregiver's screens draw: a check-in, the trend, and the colours they are drawn in (KV-34, KV-318).",
+  "type": "module",
+  "exports": {
+    "./SessionCard": "./SessionCard.tsx",
+    "./TrendChart": "./TrendChart.tsx",
+    "./SectionBoundary": "./SectionBoundary.tsx",
+    "./boxes": "./boxes.ts",
+    "./focus": "./focus.ts",
+    "./theme.css": "./theme.css"
+  },
+  "peerDependencies": {
+    "react": "^19.3.0"
+  },
+  "devDependencies": {
+    "@kinvue/core": "*",
+    "@types/react": "^19.3.0"
+  }
+}

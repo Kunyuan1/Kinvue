@@ -1,3 +1,4 @@
+import { checkName } from '@kinvue/core/session/people'
 import { isKey, isObject, isPairingValue, type Keys } from '@kinvue/core/sync/protocol'
 import type { Secrets } from './crypto'
 import { type Keeping, oneAtATime, readKept, UnreadableKeptError } from './keeping'
@@ -21,6 +22,11 @@ export interface LiveShare {
   /** The phone's own name for it, made at pairing. Sent to nobody. */
   id: string
   ended: false
+  /**
+   * What the caregiver calls this person, typed on this phone and sent to nobody (KV-318).
+   * The check-in device does not send a name (KV-32). Null until one is given.
+   */
+  name: string | null
   /** The relay's address, as an origin. */
   address: string
   /** The check-in device's keys, from the pairing whose code the caregiver compared. */
@@ -34,12 +40,13 @@ export interface LiveShare {
 }
 
 /**
- * A share that has ended: that it did, and nothing else — no keys, no address, no date
- * (KV-31). Kept so the app can say so until the caregiver has seen it.
+ * A share that has ended: that it did, and the name this caregiver had given, to say whose —
+ * no keys, no address, no date (KV-31). Kept so the app can say so until the caregiver has seen it.
  */
 export interface EndedShare {
   id: string
   ended: true
+  name: string | null
 }
 
 export type Share = LiveShare | EndedShare
@@ -49,6 +56,8 @@ export interface ShareStore {
   get(id: string): Promise<Share | null>
   /** Keeps a new share. One already kept under its id is left as it is. */
   add(share: LiveShare): Promise<void>
+  /** Names who a share is from, on this phone. A name `checkName` accepts, or it throws. */
+  rename(id: string, name: string): Promise<void>
   /** Ends a share: its keys go in the same write that says so. */
   end(id: string): Promise<void>
   /** Takes an ended share off the list, once the caregiver has been told. */
@@ -70,11 +79,19 @@ export const isSecrets = (value: unknown): value is Secrets =>
 export const isShareId = (value: unknown): value is string =>
   typeof value === 'string' && /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(value)
 
+/**
+ * Text, or none given yet. Whether it still reads as a name is not asked again: that rule
+ * rests on the phone's own Unicode tables, and an update to them must not cost the list.
+ */
+const isName = (value: unknown): value is string | null =>
+  value === null || (typeof value === 'string' && value !== '')
+
 function shareOf(value: unknown): Share {
   const unreadable = (why: string): Error => new UnreadableKeptError(WHAT, why)
   if (!isObject(value) || !isShareId(value.id)) throw unreadable('an entry has no id')
-  const { id, ended, address, device, secrets, filesKey } = value
-  if (ended === true) return { id, ended }
+  const { id, ended, name, address, device, secrets, filesKey } = value
+  if (!isName(name)) throw unreadable('an entry has a name that is not one')
+  if (ended === true) return { id, ended, name }
   if (ended !== false) throw unreadable('an entry does not say whether it ended')
   if (typeof address !== 'string' || 'problem' in relayAddress(address)) {
     throw unreadable('an entry has no relay')
@@ -82,7 +99,7 @@ function shareOf(value: unknown): Share {
   if (!isKeys(device) || !isSecrets(secrets) || !isPairingValue(filesKey)) {
     throw unreadable('an entry has no keys')
   }
-  return { id, ended, address, device, secrets, filesKey }
+  return { id, ended, name, address, device, secrets, filesKey }
 }
 
 export function createShareStore(secrets: Keeping): ShareStore {
@@ -111,10 +128,18 @@ export function createShareStore(secrets: Keeping): ShareStore {
         if (shares.some((s) => s.id === share.id)) return
         await save([...shares, share])
       }),
+    rename: (id, typed) =>
+      exclusive(async () => {
+        const shares = await load()
+        const held = checkName(typed, [])
+        if (!held.ok) throw new Error(`That is not a name: ${held.problem}.`)
+        if (!shares.some((s) => s.id === id)) throw new Error('This phone has no such share.')
+        await save(shares.map((s) => (s.id === id ? { ...s, name: held.name } : s)))
+      }),
     end: (id) =>
       exclusive(async () => {
         const shares = await load()
-        await save(shares.map((s) => (s.id === id ? { id, ended: true } : s)))
+        await save(shares.map((s) => (s.id === id ? { id, ended: true, name: s.name } : s)))
       }),
     forget: (id) =>
       exclusive(async () => {

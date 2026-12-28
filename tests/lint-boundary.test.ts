@@ -245,10 +245,12 @@ const CAREGIVER_ONLY: Probe[] = [
   ['a bare Node subpath', "import { readFile } from 'fs/promises'", 'must not import a Node module'],
   ['relay/ by a relative path', "import { hashOf } from '../relay/keys'", 'must not import from relay/'],
   ['the relay by its package', "import { hashOf } from '@kinvue/relay/keys'", 'must not import from relay/'],
+  ['the stand-in shell', "import { standIn } from './dev/stand-in'", 'must not import from dev/'],
+  ['the stand-in shell from a screen', "import { standIn } from '../dev/stand-in'", 'must not import from dev/'],
 ]
 
 describe('the caregiver/ import guard (KV-315)', () => {
-  // React is left to it: the screens will be written in it.
+  // React is left to it: the screens are written in it.
   const probes = [...STATIC.filter(([, , says]) => says !== REACT), ...DYNAMIC, ...CAREGIVER_ONLY]
 
   it.each(probes)('reports %s', async (_what, source, says) => {
@@ -283,6 +285,50 @@ describe('the caregiver/ import guard (KV-315)', () => {
     const patterns = (importOptions as { patterns?: { message: string }[] } | undefined)?.patterns
     const [, ...syntaxOptions] = config.rules[SYNTAX] ?? []
     // A shape this cannot read is a loud failure, not an empty list that passes.
+    expect(patterns?.length, `${IMPORTS} patterns`).toBeGreaterThan(0)
+    expect(syntaxOptions.length, `${SYNTAX} selectors`).toBeGreaterThan(0)
+    const unprobed = [
+      ...(patterns ?? []).map((p) => p.message),
+      ...(syntaxOptions as { message: string }[]).map((s) => s.message),
+    ].filter((message) => !probes.some(([, , says]) => message.includes(says)))
+    expect(unprobed, 'configured with no probe in this file').toEqual([])
+  })
+})
+
+const IN_UI = 'ui/__lint_probe__.tsx'
+const UI_ONLY: Probe[] = [
+  ...CAREGIVER_ONLY.filter(([, , says]) => !says.includes('dev/')),
+  ['caregiver/ by a relative path', "import { x } from '../caregiver/phone'", 'must not import from caregiver/'],
+  ['the client by its package', "import { x } from '@kinvue/caregiver/phone'", 'must not import from caregiver/'],
+]
+
+describe('the ui/ import guard (KV-318)', () => {
+  // React is what it is made of.
+  const probes = [...STATIC.filter(([, , says]) => says !== REACT), ...DYNAMIC, ...UI_ONLY]
+
+  it.each(probes)('reports %s', async (_what, source, says) => {
+    const reports = await guard(source, IN_UI)
+    expect(reports.some((m) => m.includes(says)), reports.join(' | ')).toBe(true)
+    expect(reports.every((m) => m.includes('ui/ ')), reports.join(' | ')).toBe(true)
+  })
+
+  it('allows React, core/ and its own files', async () => {
+    for (const source of [
+      "import { useState } from 'react'",
+      "import type { SessionRecord } from '@kinvue/core/session/types'",
+      "import { CARD_BOX } from './boxes'",
+    ]) {
+      expect(await guard(source, IN_UI), source).toEqual([])
+    }
+  })
+
+  it('has a probe for every group and every banned syntax the config holds', async () => {
+    const config = (await eslint.calculateConfigForFile(IN_UI)) as {
+      rules: Record<string, [unknown, ...unknown[]]>
+    }
+    const [, importOptions] = config.rules[IMPORTS] ?? []
+    const patterns = (importOptions as { patterns?: { message: string }[] } | undefined)?.patterns
+    const [, ...syntaxOptions] = config.rules[SYNTAX] ?? []
     expect(patterns?.length, `${IMPORTS} patterns`).toBeGreaterThan(0)
     expect(syntaxOptions.length, `${SYNTAX} selectors`).toBeGreaterThan(0)
     const unprobed = [

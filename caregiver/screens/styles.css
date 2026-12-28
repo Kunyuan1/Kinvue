@@ -1,0 +1,11 @@
+@import 'tailwindcss';
+@import '@kinvue/ui/theme.css';
+
+/* Tailwind reads the classes of the page's own folder by itself, and nothing outside it. */
+@source '.';
+@source '../../ui';
+
+/* `sizes.ts` says why. */
+html {
+  font-size: 112.5%;
+}

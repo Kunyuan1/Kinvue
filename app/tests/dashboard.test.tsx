@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import App from '@renderer/App'
-import SectionBoundary from '@renderer/components/SectionBoundary'
+import SectionBoundary from '@kinvue/ui/SectionBoundary'
 import { deviceDay, replacing } from '@renderer/components/HistoryPanel'
 import {
   NewerStoreError,
@@ -107,8 +107,8 @@ vi.mock('@kinvue/core/scoring', async (importOriginal) => {
 // Rendered as elements, not called: a call would run the real component's
 // hooks on the wrapper's fiber, and the first conditional hook in either would
 // break every test here with an error pointing at the mock (review of #164).
-vi.mock('@renderer/components/SessionCard', async (importOriginal) => {
-  const { default: Real } = await importOriginal<typeof import('@renderer/components/SessionCard')>()
+vi.mock('@kinvue/ui/SessionCard', async (importOriginal) => {
+  const { default: Real } = await importOriginal<typeof import('@kinvue/ui/SessionCard')>()
   return {
     default: (props: Parameters<typeof Real>[0]) => {
       if (props.session.id === drawControl.cardThrowsFor) throw new Error('card failed to draw')
@@ -129,8 +129,8 @@ vi.mock('@renderer/components/HistoryPanel', async (importOriginal) => {
   }
 })
 
-vi.mock('@renderer/components/TrendChart', async (importOriginal) => {
-  const { default: Real } = await importOriginal<typeof import('@renderer/components/TrendChart')>()
+vi.mock('@kinvue/ui/TrendChart', async (importOriginal) => {
+  const { default: Real } = await importOriginal<typeof import('@kinvue/ui/TrendChart')>()
   return {
     default: (props: Parameters<typeof Real>[0]) => {
       if (drawControl.chartThrows) throw new Error('chart failed to draw')

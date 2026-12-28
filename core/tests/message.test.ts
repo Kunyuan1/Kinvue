@@ -44,14 +44,14 @@ describe('a check-in message (KV-302)', () => {
 describe('readMessage: what the caregiver client makes of one (KV-302)', () => {
   it('holds aside text that is not a message, never throwing', () => {
     for (const text of ['', 'not json', '[]', 'null', '7', '"check-in"']) {
-      expect(readMessage(text)).toEqual({ heldAside: 'it is not a message' })
+      expect(readMessage(text)).toEqual({ heldAside: 'it is not a message', newer: false })
     }
   })
 
   it('holds aside a message that does not say its kind', () => {
     for (const kind of [undefined, 7, null]) {
       expect(readMessage(JSON.stringify({ kind, record: shared() }))).toEqual({
-        heldAside: 'it does not say what kind of message it is',
+        heldAside: 'it does not say what kind of message it is', newer: false,
       })
     }
   })
@@ -59,22 +59,24 @@ describe('readMessage: what the caregiver client makes of one (KV-302)', () => {
   it('holds aside a kind it does not read, naming it as JSON', () => {
     // A deletion from #45 reaching a client from before it: held aside, not read as a check-in.
     expect(readMessage(JSON.stringify({ kind: 'removed', id: 'r-1' }))).toEqual({
-      heldAside: 'it is a kind this app does not read ("removed")',
+      heldAside: 'it is a kind this app does not read ("removed")', newer: true,
     })
     expect(readMessage(JSON.stringify({ kind: 'a\nb', record: shared() }))).toEqual({
-      heldAside: 'it is a kind this app does not read ("a\\nb")',
+      heldAside: 'it is a kind this app does not read ("a\\nb")', newer: true,
     })
   })
 
   it('holds aside a check-in its record check refuses, saying why', () => {
     const { format: _, ...noFormat } = shared()
     expect(readMessage(JSON.stringify({ kind: CHECK_IN, record: noFormat }))).toEqual({
-      heldAside: 'its check-in was not readable: format is missing',
+      heldAside: 'its check-in was not readable: format is missing', newer: false,
     })
     const seeded = { ...shared(), seeded: true }
     expect(readMessage(JSON.stringify({ kind: CHECK_IN, record: seeded }))).toEqual({
-      heldAside: 'its check-in was not readable: seeded should never have been sent',
+      heldAside: 'its check-in was not readable: seeded should never have been sent', newer: false,
     })
+    // One a later version wrote, which an update can read, is told from one nothing can.
+    expect(readMessage(JSON.stringify({ kind: CHECK_IN, record: { ...shared(), format: 99 } }))).toMatchObject({ newer: true })
     expect(readMessage(JSON.stringify({ kind: CHECK_IN }))).toMatchObject({
       heldAside: expect.stringMatching(/^its check-in was not readable: /) as unknown,
     })

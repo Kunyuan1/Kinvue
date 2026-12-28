@@ -25,8 +25,9 @@ It should be enough to understand how the system fits together and where to make
 > has begun with the household's own relay (KV-39): a phone can be paired through it and
 > removed again (#40), and each approved phone is sent its check-ins through it, sealed so
 > only it can open them (#41, KV-304). Of the caregiver's app that reads them (#42), the
-> part that receives and checks them is built (KV-315); its screens are not, and there is
-> nothing to install. Nothing here has been used by anyone it was built for.
+> part that receives and checks them is built (KV-315), and its first screens, to pair and to
+> read the latest check-ins (KV-318); there is no phone app around them, so nothing to
+> install. Nothing here has been used by anyone it was built for.
 
 ---
 
@@ -38,8 +39,9 @@ It should be enough to understand how the system fits together and where to make
 | **app/preload** | `contextBridge` · a named-call IPC surface, no generic passthrough |
 | **app/renderer** | React 19 · Tailwind CSS v4 · TypeScript — the caregiver dashboard |
 | **core/** | Framework-free TypeScript: baseline, rules, scoring, session types, demo seed, the share set, the sync protocol |
+| **ui/** | React components and theme colours that both of the caregiver's screens draw with: a check-in, the trend (KV-318) |
 | **relay/** | Node 22+ · `node:http(s)` and `node:crypto` only, bundled with core into one file by esbuild — the household's own relay (KV-39), which the desktop app sends through (KV-304) |
-| **caregiver/** | TypeScript for a phone's webview, with no Node: libsodium and WebCrypto — what receives, checks and keeps the check-ins sent to a caregiver (KV-315); no screens yet |
+| **caregiver/** | TypeScript and React 19 for a phone's webview, with no Node: libsodium and WebCrypto — what receives, checks and keeps the check-ins sent to a caregiver (KV-315), and its screens for pairing and the latest check-ins (KV-318); no phone app around it yet |
 | **Vitals** | [Presage SmartSpectra](https://smartspectra.presagetech.com/) `@smartspectra/node-sdk` v3 — camera-based pulse, breathing and HRV |
 | **Data** | A single JSON file under Electron's `userData`. No server and no database of ours; the SDK itself calls out during a capture (KV-65) |
 | **Build** | electron-vite 5 on Vite 7 · TypeScript 5.9 · Vitest · ESLint 10 |
@@ -135,10 +137,10 @@ The session being scored is **never** part of the baseline it is compared agains
 
 ## Repository Layout
 
-Four npm workspaces (KV-38): `core/` is the `@kinvue/core` package, `app/` is the
-desktop app, which imports it by that name, `relay/` is the household's relay (KV-39),
-and `caregiver/` is the caregiver's client, so far without its screens (KV-315). Every
-check is run once, from the root, over all of them.
+Five npm workspaces (KV-38): `core/` is the `@kinvue/core` package, `app/` is the desktop
+app, which imports it by that name, `relay/` is the household's relay (KV-39), `caregiver/`
+is the caregiver's client (KV-315), and `ui/` is what the desktop app and that client both
+draw (KV-318). Every check is run once, from the root, over all of them.
 
 ```
 package.json             the workspace root: which workspaces there are, and the checks
@@ -278,10 +280,6 @@ app/                     the desktop app (its package is still named `kinvue`, b
       ConfirmPersonRemoval.tsx
                          deleting a person and every check-in of theirs, in it (KV-18)
       QuestionFlow.tsx   the four questions, also addressed to them
-      SectionBoundary.tsx
-                         a card, the chart or a screen that fails to draw leaves a
-                         sentence, not an empty window (KV-163)
-      SessionCard.tsx    one check-in: readings, every answer, the rules that fired
       SetupScreen.tsx    before the first reading: a camera Windows keeps Kinvue from,
                          where to turn it on, and the household's key (KV-19)
       KeyField.tsx       the key, typed in; KeySettings.tsx replaces it from the dashboard
@@ -301,12 +299,8 @@ app/                     the desktop app (its package is still named `kinvue`, b
                          rename someone from the dashboard (KV-18)
       WhoIsReading.tsx   "Who is taking the reading?", before each reading where more than
                          one person takes them (KV-18)
-      TrendChart.tsx     one metric over the baseline window, drawn from core/trend (KV-4)
-      boxes.ts           the box a card and the chart are drawn in, shared with the
-                         gap each leaves when it fails to draw
-      person.ts          the sizes of the cared-for person's path, and where focus goes
-                         as its screens change (KV-20)
-    styles.css           Tailwind v4 theme tokens; their contrast is tested (KV-20)
+      person.ts          the sizes of the cared-for person's path (KV-20)
+    styles.css           Tailwind v4, the theme from ui/, and where their classes are read from
   tests/                 the app's: the screens (jsdom, opted into per file), main's
                          modules, the bridge, packaging and the trust boundary
 
@@ -386,9 +380,19 @@ relay/                   `@kinvue/relay`: the household's relay (KV-39), on Node
   tests/                 over real HTTP, with real signatures
   dist/main.js           the bundle `npm run build` makes and `npm run relay` runs
 
+ui/                      `@kinvue/ui`: what the desktop app and the phone both draw (KV-318)
+  SessionCard.tsx        one check-in: readings, every answer, the rules that fired
+  TrendChart.tsx         one metric over the baseline window, drawn from core/trend (KV-4)
+  SectionBoundary.tsx    a card, the chart or a screen that fails to draw leaves a
+                         sentence, not an empty window (KV-163)
+  boxes.ts               the box a card and the chart are drawn in, shared with the
+                         gap each leaves when it fails to draw
+  focus.ts               where focus goes as a screen changes (KV-20)
+  theme.css              the colours and the focus marks; their contrast is tested (KV-20)
+
 caregiver/               `@kinvue/caregiver`: the caregiver's client (#42), for a phone's
-                         webview. The receiving half, with no screens (KV-315); it shares
-                         core with the other two ends and none of their code
+                         webview: what receives check-ins (KV-315) and its first screens
+                         (KV-318). It shares core and ui, and none of the other ends' code
   phone.ts               the whole of it, over the storage and `fetch` the shell hands it:
                          pair, receive, read back, and forget a share that ended
   pairing.ts             joins a pairing, commits before it reveals, and is paired only once
@@ -400,6 +404,16 @@ caregiver/               `@kinvue/caregiver`: the caregiver's client (#42), for 
   crypto.ts              signing, opening and hashing, over libsodium and WebCrypto
   relay-client.ts        its signed requests, and what the relay's answers mean
   keeping.ts             the two places the shell keeps things for it
+  screens/
+    App.tsx              everyone this phone follows, and the way to follow someone
+    Followed.tsx         one person's latest day, asked for as it is shown, with whatever
+                         went wrong said beside it
+    Pair.tsx             a pairing, from what was read out to both people's yes
+    NameForm.tsx         what the caregiver calls them, kept on the phone alone
+    words.ts             what is said when it is not simply a check-in
+    sizes.ts, styles.css the phone's controls and text
+  dev/                   those screens in a browser on this computer, for trying them. It
+                         keeps keys where a page's scripts can read them: never shipped
   tests/                 against the real relay and the check-in device's own code, and
                          bundled as a webview loads it
 
@@ -517,7 +531,7 @@ check-in that quietly invented vitals would be worse than no check-in at all.
 
 The household's own relay, for remote access (Phase 5). The desktop app pairs phones
 through it (#40) and posts each one its check-ins, sealed so only that phone can open them
-(#41). There is no caregiver's app to collect them with yet (#42), so running one now is
+(#41). There is no phone app to collect them with yet (#42, #179), so running one now is
 for trying it; what it is sent is under *Privacy*.
 
 To try it in a checkout, which builds it and then runs it:
@@ -1158,5 +1172,9 @@ a push to it (KV-54).
   send from. Read *Planning for remote access* in `ARCHITECTURE.md` first.
 - **Change the relay or its protocol** → `core/sync/protocol.ts` for what both ends agree
   on, `relay/server.ts` for the routes.
+- **Change how a check-in or the trend looks** → `ui/`, and it changes on the dashboard and
+  the caregiver's phone alike.
+- **Change the caregiver's phone screens** → `caregiver/screens/`; `npm run dev -w caregiver`
+  serves them to a browser here, beside a running relay.
 - **Change what a caregiver's phone does with a check-in** → `caregiver/receive.ts`. Read
   threat T13 in `ARCHITECTURE.md` first.

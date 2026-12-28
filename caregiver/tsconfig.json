@@ -5,8 +5,9 @@
   "extends": "../tsconfig.base.json",
   "compilerOptions": {
     "lib": ["ES2023", "DOM", "DOM.Iterable"],
-    "types": []
+    // `vite/client` types a stylesheet import, for the stand-in shell in dev/.
+    "types": ["vite/client"]
   },
   "include": ["**/*.ts", "**/*.tsx"],
-  "exclude": ["node_modules", "tests"]
+  "exclude": ["node_modules", "tests", "dev/vite.config.ts"]
 }

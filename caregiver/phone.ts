@@ -1,3 +1,4 @@
+import { checkName, NAME_PROBLEM } from '@kinvue/core/session/people'
 import { createCheckInStore, type Shown, shownIn, type Trouble, whoseOf } from './check-ins'
 import { oneAtATime, type Phone } from './keeping'
 import { createViewerPairing, type ViewerPairing } from './pairing'
@@ -19,6 +20,8 @@ import { createShareStore } from './shares'
 /** A share, as a screen lists it. */
 export interface ShareListed {
   id: string
+  /** What the caregiver calls this person, or null until they have said (KV-318). */
+  name: string | null
   /** Sharing has ended: this is all that is said of it (KV-31). */
   ended: boolean
 }
@@ -28,9 +31,14 @@ export type ShareShown =
   | { ended: true }
   | ({ ended: false; trouble: Trouble | null } & Shown)
 
+/** `NAME_PROBLEM`'s speaks of a computer, where people pick themselves from a list. */
+const TAKEN = 'You already follow someone by that name. Try another, such as a surname.'
+
 export interface CaregiverClient {
   pairing: ViewerPairing
   shares(): Promise<ShareListed[]>
+  /** Names who a share is from, on this phone only. Refused, in words, for what is no name. */
+  rename(share: string, typed: string): Promise<{ ok: true } | { ok: false; words: string }>
   /** Fetches, checks, keeps and acknowledges for one share; deletes what it holds if ended. */
   receive(share: string): Promise<Received>
   /** What is held for one share. Asks nobody. */
@@ -62,7 +70,15 @@ export function createCaregiverClient(options: {
 
   return {
     pairing: createViewerPairing({ secrets: phone.secrets, shares, fetch: options.fetch, now }),
-    shares: async () => (await shares.list()).map(({ id, ended }) => ({ id, ended })),
+    shares: async () => (await shares.list()).map(({ id, name, ended }) => ({ id, name, ended })),
+    rename: async (id, typed) => {
+      // Against the others this phone follows: two of one name could not be told apart.
+      const others = (await shares.list()).filter((s) => s.id !== id && !s.ended)
+      const held = checkName(typed, others)
+      if (!held.ok) return { ok: false, words: held.problem === 'taken' ? TAKEN : NAME_PROBLEM[held.problem] }
+      await shares.rename(id, held.name)
+      return { ok: true }
+    },
     receive: (id) =>
       inTurn(id, async () => {
         const share = await found(id)

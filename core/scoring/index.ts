@@ -52,6 +52,14 @@ export const ELEVATED_SEVERITY_THRESHOLD = 0.6
  */
 export const RULES_VERSION = 2
 
+/**
+ * The last of those that moved a verdict, a rule or a severity, not only words (KV-318): set
+ * to the new version by a bump that does. A viewer never rescores, so this is all it has to
+ * tell "today's rules might have said something else" from "the wording changed", and only
+ * the first is worth saying on a card.
+ */
+export const VERDICTS_MOVED_IN = 1
+
 /** What an assessment's fired rules sum to: the number compared against the threshold. */
 export function totalSeverity(assessment: Assessment): number {
   return assessment.firedRules.reduce((sum, rule) => sum + rule.severity, 0)
@@ -920,6 +928,43 @@ export function present(
       },
       rescored,
     ),
+  }
+}
+
+/** Said on a viewer's card whose verdict today's rules might not have given (KV-318). */
+export const OLDER_RULES =
+  'This was decided by an earlier version of the rules. Today’s might have said something different.'
+
+/**
+ * What a card says on a viewer's device, which has only what it was sent (KV-32, KV-318).
+ *
+ * `present` scores the check-in again to say what today's rules would. A viewer must not:
+ * its history starts where sharing did and some of it is held back, so it would answer from
+ * less than the check-in device had, and could tell a caregiver the verdict was wrong. So
+ * the verdict is the one sent, and in place of the drift line it says when the rules that
+ * gave it have since moved. The words are composed now from the facts the record keeps, as
+ * they are there, so both screens say the same.
+ *
+ * **One scored by newer rules keeps the words it came with.** This app does not know what
+ * they were changed to, and would put back the ones they replaced.
+ */
+export function presentAsSent(session: SessionRecord): Presentation | null {
+  const stored = session.assessment
+  if (stored === undefined) return null
+  const { rulesVersion } = stored
+  const newer = rulesVersion !== undefined && rulesVersion > RULES_VERSION
+  const withheld = stored.flag === 'insufficient-signal' ? withheldOf(stored) : undefined
+  const firedRules = newer
+    ? stored.firedRules
+    : stored.firedRules.map((rule) => composeRule(session, rule))
+  return {
+    flag: stored.flag,
+    label: labelOf(stored.flag, withheld),
+    summary: newer ? stored.summary : composeSummary(stored, withheld, firedRules),
+    firedRules,
+    uncomparedNote: uncomparedDisclosure(stored),
+    spanNote: staleUsualDisclosure(stored, session.capturedAt),
+    drift: rulesVersion === undefined || rulesVersion < VERDICTS_MOVED_IN ? OLDER_RULES : null,
   }
 }
 
