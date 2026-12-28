@@ -51,7 +51,6 @@ const BODILESS = [204, 205, 304]
  * the rest, `RelayRequest.java` does always; an option it would not keep to is refused here.
  */
 export function fetchThrough(native: Native): typeof fetch {
-  let asked = 0
   return async (input, init = {}) => {
     const { method = 'GET', headers, body = null, redirect, credentials, signal } = init
     if (redirect !== 'error' || credentials !== 'omit') {
@@ -59,7 +58,8 @@ export function fetchThrough(native: Native): typeof fetch {
     }
     if (body !== null && typeof body !== 'string') throw new TypeError('the phone sends text alone')
     signal?.throwIfAborted()
-    const id = String(++asked)
+    // Not a count: that starts again when the page does, and the phone's side does not.
+    const id = crypto.randomUUID()
     const given = new AbortController()
     try {
       const { status, body: text } = await Promise.race([

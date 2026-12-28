@@ -3,6 +3,7 @@ import { readdirSync, readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { build, type Rollup } from 'vite'
 import { beforeAll, describe, expect, it } from 'vitest'
+import { relayAddress } from '../relay-client'
 import type { Native } from '../shell/native'
 
 /**
@@ -68,6 +69,11 @@ describe('the page is the one in the app (KV-34, KV-327)', () => {
       'CapacitorCookies', 'WebView', 'CapacitorHttp', 'SystemBars',
     ])
     expect(text(`${CAPACITOR}/src/main/java/com/getcapacitor/plugin/WebView.java`)).toMatch(/@CapacitorPlugin\s+public class WebView /)
+    // The other two are turned off by a key it reads before one is made: the cookie one, once
+    // made, has the whole process keep cookies (review of #328).
+    expect(bridge).toContain('DISABLEABLE_PLUGINS = Arrays.asList("CapacitorCookies", "CapacitorHttp", "SystemBars");')
+    expect(bridge).toContain('config.getPluginConfiguration(pluginId).getBoolean("disabled", false)')
+    expect(bridge).toMatch(/if \(isDisabled\(pluginId\)\) \{[^}]*return;\s+\}\s+try \{\s+this\.plugins\.put\(pluginId, new PluginHandle\(this, pluginClass\)\)/)
     // The last registered under a name is the one there is, and the app's come after.
     expect(bridge.indexOf('getcapacitor.plugin.WebView.class')).toBeLessThan(bridge.indexOf('this.registerPlugin(pluginClass);'))
     expect(bridge).toMatch(/this\.plugins\.put\(pluginId, /)
@@ -75,6 +81,14 @@ describe('the page is the one in the app (KV-34, KV-327)', () => {
     const main = code(`${JAVA}/MainActivity.java`)
     expect(all(main, /registerPlugin\((\w+)\.class\)/g)).toEqual(['PhonePlugin', 'NoWebViewPlugin'])
     expect(main.indexOf('NoWebViewPlugin.class')).toBeLessThan(main.indexOf('super.onCreate'))
+  })
+
+  it('locks as the screen goes dark and as it is closed, before another could open (review of #328)', () => {
+    const main = code(`${JAVA}/MainActivity.java`)
+    expect(main).toContain('registerReceiver(dark, new IntentFilter(Intent.ACTION_SCREEN_OFF));')
+    expect(main).toMatch(/onReceive\(Context context, Intent intent\) \{\s+LOCK\.lock\(\);\s+draw\(\);/)
+    expect(main).toMatch(/void onPause\(\) \{\s+super\.onPause\(\);\s+if \(isFinishing\(\)\) LOCK\.lock\(\);/)
+    expect(all(main, /LOCK\.(lock)\(\)/g)).toHaveLength(2)
   })
 
   it('follows nothing out of the app', () => {
@@ -117,6 +131,28 @@ describe('the native half is ours, Capacitor’s and Google’s (KV-327)', () =>
     expect(properties).toMatch(/^distributionSha256Sum=21bd5da2de49b642904077f38c0efdc7778e92b3ed0889392dca61b97e389607$/m)
   })
 
+  it('keeps one store, one key and one queue however many screens there are (review of #328)', () => {
+    // What PlacesTest.java shows of `Places` is only so while nothing else makes them.
+    const made = ['PhonePlugin', 'MainActivity', 'Places'].flatMap((f) =>
+      all(code(`${JAVA}/${f}.java`), /(?:new |\.new)(Kept|Sealed|PhoneKey|SingleThreadExecutor)\(/g).map((what) => `${f} ${what}`),
+    )
+    expect(made).toEqual([
+      'PhonePlugin PhoneKey', 'Places SingleThreadExecutor', 'Places Kept', 'Places Sealed', 'Places Kept',
+    ])
+    expect(code(`${JAVA}/PhonePlugin.java`)).toContain('Places.under(getContext().getNoBackupFilesDir(), new PhoneKey())')
+  })
+
+  it('comes through the release’s shrinking with what is found by name (review of #328)', () => {
+    // Capacitor finds plugins and their methods by reflection, which R8 does not see. Its rules
+    // reach this app with it, and a release without them opens to nothing it can call.
+    expect(gradle).toContain('minifyEnabled = true')
+    expect(text(`${CAPACITOR}/build.gradle`)).toMatch(/^\s*consumerProguardFiles 'proguard-rules\.pro'$/m)
+    expect(text(`${CAPACITOR}/proguard-rules.pro`)).toMatch(/^\s*-keep public class \* extends com\.getcapacitor\.Plugin \{ \*; \}$/m)
+    for (const plugin of ['PhonePlugin', 'NoWebViewPlugin']) {
+      expect(code(`${JAVA}/${plugin}.java`)).toMatch(new RegExp(`public class ${plugin} extends Plugin `))
+    }
+  })
+
   it('answers every name the page calls it by', () => {
     const plugin = code(`${JAVA}/PhonePlugin.java`)
     const page = text('caregiver/shell/main.tsx')
@@ -151,6 +187,27 @@ describe('what the phone gives the app, and what leaves it (T5, T12)', () => {
     expect(rules).not.toContain('<include')
     // And where Android itself backs nothing up, which Capacitor also serves no page from.
     expect(all(code(`${JAVA}/PhonePlugin.java`), /getContext\(\)\.(get\w+)\(\)/g)).toEqual(['getNoBackupFilesDir'])
+    // It serves the page files from these folders and what is in them, and no other (review of
+    // #328). The page's policy, which lets it ask for nothing, is the other half.
+    const server = text(`${CAPACITOR}/src/main/java/com/getcapacitor/AndroidProtocolHandler.java`)
+    expect(all(server, /(?:context\.|Environment\.)(get\w+(?:Dirs?|Directory))\(/g)).toEqual([
+      'getFilesDir', 'getCacheDir', 'getExternalStorageDirectory', 'getExternalFilesDirs', 'getExternalCacheDirs',
+    ])
+    expect(server).toMatch(/if \(!isInAllowedLocation\(canonicalFile\)\) \{\s+throw/)
+  })
+
+  it('is told by the page of the same addresses the phone will send to (review of #328)', () => {
+    const java = code(`${JAVA}/RelayRequest.java`)
+    expect(java).toContain('boolean here = tryingOut && "http".equals(parsed.getProtocol()) && "127.0.0.1".equals(parsed.getHost());')
+    expect(text('caregiver/shell/main.tsx')).toContain('thisMachine: Capacitor.DEBUG === true,')
+    const taken = (typed: string, debug: boolean) => 'origin' in relayAddress(typed, debug)
+    for (const debug of [true, false]) {
+      expect(taken('https://relay.example', debug)).toBe(true)
+      expect(taken('http://127.0.0.1:8787', debug)).toBe(debug)
+      for (const other of ['127.0.0.2', '[::1]', 'localhost', 'relay.example']) {
+        expect(taken(`http://${other}`, debug), other).toBe(false)
+      }
+    }
   })
 
   it('speaks to nobody in the clear, but for a debug build and the computer it is plugged into', () => {
@@ -181,6 +238,11 @@ describe('the page as it is packed', () => {
     const page = html?.type === 'asset' ? String(html.source) : ''
     expect(all(page, /\b(?:src|href)="([^"]+)"/g).every((at) => /^\/assets\/index-[\w-]+\.(js|css)$/.test(at)), page).toBe(true)
     expect(all(page, /\b(?:src|href)="([^"]+)"/g)).toHaveLength(2)
+    // A webview that cannot be handed Capacitor's script first gets it written in here, straight
+    // after <head>. A policy governs what follows it, so it must not come before that.
+    expect(page.indexOf('<head>')).toBeGreaterThan(-1)
+    expect(page.indexOf('<head>')).toBeLessThan(page.indexOf('Content-Security-Policy'))
+    expect(text(`${CAPACITOR}/src/main/java/com/getcapacitor/JSInjector.java`)).toContain('html.indexOf("<head>") + "<head>".length()')
     const [policy = ''] = all(page.replace(/<!--[\s\S]*?-->/g, ''), /content="(default-src[^"]+)"/g)
     expect(policy.split('; ')).toEqual([
       "default-src 'none'",

@@ -7,7 +7,8 @@ import java.util.List;
  * Whether the app is open to whoever holds the phone (T5, KV-327). Locked from the start of
  * the process until the phone's own unlock, and again on coming back after {@code graceMs}
  * away: a pairing's code is read out over a call on this same phone, so leaving for a moment
- * is ordinary.
+ * is ordinary. That is for going to another app: when the screen goes dark, or this is closed,
+ * it locks at once ({@link #lock}, review of #328).
  *
  * <p>It is kept here and not by the page, which cannot answer for itself. The page is not told
  * it is locked: what it asks to read waits.
@@ -48,6 +49,10 @@ final class AppLock {
             waiting.clear();
         }
         for (Runnable each : now) each.run();
+    }
+
+    synchronized void lock() {
+        open = false;
     }
 
     synchronized boolean isOpen() {

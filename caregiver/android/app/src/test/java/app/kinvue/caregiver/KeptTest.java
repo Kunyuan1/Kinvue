@@ -35,7 +35,7 @@ public class KeptTest {
 
         @Override
         void sync(Path folder) {
-            synced.add(String.join(",", names(folder.toFile())));
+            synced.add(folder.getFileName() + ":" + String.join(",", names(folder.toFile())));
         }
     }
 
@@ -45,7 +45,7 @@ public class KeptTest {
     }
 
     private File folder() {
-        return new File(temporary.getRoot(), "files");
+        return new File(temporary.getRoot(), "app/no_backup/files");
     }
 
     private static SecretKey aKey() throws GeneralSecurityException {
@@ -67,8 +67,12 @@ public class KeptTest {
         assertNull(kept.read("Shares-2"));
         kept.remove("shares");
         assertNull(kept.read("shares"));
-        // In its place, and only then said to be kept; and gone, and only then said to be.
-        assertEquals(List.of("shares", "shares", ""), synced);
+        // The folders first, once for each run. Then in its place, and only then said to be kept;
+        // and gone, and only then said to be.
+        assertEquals(List.of("no_backup:files", "app:no_backup", "files:shares", "files:shares", "files:"), synced);
+        synced.clear();
+        new Here(folder(), null).write("shares", "three");
+        assertEquals(List.of("no_backup:files", "app:no_backup", "files:shares"), synced);
     }
 
     @Test
@@ -107,6 +111,22 @@ public class KeptTest {
         assertEquals(true, new File(folder(), "stuck/in").mkdirs());
         assertThrows(IOException.class, () -> new Here(folder(), null).write("stuck", "x"));
         assertThrows(IOException.class, () -> new Here(folder(), null).read("stuck"));
+    }
+
+    @Test
+    public void placesTheFolderAgainWhenThatDidNotReachTheDisk() throws Exception {
+        List<String> tried = new ArrayList<>();
+        Kept kept = new Kept(folder(), null) {
+            @Override
+            void sync(Path folder) throws IOException {
+                tried.add(folder.getFileName().toString());
+                if (tried.size() == 2) throw new IOException("no");
+            }
+        };
+        assertThrows(IOException.class, () -> kept.write("shares", "x"));
+        assertNull(kept.read("shares"));
+        kept.write("shares", "x");
+        assertEquals(List.of("no_backup", "app", "no_backup", "app", "files"), tried);
     }
 
     @Test

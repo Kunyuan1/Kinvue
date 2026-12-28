@@ -255,6 +255,8 @@ export function createViewerPairing(options: {
   shares: ShareStore
   fetch?: typeof fetch
   now?: () => number
+  /** Whether a relay on this very machine may be paired through over http: see `relayAddress`. */
+  thisMachine?: boolean
 }): ViewerPairing {
   const { secrets: keeping, shares } = options
   const now = options.now ?? Date.now
@@ -410,7 +412,7 @@ export function createViewerPairing(options: {
 
     start: (address, typed) =>
       exclusive(async () => {
-        const relay = relayAddress(address)
+        const relay = relayAddress(address, options.thisMachine)
         if ('problem' in relay) return { ok: false, words: relay.problem }
         const pairing = pairingIdOf(typed)
         if (pairing === null) {

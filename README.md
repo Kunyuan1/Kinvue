@@ -1017,7 +1017,8 @@ a push to it (KV-54).
   GitHub and closes nothing.
 - **PRs** use the template (`.github/pull_request_template.md`). One ticket ≈ one PR.
 - **CI** (`.github/workflows/ci.yml`) runs on every PR: lint, typecheck, test, build,
-  and the caregiver's Android app compiled and its Java tested (KV-327).
+  and the caregiver's Android app compiled, its Java tested, and what it asks for and lets
+  in compared with `caregiver/android/app/merged.txt` (KV-327).
 - **Dependabot** (`.github/dependabot.yml`) opens dependency PRs — weekly for npm, with
   minor and patch bumps grouped into one. They are the one exception to the ticket,
   branch-naming and PR-title rules: no KV number and no `Closes` line. Major versions,
@@ -1029,6 +1030,13 @@ a push to it (KV-54).
   comment `@dependabot unignore @types/node`; `@dependabot show @types/node ignore
   conditions` lists what is held back, when a bump never arrives (see the comment in
   `dependabot.yml`).
+- **A red Capacitor bump from Dependabot is a notice, not a PR to fix** (KV-327).
+  `caregiver/tests/shell.test.ts` fails when the new release builds with other versions than
+  `caregiver/android/variables.gradle` and `caregiver/android/build.gradle` have, and
+  Dependabot edits neither. Open a ticket, and in its PR bump both packages, copy the versions
+  from the new `@capacitor/android/capacitor/build.gradle`, read what else that test says has
+  changed, and try the app on a phone. Dependabot closes its own PR once main has the new
+  version. A green one is tried on a phone too, before it is merged.
 - **A green Dependabot PR has not been run.** Dependabot PRs skip the template's *Ran the
   app* box. CI launches Electron only when a PR moves it, the SDK or koffi beneath the SDK
   in the lockfile, in the *Electron or SDK bump boots* job (KV-127). That job lists what

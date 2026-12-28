@@ -70,6 +70,8 @@ export function createCaregiverClient(options: {
   phone: Phone
   fetch?: typeof fetch
   now?: () => number
+  /** False where the app speaks https alone: see `relayAddress`. */
+  thisMachine?: boolean
 }): CaregiverClient {
   const { phone, now } = options
   const shares = createShareStore(phone.secrets)
@@ -98,7 +100,13 @@ export function createCaregiverClient(options: {
   }
 
   return {
-    pairing: createViewerPairing({ secrets: phone.secrets, shares, fetch: options.fetch, now }),
+    pairing: createViewerPairing({
+      secrets: phone.secrets,
+      shares,
+      fetch: options.fetch,
+      now,
+      thisMachine: options.thisMachine,
+    }),
     shares: async () =>
       (await shares.list()).map((s) => ({
         id: s.id,

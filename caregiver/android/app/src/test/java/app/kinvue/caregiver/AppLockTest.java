@@ -45,6 +45,18 @@ public class AppLockTest {
     }
 
     @Test
+    public void locksAtOnceWhenTheScreenGoesDarkHoweverSoonItIsBack() {
+        lock.opened();
+        lock.left(1_000);
+        lock.lock();
+        assertFalse(lock.returned(1_001));
+        lock.whenOpen(() -> ran.add("a"));
+        assertEquals(List.of(), ran);
+        lock.opened();
+        assertEquals(List.of("a"), ran);
+    }
+
+    @Test
     public void isNotLockedByTheUnlocksOwnScreen() {
         // The PIN is asked for by a screen over this one, however long it takes.
         lock.left(0);

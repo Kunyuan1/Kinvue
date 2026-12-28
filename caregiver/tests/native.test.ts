@@ -73,9 +73,12 @@ describe('a request made by the phone', () => {
     expect([res.status, res.ok, await res.text()]).toEqual([403, false, '{"a":1}'])
     await through('https://relay.example/v1/standing', ALWAYS)
     expect(request.mock.calls.map(([what]) => what)).toEqual([
-      { id: '1', url: 'https://relay.example/v1/ack', method: 'POST', headers: { 'x-key': 'k' }, body: '{}' },
-      { id: '2', url: 'https://relay.example/v1/standing', method: 'GET', headers: {}, body: null },
+      { id: expect.any(String), url: 'https://relay.example/v1/ack', method: 'POST', headers: { 'x-key': 'k' }, body: '{}' },
+      { id: expect.any(String), url: 'https://relay.example/v1/standing', method: 'GET', headers: {}, body: null },
     ])
+    // Told apart by a page loaded again too, which counts from the start (review of #328).
+    await fetchThrough({ ...answers, request })('https://relay.example/v1/standing', ALWAYS)
+    expect(new Set(request.mock.calls.map(([what]) => what.id)).size).toBe(3)
   })
 
   it('may answer with no body at all', async () => {
@@ -96,16 +99,24 @@ describe('a request made by the phone', () => {
   it('is stopped on the phone when the page stops waiting, and not once it is answered', async () => {
     const { answers, stopped } = native()
     const waiting = new AbortController()
-    const never = fetchThrough({ ...answers, request: () => new Promise(() => undefined) })
+    const ids: string[] = []
+    const never = fetchThrough({
+      ...answers,
+      request: ({ id }) => {
+        ids.push(id)
+        return new Promise(() => undefined)
+      },
+    })
     const asking = never('https://relay.example', { ...ALWAYS, signal: waiting.signal })
     waiting.abort(new Error('long enough'))
     await expect(asking).rejects.toThrow('long enough')
-    expect(stopped).toEqual(['1'])
+    expect(stopped).toEqual(ids)
+    expect(ids).toHaveLength(1)
 
     const done = new AbortController()
     await fetchThrough({ ...answers, request: async () => ({ status: 200, body: '' }) })('https://relay.example', { ...ALWAYS, signal: done.signal })
     done.abort()
-    expect(stopped).toEqual(['1'])
+    expect(stopped).toEqual(ids)
 
     const over = vi.fn<Native['request']>()
     await expect(
@@ -121,6 +132,20 @@ describe('the client over it', () => {
     home = await household()
   })
   afterEach(() => home.close())
+
+  it('says at once that a released app speaks https alone, and asks for nothing (review of #328)', async () => {
+    const { answers, asked, kept } = native()
+    const client = (thisMachine?: boolean) =>
+      createCaregiverClient({ phone: phoneOf(answers), fetch: fetchThrough(answers), now: () => home.clock.at, thisMachine })
+    const opened = await home.pairing.open()
+    if (opened.step !== 'waiting') throw new Error(opened.step)
+    const refused = await client(false).pairing.start(home.base, opened.pairing)
+    expect(JSON.stringify(refused)).toContain('has to be reached over https://')
+    expect([asked.length, kept.secrets.kept.size]).toEqual([0, 0])
+    // A debug build may: the relay here is on this machine.
+    await client(true).pairing.start(home.base, opened.pairing)
+    expect(asked).toHaveLength(1)
+  })
 
   it('pairs, receives and keeps, with every request the phone’s', async () => {
     const { answers, kept, asked } = native()

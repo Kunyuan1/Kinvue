@@ -1,6 +1,10 @@
 package app.kinvue.caregiver;
 
 import android.app.KeyguardManager;
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
 import android.hardware.biometrics.BiometricManager.Authenticators;
 import android.hardware.biometrics.BiometricPrompt;
 import android.os.Build;
@@ -19,10 +23,15 @@ public class MainActivity extends BridgeActivity {
     /** The process's, not the screen's: turning the phone or coming back draws another screen. */
     static final AppLock LOCK = new AppLock(60_000);
 
+    private final Question question = new Question();
+    private final BroadcastReceiver dark = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            LOCK.lock();
+            draw();
+        }
+    };
     private View cover;
-    /** Whether this lock has put up the phone's own question. After that it waits to be pressed. */
-    private boolean asked = false;
-    private boolean asking = false;
 
     @Override
     protected void onCreate(Bundle state) {
@@ -38,27 +47,44 @@ public class MainActivity extends BridgeActivity {
             new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
         );
         cover.findViewById(R.id.unlock).setOnClickListener((pressed) -> ask());
+        // Sent by Android alone. The screen held dark against an ear, in a call, is not this.
+        registerReceiver(dark, new IntentFilter(Intent.ACTION_SCREEN_OFF));
     }
 
     @Override
     public void onStart() {
         super.onStart();
-        boolean wasOpen = LOCK.isOpen();
-        boolean open = LOCK.returned(SystemClock.elapsedRealtime());
-        if (wasOpen && !open) asked = false;
+        LOCK.returned(SystemClock.elapsedRealtime());
         draw();
     }
 
     @Override
     public void onResume() {
         super.onResume();
-        if (!LOCK.isOpen() && !asked) ask();
+        if (!LOCK.isOpen() && question.isDue()) ask();
+    }
+
+    /**
+     * Closed, and soon nothing is left to hear the screen go dark. Here and not as it is destroyed:
+     * that can come after the app is opened again, and would lock the new screen under its page.
+     */
+    @Override
+    public void onPause() {
+        super.onPause();
+        if (isFinishing()) LOCK.lock();
     }
 
     @Override
     public void onStop() {
         super.onStop();
         LOCK.left(SystemClock.elapsedRealtime());
+        question.left();
+    }
+
+    @Override
+    public void onDestroy() {
+        unregisterReceiver(dark);
+        super.onDestroy();
     }
 
     /**
@@ -72,14 +98,13 @@ public class MainActivity extends BridgeActivity {
     }
 
     private void ask() {
-        if (asking) return;
-        asked = true;
+        if (!question.ask()) return;
         if (!getSystemService(KeyguardManager.class).isDeviceSecure()) {
             say(R.string.locked_no_screen_lock);
             return;
         }
         say(R.string.locked_why);
-        asking = true;
+        question.putUp();
         new BiometricPrompt.Builder(this)
             .setTitle(getString(R.string.locked_title))
             .setSubtitle(getString(R.string.locked_why))
@@ -88,18 +113,17 @@ public class MainActivity extends BridgeActivity {
             .authenticate(new CancellationSignal(), getMainExecutor(), new BiometricPrompt.AuthenticationCallback() {
                 @Override
                 public void onAuthenticationSucceeded(BiometricPrompt.AuthenticationResult result) {
-                    asking = false;
+                    question.takenDown(false);
                     LOCK.opened();
                     draw();
                 }
 
                 @Override
                 public void onAuthenticationError(int code, CharSequence why) {
-                    asking = false;
-                    boolean theirs =
-                        code == BiometricPrompt.BIOMETRIC_ERROR_USER_CANCELED ||
-                        code == BiometricPrompt.BIOMETRIC_ERROR_CANCELED;
-                    if (!theirs) say(R.string.locked_unavailable);
+                    boolean byThePhone = code == BiometricPrompt.BIOMETRIC_ERROR_CANCELED;
+                    question.takenDown(byThePhone);
+                    boolean theirs = code == BiometricPrompt.BIOMETRIC_ERROR_USER_CANCELED;
+                    if (!byThePhone && !theirs) say(R.string.locked_unavailable);
                 }
             });
     }

@@ -127,8 +127,10 @@ updates:
       #
       # Capacitor is on the far side of it as well (KV-327): native code on the
       # phone that holds a caregiver's keys, which CI compiles and never runs. Its
-      # two packages are one release. A bump of them is read, tried on a phone,
-      # and brings `caregiver/android/variables.gradle` with it.
+      # two packages are one release. Google's libraries and the Android build
+      # tools move with it, in Gradle files Dependabot does not edit, so when they
+      # do caregiver/tests/shell.test.ts fails on its PR, on purpose. README
+      # "Conventions & Workflow" says how that bump lands (review of #328).
       libsodium:
         patterns: ["libsodium", "libsodium-wrappers"]
       capacitor:

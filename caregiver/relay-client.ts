@@ -67,12 +67,21 @@ export const MAX_MAILBOX_BYTES = MAX_WAITING_PER_VIEWER * (MAX_SEALED_CHARS + 25
 /** Every other answer is a few hundred bytes. */
 export const MAX_SMALL_ANSWER_BYTES = 16 * 1024
 
-/** This machine by number, as the URL parser spells it. A name is whatever a resolver says. */
-const isLoopback = (host: string): boolean =>
-  /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host) || host === '[::1]'
+/**
+ * This machine, for trying a relay on it: the one address a debug build of the phone's app sends
+ * to over http (`RelayRequest.java`), so no more is allowed here (review of #328). By number,
+ * since a name is whatever a resolver says.
+ */
+const THIS_MACHINE = '127.0.0.1'
 
-/** The relay's address as typed, as an origin; or why it cannot be one, for the caregiver. */
-export function relayAddress(typed: string): { origin: string } | { problem: string } {
+/**
+ * The relay's address as typed, as an origin; or why it cannot be one, for the caregiver.
+ * `thisMachine` false is an app that speaks https alone, as a released one does.
+ */
+export function relayAddress(
+  typed: string,
+  thisMachine = true,
+): { origin: string } | { problem: string } {
   const NOT_ONE = {
     problem: 'That is not a relay’s address. It starts with https://, then the name of the relay.',
   }
@@ -83,7 +92,7 @@ export function relayAddress(typed: string): { origin: string } | { problem: str
     return NOT_ONE
   }
   if (url.protocol !== 'https:' && url.protocol !== 'http:') return NOT_ONE
-  if (url.protocol === 'http:' && !isLoopback(url.hostname)) {
+  if (url.protocol === 'http:' && !(thisMachine && url.hostname === THIS_MACHINE)) {
     return {
       problem:
         'The relay has to be reached over https://. Over http:// anyone on the network ' +

@@ -6,7 +6,6 @@ import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
-import java.io.File;
 import java.util.HashMap;
 import java.util.Iterator;
 import java.util.Map;
@@ -26,27 +25,22 @@ public class PhonePlugin extends Plugin {
         JSObject run() throws Exception;
     }
 
-    private final ExecutorService disk = Executors.newSingleThreadExecutor();
     private final ExecutorService network = Executors.newCachedThreadPool();
     private final Map<String, RelayRequest> asking = new ConcurrentHashMap<>();
-    private Kept secrets;
-    private Kept files;
+    private Places places;
 
     @Override
     public void load() {
         // Left out of every backup by Android itself, and out of reach of the page's own requests:
         // Capacitor serves it the ordinary folders at an address, whether or not this is locked.
-        File apart = getContext().getNoBackupFilesDir();
-        secrets = new Kept(new File(apart, "secrets"), new Sealed(new PhoneKey()));
-        // Sealed already, by the page, under a key kept in `secrets` (`caregiver/check-ins.ts`).
-        files = new Kept(new File(apart, "files"), null);
+        places = Places.under(getContext().getNoBackupFilesDir(), new PhoneKey());
     }
 
     /** Waits for the phone's unlock: nothing kept reaches the page before it. */
     @PluginMethod
     public void read(PluginCall call) {
         MainActivity.LOCK.whenOpen(() ->
-            on(disk, call, () -> {
+            on(places.disk, call, () -> {
                 String text = place(call).read(name(call));
                 JSObject kept = new JSObject();
                 kept.put("kept", text != null);
@@ -58,7 +52,7 @@ public class PhonePlugin extends Plugin {
 
     @PluginMethod
     public void write(PluginCall call) {
-        on(disk, call, () -> {
+        on(places.disk, call, () -> {
             String text = call.getString("text");
             if (text == null) throw new IllegalArgumentException("no text to keep");
             place(call).write(name(call), text);
@@ -68,7 +62,7 @@ public class PhonePlugin extends Plugin {
 
     @PluginMethod
     public void remove(PluginCall call) {
-        on(disk, call, () -> {
+        on(places.disk, call, () -> {
             place(call).remove(name(call));
             return new JSObject();
         });
@@ -92,7 +86,8 @@ public class PhonePlugin extends Plugin {
                 told.put("body", answer.body());
                 return told;
             } finally {
-                asking.remove(id);
+                // This one, and not another a page loaded since gave the same name.
+                asking.remove(id, request);
             }
         });
     }
@@ -101,7 +96,13 @@ public class PhonePlugin extends Plugin {
     public void stop(PluginCall call) {
         RelayRequest request = asking.remove(call.getString("id", ""));
         // Off this thread: closing a connection is itself a word to the network.
-        if (request != null) network.execute(request::stop);
+        if (request != null) {
+            try {
+                network.execute(request::stop);
+            } catch (RejectedExecutionException closed) {
+                // The app is closing, and what was asked ends with it or by its own limit.
+            }
+        }
         call.resolve();
     }
 
@@ -114,15 +115,13 @@ public class PhonePlugin extends Plugin {
 
     @Override
     protected void handleOnDestroy() {
-        // Not `shutdownNow`: a check-in being kept is finished.
-        disk.shutdown();
         network.shutdown();
     }
 
     private Kept place(PluginCall call) {
         String place = call.getString("place", "");
-        if ("secrets".equals(place)) return secrets;
-        if ("files".equals(place)) return files;
+        if ("secrets".equals(place)) return places.secrets;
+        if ("files".equals(place)) return places.files;
         throw new IllegalArgumentException("not a place to keep things");
     }
 
@@ -150,7 +149,8 @@ public class PhonePlugin extends Plugin {
                 }
             });
         } catch (RejectedExecutionException closed) {
-            // Asked by a page that is gone, and waiting for the unlock until now.
+            // Asked by a page that is gone.
+            call.reject("the app is closing");
         }
     }
 }

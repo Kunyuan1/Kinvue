@@ -4,8 +4,10 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.CookieHandler;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
 
@@ -28,7 +30,8 @@ final class RelayRequest {
 
     /**
      * Refuses anything but HTTPS. {@code tryingOut} is a debug build, which may also reach a relay
-     * on the computer it is plugged into.
+     * on the computer it is plugged into. The page says the same in words, before it asks
+     * ({@code relayAddress} in {@code relay-client.ts}), and `shell.test.ts` holds the two together.
      */
     static URL address(String url, boolean tryingOut) throws IOException {
         URL parsed = new URL(url);
@@ -39,6 +42,10 @@ final class RelayRequest {
     }
 
     Answer send(URL url, String method, Map<String, String> headers, String body) throws IOException {
+        // A connection takes its cookies from whatever the whole process was given, and Capacitor's
+        // own cookie plugin gives it one that keeps them all. It is turned off in the
+        // configuration; this does not rest on that (review of #328).
+        CookieHandler.setDefault(null);
         HttpURLConnection to = (HttpURLConnection) url.openConnection();
         synchronized (this) {
             if (stopped) throw new IOException("stopped");
@@ -94,6 +101,7 @@ final class RelayRequest {
             if (all.size() + n > MAX_BYTES) throw new IOException("the relay's answer is too long");
             all.write(some, 0, n);
         }
-        return new String(all.toByteArray(), StandardCharsets.UTF_8);
+        // Strictly: damage put right with a stand-in character would read as something forged.
+        return StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(all.toByteArray())).toString();
     }
 }

@@ -37,6 +37,8 @@ class Kept {
 
     private final Path folder;
     private final Seal seal;
+    /** Whether this folder, and the one it is in, are known to be on the disk themselves. */
+    private boolean placed = false;
 
     Kept(File folder, Seal seal) {
         this.folder = folder.toPath();
@@ -60,13 +62,15 @@ class Kept {
         Path to = at(name);
         byte[] bytes = text.getBytes(StandardCharsets.UTF_8);
         if (seal != null) bytes = seal.seal(name, bytes);
-        Files.createDirectories(folder);
+        place();
         Path next = next(name);
         try (FileOutputStream out = new FileOutputStream(next.toFile())) {
             out.write(bytes);
             out.getFD().sync();
         }
         Files.move(next, to, StandardCopyOption.ATOMIC_MOVE);
+        // Thrown when it fails, though the text is in its place: it may not be after a power cut,
+        // and a write said to have failed is only made again.
         sync(folder);
     }
 
@@ -75,6 +79,19 @@ class Kept {
         boolean gone = Files.deleteIfExists(at(name));
         gone |= Files.deleteIfExists(next(name));
         if (gone) sync(folder);
+    }
+
+    /**
+     * Makes the folder and has its own name reach the disk, and that of the one it is in, which
+     * Android makes as it is first asked for: until then what is in them goes with them (review
+     * of #328). Once for each run, whoever made them, since one that ended may not have got here.
+     */
+    private void place() throws IOException {
+        if (placed) return;
+        Files.createDirectories(folder);
+        sync(folder.getParent());
+        sync(folder.getParent().getParent());
+        placed = true;
     }
 
     /** Has the folder's own list of names reach the disk: until then a rename may not have. */

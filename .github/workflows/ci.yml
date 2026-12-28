@@ -84,15 +84,12 @@ jobs:
       - run: npm run build -w caregiver
       - run: ./gradlew --no-daemon testDebugUnitTest assembleDebug assembleRelease
         working-directory: caregiver/android
-      # What the app may do is what its libraries ask for too, merged at the build, so it is
-      # read off the app that came out. A line added here is a permission somebody decided on.
-      - name: Permissions are the ones decided on
-        working-directory: caregiver/android/app
+      # What the app may do, and who may start a part of it, is what its libraries say too, merged
+      # at the build, so it is read off the app that came out (`merged.txt`).
+      - name: Permissions and ways in are the ones decided on
         run: |
           aapt2="$(ls -d "$ANDROID_HOME"/build-tools/*/ | sort -V | tail -1)aapt2"
-          "$aapt2" dump permissions build/outputs/apk/release/app-release-unsigned.apk |
-            sed -n "s/^uses-permission: name='\([^']*\)'.*/\1/p" | sort | tee /tmp/asked
-          diff /tmp/asked permissions.txt
+          node caregiver/tests/merged.ts "$aapt2" caregiver/android/app/build/outputs/apk/release/app-release-unsigned.apk
 
   # Every other job skips the Electron binary, so a green check on an Electron or
   # SDK bump proved nothing about the app starting (KV-127). This one boots the

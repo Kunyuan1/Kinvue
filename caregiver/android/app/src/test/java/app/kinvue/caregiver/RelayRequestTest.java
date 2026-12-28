@@ -8,10 +8,14 @@ import static org.junit.Assert.assertTrue;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.net.CookieHandler;
+import java.net.CookieManager;
+import java.net.CookiePolicy;
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.URL;
+import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
@@ -27,6 +31,7 @@ public class RelayRequestTest {
     private final List<String> heard = new CopyOnWriteArrayList<>();
     private final CountDownLatch arrived = new CountDownLatch(1);
     private volatile String answer = "";
+    private volatile Charset sentAs = StandardCharsets.UTF_8;
     private ServerSocket server;
 
     @Before
@@ -42,7 +47,7 @@ public class RelayRequestTest {
                         while (socket.getInputStream().read() != -1);
                         continue;
                     }
-                    socket.getOutputStream().write(answer.getBytes(StandardCharsets.UTF_8));
+                    socket.getOutputStream().write(answer.getBytes(sentAs));
                 } catch (IOException closed) {
                     // The next one, or the end of the test.
                 }
@@ -97,6 +102,14 @@ public class RelayRequestTest {
     }
 
     @Test
+    public void bringsNoCookieBackWhateverTheProcessKeepsThemIn() throws Exception {
+        CookieHandler.setDefault(new CookieManager(null, CookiePolicy.ACCEPT_ALL));
+        answer = http("200 OK", "set-cookie: who=you; path=/\r\n", "{}");
+        for (int i = 0; i < 2; i++) new RelayRequest().send(url("/"), "GET", Map.of(), null);
+        assertFalse(heard.get(1), heard.get(1).toLowerCase().contains("cookie"));
+    }
+
+    @Test
     public void handsOverARefusalWithItsWords() throws Exception {
         answer = http("410 Gone", "", "{\"status\":\"ended\"}");
         assertEquals(
@@ -105,6 +118,13 @@ public class RelayRequestTest {
         );
         answer = http("204 No Content", "", "");
         assertEquals(new RelayRequest.Answer(204, ""), new RelayRequest().send(url("/"), "GET", Map.of(), null));
+    }
+
+    @Test
+    public void doesNotPassOffADamagedAnswerAsText() {
+        sentAs = StandardCharsets.ISO_8859_1;
+        answer = "HTTP/1.1 200 OK\r\ncontent-length: 1\r\nconnection: close\r\n\r\né";
+        assertThrows(IOException.class, () -> new RelayRequest().send(url("/"), "GET", Map.of(), null));
     }
 
     @Test
@@ -143,7 +163,7 @@ public class RelayRequestTest {
         }
         // Only a debug build, and only the computer it is plugged into.
         assertEquals(8787, RelayRequest.address("http://127.0.0.1:8787/v1", true).getPort());
-        for (String url : List.of("http://relay.example", "http://127.0.0.1.example", "http://localhost")) {
+        for (String url : List.of("http://relay.example", "http://127.0.0.1.example", "http://127.0.0.2", "http://[::1]", "http://localhost")) {
             assertThrows(url, IOException.class, () -> RelayRequest.address(url, true));
         }
     }
