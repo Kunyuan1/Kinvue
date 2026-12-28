@@ -1,4 +1,7 @@
-import subprocess, sys
+import hashlib, subprocess, sys
+APK = 'caregiver/android/app/build/outputs/apk/debug/app-debug.apk'
+sha = lambda: hashlib.sha256(open(APK, 'rb').read()).hexdigest()[:12]
+whole = sha()
 A = 'caregiver/android/'
 J = A + 'app/src/main/java/app/kinvue/caregiver/'
 ADB = [subprocess.os.environ['ANDROID_HOME'] + '/platform-tools/adb', '-s', 'emulator-5554']
@@ -21,11 +24,14 @@ for name, f, old, new, test in B:
     if s.count(old) != 1:
         print(f'BREAK {name}: not applied ({s.count(old)})'); continue
     open(J + f, 'w').write(s.replace(old, new))
-    b = subprocess.run(['./gradlew', '-q', 'assembleDebug'], cwd=A, capture_output=True, text=True)
+    b = subprocess.run(['./gradlew', '--no-watch-fs', 'assembleDebug'], cwd=A, capture_output=True, text=True)
+    print(f'BREAK {name}: apk {whole} -> {sha()};', [l for l in b.stdout.splitlines() if 'compileDebugJava' in l or 'packageDebug' in l or 'actionable' in l])
     if b.returncode:
         print(f'BREAK {name}: did not build', b.stderr[-600:])
     else:
-        subprocess.run(ADB + ['install', '-r', A + 'app/build/outputs/apk/debug/app-debug.apk'], capture_output=True)
+        if sha() == whole: print(f'BREAK {name}: SAME APP'); open(J + f, 'w').write(s); continue
+        i = subprocess.run(ADB + ['install', '-r', APK], capture_output=True, text=True)
+        if 'Success' not in i.stdout: print(f'BREAK {name}: NOT INSTALLED', i.stdout[-300:], i.stderr[-300:]); open(J + f, 'w').write(s); continue
         subprocess.run(ADB + ['shell', 'locksettings', 'clear', '--old', '1111'], capture_output=True)
         try:
             r = subprocess.run(ADB + ['shell', 'am', 'instrument', '-w', '-e', 'class', P + test, 'app.kinvue.caregiver.test/androidx.test.runner.AndroidJUnitRunner'], capture_output=True, text=True, timeout=300).stdout
