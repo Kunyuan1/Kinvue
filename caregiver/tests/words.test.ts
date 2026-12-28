@@ -37,7 +37,9 @@ describe('what is said when something is wrong', () => {
   it('has different words for each answer that is not check-ins, each saying what is shown is older', () => {
     const said = ANSWERS.map((a) => answerWords(a) ?? '')
     expect(new Set(said).size).toBe(ANSWERS.length)
-    for (const words of said) expect(words).toContain('what this phone already had')
+    for (const words of said) {
+      expect(words).toMatch(/what this phone already had|No newer check-ins come while/)
+    }
   })
 
   it('says nothing of a delivery that went well, or was only not acknowledged yet', () => {
@@ -50,7 +52,9 @@ describe('what is said when something is wrong', () => {
 
   it('gives an ending nobody signed no cause, and nobody to ask about it (KV-31, KV-317)', () => {
     const words = answerWords({ kind: 'ended-unconfirmed' }) ?? ''
-    expect(words).toContain('nothing has been deleted')
+    expect(words).toContain('it has deleted nothing')
+    // Said with nothing held too, and only of now (review of #324).
+    expect(words).not.toMatch(/below|already had|are coming/)
     expect(words).not.toMatch(/tell |ask (them|whoever)|removed you|because/i)
   })
 

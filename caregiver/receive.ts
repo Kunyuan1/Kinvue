@@ -110,14 +110,17 @@ export async function receiveOnce(steps: {
   // First, so a file that will not open stops here with nothing fetched: fetched and not
   // kept, a delivery would be in the person's list of them and nowhere on this phone. But a
   // file nobody can read is still a copy, so it goes if sharing has ended (T12), which the
-  // check-in device has to have signed here as anywhere.
+  // check-in device has to have signed here as anywhere. Said and not signed, that is what
+  // this comes to, so the caregiver may let the file go (review of #324): that it would not
+  // open is found again by whoever reads it.
   const whose = await whoseOf(share)
   let held: Held
   try {
     held = await store.load(whose)
   } catch (err) {
     const said = await relay.standing()
-    if (said !== null && (await endedBy(said, whose)) === 'ended') return { kind: 'ended' }
+    const over = said === null ? null : await endedBy(said, whose)
+    if (over !== null) return { kind: over }
     throw err
   }
 
@@ -153,7 +156,8 @@ export async function receiveOnce(steps: {
     return { kind: 'received', added, trouble, ack: all ? 'done' : 'owed' }
   }
   const acked = await relay.ack(through)
-  // Ended as they came: what was just kept goes too, if the check-in device signed it.
+  // Ended as they came: what was just kept goes too, if the check-in device signed it. If
+  // not it stays, and so does what stopped the delivery, which is kept with it.
   const since = acked === null ? null : await endedBy(acked, whose)
   if (since !== null) return { kind: since }
   const refused = acked !== null && acked.status !== 204 && acked.status < 500

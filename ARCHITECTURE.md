@@ -3126,20 +3126,31 @@ only carries it.
 - **What is signed** (`core/sync/ending.ts`): `kinvue-ending/1`, then the viewer's key, with the
   key that signs envelopes and requests. The first line keeps the three apart. **No time and no
   reason**, because a removed viewer is told neither (KV-31). It needs none to be good only
-  once: a phone makes a new key for every pairing, so an ending signed for one share fits no
-  other. A test vector holds the three apps to it.
+  once, but that rests on a key being one share's only: the phone makes a new one for every
+  pairing, and the relay never takes an ended key again (review of #324; it did, for a viewer
+  coming back). A relay that let one back to replay its ending would need a phone that used
+  its key twice, which every other relay would have refused to pair. A test vector holds the
+  three apps to the text.
 - **How it gets there.** The device signs it as it asks the relay to end the share, in the
   request's query (`DELETE /v1/viewers/<key>?ending=…`) and not a body, which a proxy may drop
   from a DELETE. The relay checks it is the device's, keeps it with the ended viewer (its file
   is version 4), and sends it with the 410 on every route. Asked again, as a removal whose
-  answer was lost is, it keeps the one it has, or takes one where it had none.
+  answer was lost is, it keeps the one it has, or takes one where it had none; so the device
+  gives it once more before taking off its own list a viewer the relay's no longer has.
+- **The share ends whatever came with it.** A signature that does not hold is not kept, and
+  the relay says so (422) once the share has ended: revoking must not wait on it (review of
+  #324). The device then takes them off as it does on a 404, by the relay's own list.
 - **Without it, the phone keeps everything and says so** (decided 2026-12-28): the relay says
   sharing has ended, this phone could not check that, and nothing has been deleted. It goes on
   asking, so a signature that comes later is acted on, and check-ins go on arriving if the
-  relay stops saying it. The words give no cause and send the caregiver to nobody: it may be a true
-  removal, and KV-31 has that say nothing to react to.
-- **The caregiver may then delete it themselves**, asked twice. Otherwise an ending that never
-  will be signed leaves check-ins on the phone, and a line about them, for good.
+  relay stops saying it. Until the relay hands over a mailbox it goes on being said, and the way
+  out below offered: no answer, or a refusal, takes nothing back (review of #324). The words
+  give no cause and send the caregiver to nobody: it may be a true removal, and KV-31 has that
+  say nothing to react to.
+- **The caregiver may then delete it themselves**, asked twice, and also when what is kept will
+  not open. Otherwise an ending that never will be signed leaves check-ins on the phone, and a
+  line about them, for good. Only then: the check-in device is not told, so leaving a share
+  still live would have it go on listing them and sending.
 - **What this costs, and accepts.** A relay that withholds the signature leaves a removed phone
   holding what it had, where before it could not without also refusing to answer. It gets
   nothing new, since the device has stopped sealing to it, and what it keeps was already seen.
@@ -3156,13 +3167,14 @@ only carries it.
 - **A pairing not yet finished still takes the relay's word** that it is over. It holds no
   check-ins to lose, and a relay that wants no pairing made need only not answer.
 - **The relay has to be brought up to date with the app.** An older one takes the removal and
-  drops the signature, and the device, told the share has ended, does not ask again.
+  drops the signature, and the device, told the share has ended (`204`), does not ask again.
 
 *Seen outside the tests:* at 375 by 812 in Chromium, over the real relay and the check-in
 device's own pairing and signing: the relay ended the share by itself, and the check-ins stayed
 with the words beside them and the way to delete them; the device then ended it, and nothing was
 left in storage but the share's id and the name. Not on a phone, and not from the desktop app's
-own Remove button, whose signing is checked in tests.
+own Remove button, whose signing is checked in tests. What the review of #324 changed was checked
+in tests only.
 
 **The first screens (KV-318).** Built 2026-12-27, the second part of #42: pairing, and the
 latest check-ins of each person followed. History, trends, and a view of several people came

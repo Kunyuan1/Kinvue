@@ -15,6 +15,8 @@ export interface ShareState {
   /** Null until it has been read. */
   held: ShareShown | null
   answer: { was: Received; at: number } | null
+  /** The relay says it has ended, unsigned (`CaregiverClient.saidEnded`): not for one answer. */
+  saidEnded: boolean
   /** The phone's own storage failing, in words. */
   failed: string | null
   asking: boolean
@@ -35,7 +37,13 @@ export interface ShareStates {
   dueIn(share: string): number
 }
 
-const NOTHING_YET: ShareState = { held: null, answer: null, failed: null, asking: false }
+const NOTHING_YET: ShareState = {
+  held: null,
+  answer: null,
+  saidEnded: false,
+  failed: null,
+  asking: false,
+}
 
 export function createShareStates(client: CaregiverClient, now: () => number): ShareStates {
   const states = new Map<string, ShareState>()
@@ -57,7 +65,7 @@ export function createShareStates(client: CaregiverClient, now: () => number): S
     const change: Partial<ShareState> = { failed: null, asking: false }
     try {
       const was = await client.receive(share)
-      set(share, { answer: { was, at: now() } })
+      set(share, { answer: { was, at: now() }, saidEnded: client.saidEnded(share) })
     } catch (e) {
       console.error('Could not receive check-ins.', e)
       change.failed = storageWords(e)

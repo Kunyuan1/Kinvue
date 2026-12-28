@@ -412,6 +412,10 @@ describe('sharing that has ended (T5, T12)', () => {
 
   describe('said by the relay, and not signed by the check-in device (KV-317, T13)', () => {
     const UNCONFIRMED = { kind: 'ended-unconfirmed' }
+    const saysEnded = async () => {
+      meddle = answering(410, { status: 'ended' })
+      expect(await client.receive(SHARE)).toEqual(UNCONFIRMED)
+    }
     const nothingGone = async () => {
       expect((await held()).envelopes).toHaveLength(4)
       expect(await client.read(SHARE)).toMatchObject({ ended: false })
@@ -457,13 +461,52 @@ describe('sharing that has ended (T5, T12)', () => {
     it('leaves a copy this app cannot read, which a newer one might', async () => {
       await give()
       kept.files.kept.set(`check-ins-${SHARE}`, '{"version":2}')
-      await home.relay.revoke(me.key, home.clock.at)
       await expect(client.receive(SHARE)).rejects.toThrow('newer version')
+      await home.relay.revoke(me.key, home.clock.at)
+      expect(await client.receive(SHARE)).toEqual(UNCONFIRMED)
       expect(kept.files.kept.size).toBe(1)
+      await expect(client.read(SHARE)).rejects.toThrow('newer version')
+      // And the caregiver may let it go, as any other (review of #324).
+      await client.stopFollowing(SHARE)
+      expect(kept.files.kept.size).toBe(0)
+      expect(await client.shares()).toEqual([])
+    })
+
+    it('still says what stopped a delivery the relay ended partway (review of #324)', async () => {
+      const stream = await sealAll(home.sealer, me, RECORDS)
+      const waiting = [stream[0], stream[2]].map((e) => ({ stream: e?.stream, sealed: e?.sealed }))
+      meddle = (path) =>
+        path === '/v1/ack'
+          ? answering(410, { status: 'ended' })()
+          : answering(200, { envelopes: waiting })()
+      expect(await client.receive(SHARE)).toEqual(UNCONFIRMED)
+      expect((await held()).envelopes).toHaveLength(1)
+      expect(await client.read(SHARE)).toMatchObject({ trouble: { stream: 2, what: 'missing' } })
+    })
+
+    it('is remembered until the relay hands over a mailbox, not for one answer (review of #324)', async () => {
+      await give()
+      expect(client.saidEnded(SHARE)).toBe(false)
+      await saysEnded()
+      for (const status of [500, 404]) {
+        meddle = answering(status, {})
+        await client.receive(SHARE)
+        expect(client.saidEnded(SHARE)).toBe(true)
+      }
+      meddle = () => undefined
+      expect(await client.receive(SHARE)).toMatchObject({ kind: 'received' })
+      expect(client.saidEnded(SHARE)).toBe(false)
+    })
+
+    it('is the only live share the caregiver can leave from here (review of #324)', async () => {
+      await give()
+      await expect(client.stopFollowing(SHARE)).rejects.toThrow('says has ended')
+      expect(await client.read(SHARE)).toMatchObject({ ended: false })
     })
 
     it('goes when the caregiver says so: check-ins, keys and the line in the list', async () => {
       await give()
+      await saysEnded()
       await client.stopFollowing(SHARE)
       expect(kept.files.kept.size).toBe(0)
       expect(await client.shares()).toEqual([])
@@ -472,6 +515,7 @@ describe('sharing that has ended (T5, T12)', () => {
 
     it('never shows them again once that began, though it was killed partway', async () => {
       await give()
+      await saysEnded()
       kept.files.before = () => {
         throw new Error('killed')
       }

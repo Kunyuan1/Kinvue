@@ -11,6 +11,7 @@ import {
   HEADERS,
   MAX_BODY_BYTES,
   MAX_SMALL_BODY_BYTES,
+  REFUSED,
   REQUEST_WINDOW_MS,
   ROUTES,
 } from '@kinvue/core/sync/protocol'
@@ -693,9 +694,18 @@ describe('ending a viewer’s sharing', () => {
     ['signed by someone else', () => endingFor(ann, bill)],
     ['not a signature', () => 'x'],
     ['empty', () => ''],
-  ])('refuses one that is %s, and ends nothing (KV-317)', async (_what, made) => {
-    expect((await remove(ann, made())).status).toBe(400)
-    expect((await fetchAs(ann)).status).toBe(200)
+  ])('ends the share whatever came with it, and hands on none that is %s (review of #324)', async (_what, made) => {
+    expect(await remove(ann, made())).toEqual({ status: 422, json: { error: REFUSED.ending } })
+    expect(await fetchAs(ann)).toEqual({ status: 410, json: ENDED })
+    // Nor does it take the place of one that holds, or keep one from being taken.
+    const ending = endingFor(ann)
+    expect((await remove(ann, ending)).status).toBe(204)
+    expect((await remove(ann, made())).status).toBe(422)
+    expect(await fetchAs(ann)).toEqual({ status: 410, json: { ...ENDED, ending } })
+  })
+
+  it('says a key it never held is not a viewer, whatever came with it', async () => {
+    expect((await remove(stranger, 'x')).status).toBe(404)
   })
 
   it('still tells them so after any gap, so their app deletes its copy', async () => {

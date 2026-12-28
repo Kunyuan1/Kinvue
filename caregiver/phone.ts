@@ -52,9 +52,16 @@ export interface CaregiverClient {
   /** Takes an ended share off the list, once the caregiver has been told. */
   forget(share: string): Promise<void>
   /**
+   * Whether the relay has said this share ended, with nothing to show for it, and has not
+   * handed over a mailbox since (KV-317). No answer, or a refusal, takes nothing back. Known
+   * only while the app runs: the relay is asked again as soon as it is opened.
+   */
+  saidEnded(share: string): boolean
+  /**
    * The caregiver's own choice to hold nothing more of a share: its keys, its check-ins and
-   * its place in the list all go. For one the relay says has ended with nothing to show for
-   * it (KV-317), which would otherwise stay on this phone for good. Asks nobody.
+   * its place in the list all go. Only for one that `saidEnded`, or that ended: the check-in
+   * device is not told, and would go on listing them and sending to a phone that left a share
+   * still live (review of #324). Asks nobody.
    */
   stopFollowing(share: string): Promise<void>
 }
@@ -74,6 +81,8 @@ export function createCaregiverClient(options: {
     queues.set(share, queue)
     return queue(work)
   }
+  /** The shares `saidEnded` is true of. */
+  const unsigned = new Set<string>()
   const found = async (id: string) => {
     const share = await shares.get(id)
     if (share === null) throw new Error('This phone has no such share.')
@@ -85,6 +94,7 @@ export function createCaregiverClient(options: {
     await store.remove(id)
     await shares.forget(id)
     queues.delete(id)
+    unsigned.delete(id)
   }
 
   return {
@@ -112,6 +122,8 @@ export function createCaregiverClient(options: {
             now,
           })
           const received = await receiveOnce({ share, relay, store })
+          if (received.kind === 'ended-unconfirmed') unsigned.add(id)
+          if (received.kind === 'received') unsigned.delete(id)
           if (received.kind !== 'ended') return received
           await shares.end(id)
         }
@@ -136,10 +148,15 @@ export function createCaregiverClient(options: {
         if (!share.ended) throw new Error('Only a share that has ended is taken off the list.')
         await takeOff(id)
       }),
+    saidEnded: (id) => unsigned.has(id),
     stopFollowing: (id) =>
       inTurn(id, async () => {
+        const { ended } = await found(id)
+        if (!ended && !unsigned.has(id)) {
+          throw new Error('Only a share the relay says has ended is left from here.')
+        }
         // Marked first, as when it ends, so an app killed here never shows them again.
-        if (!(await found(id)).ended) await shares.end(id)
+        if (!ended) await shares.end(id)
         await takeOff(id)
       }),
   }

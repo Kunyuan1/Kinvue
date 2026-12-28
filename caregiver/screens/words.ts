@@ -82,12 +82,13 @@ export function answerWords(answer: Received): string | null {
   switch (answer.kind) {
     case 'ended':
       return null
-    // No cause, and nobody to ask (KV-31): it may be true, and only unsigned.
+    // No cause, and nobody to ask (KV-31): it may be true, and only unsigned. True whether
+    // or not anything is held, and only of now: the relay may stop saying it.
     case 'ended-unconfirmed':
       return (
         'The relay says that sharing with this phone has ended. This phone could not check that ' +
-        'their check-in computer said so, and nothing has been deleted. What is below is what ' +
-        'this phone already had, and no newer ones are coming. It keeps asking.'
+        'their check-in computer said so, so it has deleted nothing. No newer check-ins come ' +
+        'while the relay says this. This phone keeps asking.'
       )
     case 'unreachable':
       return `The relay could not be reached. ${older} This phone keeps trying.`

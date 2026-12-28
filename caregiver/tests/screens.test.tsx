@@ -54,6 +54,7 @@ function stand() {
     receive: vi.fn<(id: string) => Promise<Received>>(async () => RECEIVED),
     read: vi.fn<(id: string) => Promise<ShareShown>>(async () => holding(TODAY)),
     forget: vi.fn<(id: string) => Promise<void>>(async () => undefined),
+    saidEnded: vi.fn<(id: string) => boolean>(() => false),
     stopFollowing: vi.fn<(id: string) => Promise<void>>(async () => undefined),
   }
 }
@@ -81,12 +82,15 @@ afterEach(() => {
 })
 
 describe('sharing the relay says has ended, unsigned (KV-317)', () => {
-  beforeEach(() => client.receive.mockResolvedValue({ kind: 'ended-unconfirmed' }))
+  beforeEach(() => {
+    client.receive.mockResolvedValue({ kind: 'ended-unconfirmed' })
+    client.saidEnded.mockReturnValue(true)
+  })
 
   it('keeps the cards, says so, and goes on asking', async () => {
     await open()
     expect(screen.getByText('Looks normal')).toBeTruthy()
-    expect(screen.getByRole('status').textContent).toContain('nothing has been deleted')
+    expect(screen.getByRole('status').textContent).toContain('it has deleted nothing')
     expect(screen.queryByText(/sharing with this phone has ended\.$/)).toBeNull()
     await pass(ASK_EVERY_MS)
     expect(client.receive).toHaveBeenCalledTimes(2)
@@ -102,6 +106,35 @@ describe('sharing the relay says has ended, unsigned (KV-317)', () => {
     client.read.mockResolvedValue(holding())
     await open()
     expect(document.body.textContent).not.toContain('sends them when it is')
+    // Nor points at any (review of #324).
+    expect(document.body.textContent).not.toContain('below')
+  })
+
+  it('goes on being said and offered, the panel left open, when the relay then does not answer (review of #324)', async () => {
+    await open()
+    await press('Stop following')
+    client.receive.mockResolvedValue({ kind: 'unreachable' })
+    await press('Ask for new check-ins')
+    const said = screen.getByRole('status').textContent
+    expect(said).toContain('The relay says that sharing')
+    expect(said).toContain('could not be reached')
+    expect(screen.getByRole('button', { name: 'Delete them and stop following' })).toBeTruthy()
+    // Taken back by the relay handing over a mailbox: neither said nor offered.
+    client.saidEnded.mockReturnValue(false)
+    client.receive.mockResolvedValue(RECEIVED)
+    await press('Ask for new check-ins')
+    expect(document.body.textContent).not.toContain('The relay says that sharing')
+    expect(screen.queryByRole('button', { name: 'Stop following' })).toBeNull()
+  })
+
+  it('is offered when what this phone keeps will not open, with that said too (review of #324)', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    client.read.mockRejectedValue(new Error('busy'))
+    await open()
+    expect(screen.getByRole('alert').textContent).toContain('could not be read')
+    await press('Stop following')
+    await press('Delete them and stop following')
+    expect(client.stopFollowing).toHaveBeenCalledOnce()
   })
 
   it('deletes them only when the caregiver says so twice, and says what that does', async () => {
@@ -129,6 +162,7 @@ describe('sharing the relay says has ended, unsigned (KV-317)', () => {
 
   it('is not offered while the share is as it should be, or the relay is only away', async () => {
     client.receive.mockResolvedValue({ kind: 'unreachable' })
+    client.saidEnded.mockReturnValue(false)
     await open()
     expect(screen.queryByRole('button', { name: 'Stop following' })).toBeNull()
   })

@@ -77,7 +77,8 @@ export const ROUTES = {
   /**
    * DELETE by the check-in device, followed by the viewer's key: sharing ends. With
    * `?ending=`, the device's signature over `endingBytes`, for the viewer's phone to check
-   * (KV-317). In the query and not a body, which a proxy may drop from a DELETE.
+   * (KV-317). In the query and not a body, which a proxy may drop from a DELETE. The share
+   * ends without one too, or with one that does not hold, which is answered 422.
    */
   viewers: '/v1/viewers/',
   /** POST by the check-in device, once, with the household's one-time token (KV-39). */
@@ -365,6 +366,8 @@ export const REFUSED = {
   joinedAlready: 'someone joined it already',
   /** 404 at a pairing that ended in the last `PAIRING_TTL_MS`: not counted as a guess. */
   pairingClosed: 'that pairing has closed',
+  /** 422 at a removal: the share has ended, and its `?ending=` was not kept (KV-317). */
+  ending: 'ended, but the ending is not signed by this device',
 } as const
 
 /**

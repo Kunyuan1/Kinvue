@@ -340,18 +340,18 @@ function heldKeys(state: RelayState): string[] {
  * place all of them meet, and #40's code and #41's seal both assume four parties' keys are
  * four distinct keys. So `keys` can be taken only when its two are different, neither is
  * held for anyone, and neither is the key of a viewer whose sharing ended — kept so they
- * are told, and so not anyone else's to reuse. The one exception is `rejoining`: a viewer
- * whose sharing ended may come back with their own signing key, by a new pairing (KV-31).
+ * are told, and never anyone's again, theirs included (review of #324). Someone approved
+ * again comes with new keys, as the caregiver's app makes for every pairing: the device's
+ * signature that a share ended names only the key, so a key used twice could be ended twice.
  *
- * `problemWith` holds a file to the same rule, and every way into the relay — the routes
- * and the two direct enrolments tests use — goes through this.
+ * `problemWith` holds a file to the same rule, but for one, and every way into the relay —
+ * the routes and the two direct enrolments tests use — goes through this.
  */
-function takenBy(state: RelayState, keys: Keys, rejoining = false): boolean {
+function takenBy(state: RelayState, keys: Keys): boolean {
   if (keys.key === keys.receiveKey) return true
   const held = new Set(heldKeys(state))
   if (held.has(keys.key) || held.has(keys.receiveKey)) return true
-  if (Object.hasOwn(state.ended, keys.receiveKey)) return true
-  return Object.hasOwn(state.ended, keys.key) && !rejoining
+  return Object.hasOwn(state.ended, keys.receiveKey) || Object.hasOwn(state.ended, keys.key)
 }
 
 const isNumber = (value: unknown): value is number =>
@@ -457,8 +457,9 @@ function problemWith(value: unknown): string | null {
     if (Object.hasOwn(state.ended, state.device)) return 'device: also ended'
   }
   // What `takenBy` holds every way in to, held here too (second review of #218): every key
-  // a different key, and none an ended viewer's but their own signing key in a pairing they
-  // joined to come back.
+  // a different key, and none an ended viewer's. The one let by is theirs in a pairing still
+  // open, which an older relay took: it cannot be confirmed now, and is gone in minutes, so
+  // it is no reason to refuse the household's file.
   const shaped = state as unknown as RelayState
   const held = heldKeys(shaped)
   const seen = new Set<string>()
@@ -935,11 +936,9 @@ export function createRelayStore(path: string): RelayStore {
 
     enrolViewer: (key, receiveKey, at) =>
       change(at, (draft) => {
-        if (takenBy(draft, { key, receiveKey }, true)) {
+        if (takenBy(draft, { key, receiveKey })) {
           throw new Error('Those keys are already held here.')
         }
-        // A viewer whose sharing ended can be approved again at the device: a new pairing.
-        delete draft.ended[key]
         draft.viewers[key] = {
           receiveKey,
           enrolledAt: at,
@@ -1007,7 +1006,7 @@ export function createRelayStore(path: string): RelayStore {
       return change<JoinResult>(at, (draft) => {
         const settled = joinOf(draft, id, keys, commitment, at)
         if (settled !== null) return { result: settled, then: 'keep' }
-        if (takenBy(draft, keys, true)) return { result: { kind: 'key-in-use' }, then: 'keep' }
+        if (takenBy(draft, keys)) return { result: { kind: 'key-in-use' }, then: 'keep' }
         const pairing = draft.pairings[id]
         const device = deviceOf(draft)
         if (pairing === undefined || device === null) return { result: { kind: 'unknown' }, then: 'keep' }
@@ -1064,9 +1063,7 @@ export function createRelayStore(path: string): RelayStore {
         // Checked again here, on its own terms (review of #218): `join` checked when they
         // joined, but enrolling over a viewer already there would reset their stream and
         // drop their mailbox, and that should not rest on there being one pairing at a time.
-        if (takenBy(draft, viewer, true)) return { result: 'key-in-use', then: 'refuse' }
-        // Approved again at the device after their sharing ended: a new pairing (KV-31).
-        delete draft.ended[viewer.key]
+        if (takenBy(draft, viewer)) return { result: 'key-in-use', then: 'refuse' }
         draft.viewers[viewer.key] = {
           receiveKey: viewer.receiveKey,
           enrolledAt: at,

@@ -483,19 +483,21 @@ export function createSharing(options: SharingOptions): Sharing {
   /**
    * Viewers being removed, then pending ones, settled against the relay's list (KV-286,
    * KV-300). Being removed: still listed is asked to end again, which sends the relay a
-   * DELETE from a status; not listed is taken off. Pending: listed is confirmed, not listed
-   * is dropped. A list that cannot be read leaves both to be asked again. The share of a
-   * pairing still open is left to that pairing.
+   * DELETE from a status; not listed is sent the ending once more and taken off. Pending:
+   * listed is confirmed, not listed is dropped. A list that cannot be read leaves both to be
+   * asked again. The share of a pairing still open is left to that pairing.
    */
   const settle = async (answer: RelayAnswer | null, client: RelayClient): Promise<void> => {
     const listed = viewersAtRelay(answer)
     if (listed === null) return
-    // Being removed (KV-300): one the relay no longer holds goes from the list; one it still
-    // holds is asked about again, so a removal it did not answer is finished here.
+    // Being removed (KV-300): one it still holds is asked about again, so a removal it did not
+    // answer is finished here. One it no longer holds goes from the list, once it has been
+    // given the signature that they were removed: it may have ended them without (KV-317), and
+    // nothing here would send it later. Any answer will do, since its list shows them gone.
     for (const e of viewers.list()?.filter((v) => v.ending !== null) ?? []) {
       try {
         if (listed.includes(e.viewer.key)) await endAtRelay(client, e)
-        else await viewers.forget(e.shareId)
+        else if ((await client.endViewer(e.viewer.key)) !== null) await viewers.forget(e.shareId)
       } catch (err) {
         console.error('A viewer being removed could not be settled yet.', err)
       }
@@ -523,14 +525,19 @@ export function createSharing(options: SharingOptions): Sharing {
    * sends one for a route it does not have too, and so can a proxy in front of it; read as
    * not held, it would take off a viewer the relay still delivers to, and nothing here would
    * ask again. So it is checked against the relay's viewers, read whole or not at all
-   * (`viewersAtRelay`), as a pending viewer is settled.
+   * (`viewersAtRelay`), as a pending viewer is settled. So is a 422: the share ended, and
+   * this device's signature that it did was not taken (KV-317).
    */
   const endAtRelay = async (client: RelayClient, v: ApprovedViewer): Promise<boolean> => {
     const answer = await client.endViewer(v.viewer.key)
     if (answer === null) return false
-    if (answer.status === 404) {
+    if (answer.status === 404 || answer.status === 422) {
       const listed = viewersAtRelay(await client.deliveries())
       if (listed === null || listed.includes(v.viewer.key)) return false
+      // Sent again, it would be the same one: they have no access, so they do not stay listed.
+      if (answer.status === 422) {
+        console.error('The relay ended a share and did not take the signature that it did.')
+      }
     } else if (answer.status !== 204) {
       return false
     }

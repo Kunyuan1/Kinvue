@@ -884,13 +884,16 @@ export function createRelayServer({
       only(role, 'device')
       const viewer = path.slice(ROUTES.viewers.length)
       if (!isKey(viewer)) throw new Refusal(400, 'not a key')
-      // A removal is taken without one, so nothing stands in its way; one that is not the
-      // device's would leave a phone holding what it was to delete, so it is refused aloud.
-      const ending = new URLSearchParams((req.url ?? '').split('?')[1]).get('ending')
-      if (ending !== null && !(isSignature(ending) && signedBy(key, endingBytes(viewer), ending))) {
-        throw new Refusal(400, 'ending: not signed by this device')
+      // The share ends whatever came with it, so nothing stands in a removal's way (review of
+      // #324). A signature that is not the device's would leave a phone holding what it was
+      // to delete, so it is not kept, and that is said once the share has ended.
+      const given = new URLSearchParams((req.url ?? '').split('?')[1]).get('ending')
+      const holds =
+        given !== null && isSignature(given) && signedBy(key, endingBytes(viewer), given)
+      if (!(await store.revoke(viewer, at, holds ? given : null))) {
+        throw new Refusal(404, 'not a viewer here')
       }
-      if (!(await store.revoke(viewer, at, ending))) throw new Refusal(404, 'not a viewer here')
+      if (given !== null && !holds) throw new Refusal(422, REFUSED.ending)
       send(res, 204)
       return
     }

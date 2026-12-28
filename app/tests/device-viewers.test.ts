@@ -377,7 +377,8 @@ describe('removing a viewer: kept as being removed until the relay has ended it 
     const again = createViewerStore(path, cipher('ours'), { isPerson })
     await again.load()
     expect(again.list()?.map((v) => v.name)).toEqual(['Ben'])
-    // The same phone can be approved again (KV-31).
+    // Someone removed can be approved again (KV-31). That their phone comes with a new key is
+    // the relay's to hold it to (KV-317).
     expect((await again.add(approval(), YES)).ok).toBe(true)
   })
 

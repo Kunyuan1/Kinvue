@@ -641,13 +641,12 @@ describe('the file', () => {
     expect(await createRelayStore(path).endingOf(ann)).toBe(SIGNED)
   })
 
-  it('lets go of it when they are approved again, which it no longer says of them (KV-317)', async () => {
+  it('never takes an ended key again, which its ending would end again (review of #324)', async () => {
     const store = await enrolled()
     await store.revoke(ann, T0, SIGNED)
-    await store.enrolViewer(ann, receiveKey(), T0 + 1)
-    expect(await store.endingOf(ann)).toBeNull()
-    await store.revoke(ann, T0 + 2)
-    expect(await store.endingOf(ann)).toBeNull()
+    await expect(store.enrolViewer(ann, receiveKey(), T0 + 1)).rejects.toThrow(/already/)
+    expect(await store.roleOf(ann)).toBe('ended')
+    expect(await store.endingOf(ann)).toBe(SIGNED)
   })
 
   it('upgrades a version 2 file: everything kept but its open pairings (KV-276)', async () => {
