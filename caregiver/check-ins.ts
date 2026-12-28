@@ -32,10 +32,10 @@ import type { LiveShare } from './shares'
  *   and goes when the share ends (T12, review of #316). The app's files may be copied into a
  *   backup of the phone that nobody here can reach; what is copied is noise without the key.
  * - **Read back, it is checked again.** A byte changed anywhere, in a signature as much as
- *   in a text, does not open. Then every link, and the last signature, which through the
- *   links covers every text back to the last one deleted; what is before that rests on the
- *   seal. A file that does not check is refused whole and left as it is,
- *   never shown, so damage here is never taken for the relay's doing.
+ *   in a text, does not open. Then every link, and the last signature before each one deleted
+ *   and at the end: through the links those cover every text still held, whoever has the key
+ *   it is sealed under (review of #326). A file that does not check is refused whole and left
+ *   as it is, never shown, so damage here is never taken for the relay's doing.
  */
 
 /** Why the phone stopped partway through what the relay handed it, and at which envelope. */
@@ -127,14 +127,23 @@ export function createCheckInStore(files: Keeping): CheckInStore {
       const kept = JSON.parse(text) as Record<string, unknown>
       if (!Array.isArray(kept.envelopes)) throw new UnreadableKeptError(WHAT, 'it holds no list')
       const envelopes: (Signed | Deleted)[] = []
+      // The last signed one since the one deleted before it: what a signature is checked of.
       let latest: Signed | null = null
       let link = FIRST_LINK
+      const covered = async (): Promise<void> => {
+        if (latest !== null && !(await signatureHolds(device, latest.signed, latest.signature))) {
+          throw new UnreadableKeptError(WHAT, `number ${envelopes.length} is not signed`)
+        }
+        latest = null
+      }
       for (const value of kept.envelopes as unknown[]) {
         const stream = envelopes.length + 1
         const broken = (): Error => new UnreadableKeptError(WHAT, `number ${stream} does not check`)
         if (!isObject(value)) throw broken()
         if (value.deleted !== undefined) {
           if (!isLink(value.deleted)) throw broken()
+          // Its link is only what is kept here: nothing after it covers what is before it.
+          await covered()
           link = value.deleted
           envelopes.push({ deleted: link })
           continue
@@ -149,9 +158,7 @@ export function createCheckInStore(files: Keeping): CheckInStore {
         latest = { signed, signature }
         envelopes.push(latest)
       }
-      if (latest !== null && !(await signatureHolds(device, latest.signed, latest.signature))) {
-        throw new UnreadableKeptError(WHAT, `number ${envelopes.length} is not signed`)
-      }
+      await covered()
       return { envelopes, link, trouble: troubleOf(kept.trouble) }
     },
     save: async ({ share, filesKey }, { envelopes, trouble }) => {

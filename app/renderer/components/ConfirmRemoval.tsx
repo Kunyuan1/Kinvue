@@ -78,23 +78,28 @@ export default function ConfirmRemoval({
   /** A step that failed: the dashboard says so the way it says any other. */
   onFailure: (e: unknown) => void
 }) {
-  const [elsewhere, setElsewhere] = useState<string | null>(null)
+  // By what it says: the dashboard makes `which` anew each time it is drawn.
+  const asked = JSON.stringify(which)
+  const [answer, setAnswer] = useState<{ asked: string; said: string | null } | null>(null)
   useEffect(() => {
     if (personId === DEMO_PERSON_ID) return
     let live = true
-    window.kinvue.deletedThere(personId).then(
-      (now) => {
-        if (live) setElsewhere(now.known ? deletedThereToo(now) : UNKNOWN)
-      },
+    const answered = (said: string | null): void => {
+      if (live) setAnswer({ asked, said })
+    }
+    window.kinvue.onPhones(personId, JSON.parse(asked) as Removal).then(
+      ({ known, names }) => answered(known ? deletedThereToo(names) : UNKNOWN),
       (err: unknown) => {
         console.error('Whose phones these check-ins are on could not be read.', err)
-        if (live) setElsewhere(UNKNOWN)
+        answered(UNKNOWN)
       },
     )
     return () => {
       live = false
     }
-  }, [personId])
+  }, [personId, asked])
+  // Undefined until it is read, and Delete waits: this is said before anything goes.
+  const elsewhere = answer?.asked === asked ? answer.said : undefined
   const chosen = chosenFor(sessions, personId, which)
   const last = chosen.at(-1)
   if (last === undefined) return null
@@ -110,6 +115,7 @@ export default function ConfirmRemoval({
         (chosen.length > 1 ? `, the last taken ${moment(last.capturedAt)}?` : '?')
       }
       deleteLabel="Delete"
+      ready={!leavesANote || elsewhere !== undefined}
       afterNote="An export is a copy to keep: restoring it will not bring these back."
       onDelete={() => window.kinvue.removeCheckIns(personId, which)}
       onDeleted={onDone}
@@ -122,7 +128,7 @@ export default function ConfirmRemoval({
         Older cards compared against {chosen.length === 1 ? 'this day' : 'these days'} may
         note that they would read differently now.
       </li>
-      {elsewhere !== null && leavesANote && <li>{elsewhere}</li>}
+      {elsewhere != null && leavesANote && <li>{elsewhere}</li>}
       {which.kind === 'all' && leavesANote && (
         <li>
           A note of which check-ins were deleted, and when, stays on this computer, so that an

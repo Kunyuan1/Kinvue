@@ -182,7 +182,7 @@ describe('a second delivery at a number already held (T13)', () => {
 })
 
 describe('a check-in deleted at the check-in computer (KV-325)', () => {
-  const [ONE, TWO] = ['one', 'two'].map((id) => JSON.stringify({ kind: 'check-in', record: { id, said: `${id}!` } }))
+  const [ONE, TWO, THREE, FOUR] = ['one', 'two', 'three', 'four'].map((id) => JSON.stringify({ kind: 'check-in', record: { id, said: `${id}!` } }))
 
   it('is gone from what is kept when the deletion is acknowledged, and what follows is held to its link', async () => {
     const stream = await sealAll(home.sealer, me, [ONE!, TWO!, deletionMessage('one'), RECORDS[0]!])
@@ -226,6 +226,30 @@ describe('a check-in deleted at the check-in computer (KV-325)', () => {
     await expect(held()).rejects.toThrow('does not check')
     await store.save(await whoseOf(share), good)
     expect(await held()).toEqual(good)
+  })
+
+  it('is refused, read back, with a text before a deleted one that the check-in device did not sign (review of #326)', async () => {
+    // Two apart, so that each run of texts has one deleted after it, and none is the last.
+    const stream = await sealAll(home.sealer, me, [ONE!, TWO!, THREE!, FOUR!, deletionMessage('two'), deletionMessage('four')])
+    await post(stream)
+    await client.receive(SHARE)
+    const good = await held()
+    expect(good.envelopes.map((e) => 'deleted' in e)).toEqual([false, true, false, true, false, false])
+    const store = createCheckInStore(kept.files)
+    const { signed, signature } = good.envelopes[0] as { signed: string; signature: string }
+    for (const [at, was, now] of [[0, 'one!', 'fine'], [2, 'three!', 'finest']] as const) {
+      const one = good.envelopes[at] as { signed: string; signature: string }
+      expect(one.signed).toContain(was)
+      const changed = { ...one, signed: one.signed.replace(was, now) }
+      // Whoever holds the key it is sealed under can write this, and every link still holds.
+      await store.save(await whoseOf(share), { ...good, envelopes: good.envelopes.with(at, changed) })
+      await expect(held()).rejects.toThrow(`number ${at + 1} is not signed`)
+    }
+    // A signature of the device's, but not over this text.
+    const other = { ...(good.envelopes[2] as { signed: string; signature: string }), signature }
+    expect(signed).not.toBe(other.signed)
+    await store.save(await whoseOf(share), { ...good, envelopes: good.envelopes.with(2, other) })
+    await expect(held()).rejects.toThrow('number 3 is not signed')
   })
 })
 

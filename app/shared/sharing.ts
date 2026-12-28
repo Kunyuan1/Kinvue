@@ -317,12 +317,19 @@ export function deliveryLines(delivery: CheckInDelivery, now: number = Date.now(
   })
 }
 
+/** Whose phones may have the check-ins about to be deleted here (KV-325). */
+export interface OnPhones {
+  /** False while this computer cannot read who has access, or what those who have were sent. */
+  known: boolean
+  names: string[]
+}
+
 /**
  * Which viewers' phones have deleted the check-ins deleted here (KV-325). One for each viewer
  * still sent to, whether or not anything was deleted.
  */
 export interface DeletedThere {
-  /** False while this computer cannot read who has access, or what they were sent. */
+  /** False while this computer cannot read who has access, or what those who have were sent. */
   known: boolean
   /** How many check-ins of theirs were deleted here. */
   deletions: number
@@ -340,36 +347,47 @@ export interface DeletedThere {
 
 const checkIns = (n: number): string => (n === 1 ? '1 check-in' : `${String(n)} check-ins`)
 
+/** One line the history section says, and the share it is about; null when it is about all. */
+export interface DeletedLine {
+  shareId: string | null
+  line: string
+}
+
 /**
  * What the history section says of `deleted`, a line for each viewer with something to say.
  * "Says", since only the phone can: nothing here sees what is on it.
  */
-export function deletedLines({ known, deletions, viewers }: DeletedThere): string[] {
+export function deletedLines({ known, deletions, viewers }: DeletedThere): DeletedLine[] {
   if (deletions === 0) return []
   if (!known) {
-    return ['This computer cannot tell just now whose phones still have the check-ins deleted here.']
+    return [
+      {
+        shareId: null,
+        line: 'This computer cannot tell just now whose phones still have the check-ins deleted here.',
+      },
+    ]
   }
-  return viewers.flatMap(({ name, done, waiting, stuck }) => {
+  return viewers.flatMap(({ shareId, name, done, waiting, stuck }) => {
     if (waiting > 0) {
       const them = waiting === 1 ? 'it' : 'them'
-      return [
-        `${checkIns(waiting)} deleted here may still be on ${name}'s phone. ` +
-          (stuck === null
-            ? `The phone deletes ${them} when it next collects from the relay.`
-            : stuckWords(name, stuck)),
-      ]
+      const then =
+        stuck === null
+          ? `The phone deletes ${them} when it next collects from the relay.`
+          : stuckWords(name, stuck)
+      return [{ shareId, line: `${checkIns(waiting)} deleted here may still be on ${name}'s phone. ${then}` }]
     }
     if (done === 0) return []
-    return [`${name}'s phone says it has deleted the ${done === 1 ? 'check-in' : checkIns(done)} deleted here that it was sent.`]
+    const those = done === 1 ? 'check-in' : checkIns(done)
+    return [{ shareId, line: `${name}'s phone says it has deleted the ${those} deleted here that it was sent.` }]
   })
 }
 
 /**
- * What a deletion does to the phones of whoever is sent this person's check-ins, said before
- * it is made; null when that is nobody.
+ * What a deletion does to the phones that may have these check-ins, said before it is made;
+ * null when none does.
  */
-export function deletedThereToo({ viewers }: Pick<DeletedThere, 'viewers'>): string | null {
-  const [first, ...rest] = viewers.map((v) => v.name)
+export function deletedThereToo(names: readonly string[]): string | null {
+  const [first, ...rest] = names
   if (first === undefined) return null
   const last = rest.pop()
   const phones =

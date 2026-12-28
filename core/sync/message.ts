@@ -28,6 +28,25 @@ import { checkShared, type SharedRecord } from '../share'
  * `capturedAt`, as the check-in device's own screens do, never by stream number.
  */
 
+/**
+ * A message's text is this many bytes long, or the next multiple of it (review of #326). A
+ * sealed box is as long as what it holds, so the relay, which cannot open one, could have told
+ * a deletion of sixty bytes from a check-in of a thousand by its size. A check-in with every
+ * rule fired is about two thousand, so only a long pain note takes one past the first step.
+ */
+export const PADDED_TO = 4096
+
+/**
+ * `message` as text, padded after it with spaces, which JSON ignores. **Every kind is written
+ * here**, so one added later cannot be told by its size either. What this does not hide is
+ * when a message was sent (T4).
+ */
+function written(message: { kind: string; [field: string]: unknown }): string {
+  const text = JSON.stringify(message)
+  const over = new TextEncoder().encode(text).length % PADDED_TO
+  return over === 0 ? text : text + ' '.repeat(PADDED_TO - over)
+}
+
 /** A check-in, as it left for this viewer. */
 export const CHECK_IN = 'check-in'
 
@@ -42,8 +61,7 @@ export interface CheckInMessage {
  * device cannot put a record in a stream without it having been through the share tables
  * first. The kind comes first, so it is read before anything the record holds.
  */
-export const checkInMessage = (record: SharedRecord): string =>
-  JSON.stringify({ kind: CHECK_IN, record })
+export const checkInMessage = (record: SharedRecord): string => written({ kind: CHECK_IN, record })
 
 /** A check-in the person deleted, to be deleted wherever it was sent (KV-325). */
 export const DELETION = 'deletion'
@@ -55,7 +73,7 @@ export interface DeletionMessage {
 }
 
 /** The message that says the check-in `id` was deleted. */
-export const deletionMessage = (id: string): string => JSON.stringify({ kind: DELETION, id })
+export const deletionMessage = (id: string): string => written({ kind: DELETION, id })
 
 /** Why a message was held aside: in words, for the client to show. */
 export interface HeldAside {

@@ -10,15 +10,7 @@ import {
   isLink,
 } from '@kinvue/core/sync/envelope'
 import { deletionMessage } from '@kinvue/core/sync/message'
-import {
-  ENVELOPE_RETENTION_MS,
-  isKey,
-  isObject,
-  isSealed,
-  isStream,
-  MAX_SEALED_CHARS,
-  MINUTE_MS,
-} from '@kinvue/core/sync/protocol'
+import { isKey, isObject, isSealed, isStream, MAX_SEALED_CHARS } from '@kinvue/core/sync/protocol'
 import type { TrustCipher } from './cipher'
 import { type Entry, linkOf } from './envelope-seal'
 import { oneAtATime } from './one-at-a-time'
@@ -49,8 +41,8 @@ import { oneAtATime } from './one-at-a-time'
  *   next number, which the phone deletes it on. The check-in's own entry keeps its place, its
  *   link and its sealed bytes, which only that phone can open, and **its text is let go of
  *   here**: a phone that never collects must not keep a deleted check-in readable on this
- *   computer. Without its text it cannot be sealed again, so the same bytes are posted again
- *   once the relay has dropped them (`hasLapsed`).
+ *   computer. Without its text it cannot be sealed again, so from when it would be, the same
+ *   bytes are posted at every pass instead (`outbox-send.ts`).
  * - **Kept until acknowledged, not forever** (ARCHITECTURE.md, KV-302). A copy of every
  *   check-in a viewer was ever sent, kept for as long as the share lasts, would be a second
  *   history nobody sees or deletes. The relay is the authority on what a viewer has
@@ -128,21 +120,11 @@ const isDeletion = (stream: Pick<Stream, 'given'>, number: number): boolean =>
   stream.given.indexOf(stream.given[number - 1] ?? '') < number - 1
 
 /**
- * How long after the relay said it took an entry it has surely dropped it: its fourteen days,
- * and an hour for two clocks that differ.
+ * Whether entry `number` of `stream` may be on that viewer's phone: they acknowledged it, or
+ * it or one after it was ever offered. What `withdraw` can no longer take out.
  */
-export const LAPSED_AFTER_MS = ENVELOPE_RETENTION_MS + 60 * MINUTE_MS
-
-/**
- * Whether a deleted check-in's bytes are to be handed to the relay again (KV-325). One with
- * its text is sealed anew a day before the relay drops it; one without cannot be, and the
- * same bytes restart no wait while the relay holds them, so they go again once it does not.
- * Dropped for good, they would leave a gap no later check-in could pass. From when the relay
- * took them, not from the first offer, which one it never received would make too early; one
- * it has not said it took is posted again anyway.
- */
-export const hasLapsed = (entry: Kept, now: number): boolean =>
-  entry.record === null && entry.postedAt !== null && now - entry.postedAt >= LAPSED_AFTER_MS
+export const mayBeThere = (stream: Stream, number: number): boolean =>
+  number <= stream.acknowledged || stream.entries.some((e) => e.stream >= number && e.offered)
 
 /** One entry's seal, as `keepSealed` takes it. */
 export interface MadeSeal {
@@ -205,8 +187,7 @@ export interface OutboxStore {
   /**
    * Notes that `shareId`'s entries `streams` are about to be handed to the relay at `at`:
    * before the post, so one whose answer is lost counts as offered (review of #305). Only
-   * those sealed; the first time each seal was offered is kept, unless the relay has dropped
-   * those bytes since (`hasLapsed`).
+   * those sealed; the first time each seal was offered is kept.
    */
   offering(shareId: string, streams: readonly number[], at: number): Promise<void>
   /** Notes that the relay took `shareId`'s entries `streams` at `at`. Only those offered; the first time is kept. */
@@ -587,11 +568,9 @@ export function createOutboxStore(path: string, cipher: TrustCipher): OutboxStor
         let changed = false
         for (const entry of stream.entries) {
           if (!took.has(entry.stream) || entry.sealed === null) continue
-          const again = hasLapsed(entry, when)
-          if (entry.offered && entry.offeredAt !== null && !again) continue
+          if (entry.offered && entry.offeredAt !== null) continue
           entry.offered = true
           entry.offeredAt = when
-          entry.postedAt = null
           changed = true
         }
         if (changed) await write(before.map((s, i) => (i === at ? stream : s)))

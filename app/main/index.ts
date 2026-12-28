@@ -19,7 +19,13 @@ import { createCheckIn } from "@kinvue/core/session/checkin";
 import type { SessionRecord } from "@kinvue/core/session/types";
 import { DEMO_PERSON_ID } from "@kinvue/core/session/people";
 import { parseCheckInAnswers, parsePersonId } from "@kinvue/core/session/validate";
-import { parseRemoval, type RestoreResult, type RestoreStep } from "@kinvue/core/session/lifecycle";
+import {
+  chosenFor,
+  parseRemoval,
+  type Removal,
+  type RestoreResult,
+  type RestoreStep,
+} from "@kinvue/core/session/lifecycle";
 import {
   isProtected,
   MIN_PASSPHRASE_LENGTH,
@@ -46,7 +52,7 @@ import { createDeviceKeyStore } from "./device-keys";
 import { createViewerStore } from "./device-viewers";
 import { createOutboxStore } from "./outbox";
 import { createOutboxFiller, tellingOnChange } from "./outbox-fill";
-import { createOutboxSender, deletedThere, deliveryOf } from "./outbox-send";
+import { createOutboxSender, deletedThere, deliveryOf, onPhones } from "./outbox-send";
 import { createRelayAddressStore } from "./relay-address";
 import { createAccessShownStore } from "./access-shown";
 import { type AskLimit, createAskLimit, OUTBOX_ASKS, PAGE_ASKS } from "./ask-limit";
@@ -78,6 +84,7 @@ import type {
   ApproveResult,
   CheckInDelivery,
   DeletedThere,
+  OnPhones,
   RemoveResult,
   ForgetResult,
   PairingResult,
@@ -315,6 +322,7 @@ function registerIpc(
   outbox: {
     changed: () => void;
     delivery: (personId: string, checkInId: string) => Promise<CheckInDelivery>;
+    onPhones: (personId: string, which: Removal) => Promise<OnPhones>;
     deleted: (personId: string) => Promise<DeletedThere>;
   },
 ): void {
@@ -869,7 +877,14 @@ function registerIpc(
       return outbox.delivery(id, checkInId);
     },
   );
-  // KV-325. Whose phones have deleted what was deleted here: names and counts, as above.
+  // KV-325. Whose phones may have what is about to be deleted here, and whose have deleted
+  // what was: names and counts, as above.
+  handle("sharing:onPhones", (_e, personId: unknown, which: unknown): Promise<OnPhones> => {
+    const id = personFor("sharing:onPhones", personId);
+    const removal = parseRemoval(which);
+    if (removal === null) throw new Error("sharing:onPhones received a malformed request.");
+    return outbox.onPhones(id, removal);
+  });
   handle("sharing:deleted", (_e, personId: unknown): Promise<DeletedThere> =>
     outbox.deleted(personFor("sharing:deleted", personId)),
   );
@@ -1034,6 +1049,12 @@ app.whenReady().then(async () => {
     if (record === undefined) return { viewers: [], unreachableSince: null };
     return deliveryOf(record, listed.list(), outbox.streams(), sender.now());
   };
+  const reached = async (personId: string, which: Removal): Promise<OnPhones> => {
+    const ids = chosenFor(await store.list(personId), personId, which).map((r) => r.id);
+    await listed.load();
+    await outbox.load();
+    return onPhones(personId, ids, listed.list(), outbox.streams());
+  };
   const deleted = async (personId: string): Promise<DeletedThere> => {
     const ids = await store.deleted(personId);
     await listed.load();
@@ -1063,7 +1084,7 @@ app.whenReady().then(async () => {
       createRelayClient(createRelayTransport({ address, signer, turn: () => limits[asker].turn() })),
   });
 
-  registerIpc(store, protection, keys, sharing, { changed, delivery, deleted });
+  registerIpc(store, protection, keys, sharing, { changed, delivery, onPhones: reached, deleted });
   createWindow();
   started = true;
   // What a check-in saved before a crash, the outbox's key landing since, or the relay

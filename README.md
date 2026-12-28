@@ -880,7 +880,9 @@ them checkable:
   - **each check-in, for each phone it is sent to** (KV-304), once it is saved: one
     envelope per phone, signed by this computer and sealed to that phone's key, which the
     relay cannot open. What the relay sees is which phone it is for, its number in that
-    phone's stream, its size and when it came. Every few minutes while a phone has not
+    phone's stream, its size and when it came. Check-ins and deletions are padded to the
+    same size, so the size does not say which it is; a message sent when no check-in was
+    taken may. Every few minutes while a phone has not
     collected something, the relay is asked what each phone has; an envelope a phone has
     not collected in thirteen days is sealed again and sent again, so it does not expire
     at the relay, and that shows in the phone's access history as a new delivery.
@@ -898,7 +900,8 @@ them checkable:
   **Deleting a check-in deletes it on the phones too** (KV-304, KV-325). One deleted here
   before it was ever handed to the relay is taken out of what waits, so no phone learns
   there was one. One handed over already is followed by a signed message saying it was
-  deleted, and the phone removes it when it next collects. The caregiver is told that a
+  deleted, and the phone removes it when it next collects. The relay cannot read that
+  message, but whoever runs it may infer a deletion from when it was sent. The caregiver is told that a
   check-in was deleted, not which, when or why. **Until a phone collects, it keeps what it
   had, and one that never does keeps it for good**; what has been seen cannot be unseen.
   The confirmation says so and names the phones, and the history section says which have

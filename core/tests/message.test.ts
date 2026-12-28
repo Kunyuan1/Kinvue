@@ -1,11 +1,12 @@
 import { describe, expect, it } from 'vitest'
-import { envelopeBytes, FIRST_LINK, fitsSealed } from '@kinvue/core/sync/envelope'
+import { envelopeBytes, FIRST_LINK, fitsSealed, MAX_SIGNED_BYTES } from '@kinvue/core/sync/envelope'
 import {
   CHECK_IN,
   checkInIdIn,
   checkInMessage,
   DELETION,
   deletionMessage,
+  PADDED_TO,
   readMessage,
 } from '@kinvue/core/sync/message'
 import { VIEWER as VIEWER_KEYS } from '@kinvue/core/sync/vectors'
@@ -45,6 +46,36 @@ describe('a check-in message (KV-302)', () => {
     const bytes = new TextEncoder().encode(signed).length
     expect(fitsSealed(bytes)).toBe(true)
     expect(fitsSealed(bytes * 4)).toBe(true)
+  })
+})
+
+describe('how long a message is (review of #326)', () => {
+  const bytes = (text: string): number => new TextEncoder().encode(text).length
+  const noted = (painNote: string) => checkInMessage(shared({ answers: { painReported: true, painNote } }))
+
+  it('is one size for a deletion and a check-in, whatever either says', () => {
+    const id = '0b7e4c1a-3f52-4d0e-9a61-5c2f8e7d9b10'
+    for (const text of [deletionMessage('r-1'), deletionMessage(id), checkInMessage(shared()), noted('left hip')]) {
+      expect(bytes(text)).toBe(PADDED_TO)
+    }
+  })
+
+  it('goes up by whole steps, counted in bytes and not in characters', () => {
+    // é is one character and two bytes, the last one two characters and four.
+    for (const note of ['a'.repeat(1999), 'é'.repeat(1999), '\u{1F600}'.repeat(1000)]) {
+      const text = noted(note)
+      expect(bytes(text) % PADDED_TO).toBe(0)
+      expect(readMessage(text)).toMatchObject({ record: { answers: { painNote: note } } })
+    }
+    expect(bytes(noted('\u{1F600}'.repeat(1000)))).toBe(2 * PADDED_TO)
+  })
+
+  it('adds nothing to one that is a whole step already', () => {
+    const exact = 'x'.repeat(PADDED_TO - bytes(deletionMessage('').trimEnd()))
+    expect(deletionMessage(exact)).toBe(JSON.stringify({ kind: DELETION, id: exact }))
+    expect(bytes(deletionMessage(`${exact}x`))).toBe(2 * PADDED_TO)
+    // And a step is well inside what an envelope holds.
+    expect(4 * PADDED_TO).toBeLessThan(MAX_SIGNED_BYTES)
   })
 })
 

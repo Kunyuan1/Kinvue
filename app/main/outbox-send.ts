@@ -8,14 +8,14 @@ import {
   MAX_POST_BYTES_AT_MIN_UPLINK,
   MINUTE_MS,
 } from '@kinvue/core/sync/protocol'
-import type { CheckInDelivery, DeletedThere, DeliveryState, StuckWhy } from '../shared/sharing'
+import type { CheckInDelivery, DeletedThere, DeliveryState, OnPhones, StuckWhy } from '../shared/sharing'
 import type { ApprovedViewer, ViewerStore, ViewersStatus } from './device-viewers'
 import type { DeviceSealer } from './envelope-seal'
 import {
   deletionAt,
-  hasLapsed,
   type Kept,
   type MadeSeal,
+  mayBeThere,
   type OutboxStatus,
   type OutboxStore,
   type Stream,
@@ -144,19 +144,23 @@ export const RENEW_AFTER_MS = ENVELOPE_RETENTION_MS - 24 * 60 * MINUTE_MS
 /**
  * Whether `entry` is near enough to expiring at the relay to be sealed again: counted from
  * when its bytes were first offered, the earliest the relay can have started its time,
- * never from a repost it only held (review of #305). Not one whose text is gone, which
- * nothing can be sealed from: those bytes go again once the relay has dropped them (KV-325).
+ * never from a repost it only held (review of #305).
+ *
+ * **A deleted check-in's entry has no text to seal again** (KV-325), so from then on its bytes
+ * are posted as they are at every pass, until acknowledged (review of #326). The relay holds
+ * the same bytes once and starts no new time for them, so a post while it has them changes
+ * nothing, and the first one after it dropped them puts them back. When that is cannot be told
+ * from here: a first post whose answer was lost started the relay's time and left no mark.
  */
 const isAgeing = (entry: Kept, now: number): boolean =>
-  entry.record !== null && entry.offeredAt !== null && now - entry.offeredAt >= RENEW_AFTER_MS
+  entry.offeredAt !== null && now - entry.offeredAt >= RENEW_AFTER_MS
 
 /** Whether `entry` is to be posted this pass, given the relay's `standing`. */
 const isDue = (entry: Kept, standing: Standing, now: number): boolean =>
   entry.postedAt === null ||
   standing.highestWaiting === null ||
   entry.stream > standing.highestWaiting ||
-  isAgeing(entry, now) ||
-  hasLapsed(entry, now)
+  isAgeing(entry, now)
 
 /** Whether a store's status is one that may read as ready soon: unread, its key not saved yet, or locked. */
 const notYet = (status: OutboxStatus | ViewersStatus): boolean =>
@@ -405,10 +409,51 @@ export function deliveryOf(
   return { viewers, unreachableSince }
 }
 
+/** The viewers `personId`'s check-ins are still sent to. */
+const sentToFor = (personId: string, list: readonly ApprovedViewer[] | null): ApprovedViewer[] =>
+  (list ?? []).filter((v) => v.confirmed && v.ending === null && v.personId === personId)
+
+/**
+ * Whether what `viewers` were sent can be told. With nobody sent to there is nothing to tell,
+ * so an outbox that will not open is no doubt about them (review of #326).
+ */
+const canTell = (
+  list: readonly ApprovedViewer[] | null,
+  streams: readonly Stream[] | null,
+  viewers: readonly ApprovedViewer[],
+): boolean => list !== null && (streams !== null || viewers.length === 0)
+
+const streamFor = (streams: readonly Stream[] | null, v: ApprovedViewer): Stream | undefined =>
+  streams?.find((s) => s.shareId === v.shareId && s.viewer === v.viewer.key)
+
+/**
+ * Whose phones may have any of the check-ins `ids` (review of #326): what a deletion is about
+ * to reach, said before it is made. Not a viewer whose history begins after all of them, nor
+ * one none of them was ever offered for: those are taken out, and their phone never knows.
+ */
+export function onPhones(
+  personId: string,
+  ids: readonly string[],
+  list: readonly ApprovedViewer[] | null,
+  streams: readonly Stream[] | null,
+): OnPhones {
+  const viewers = sentToFor(personId, list)
+  const names = viewers
+    .filter((v) => {
+      const stream = streamFor(streams, v)
+      return stream !== undefined && ids.some((id) => {
+        const number = stream.given.indexOf(id) + 1
+        return number > 0 && mayBeThere(stream, number)
+      })
+    })
+    .map((v) => v.name)
+  return { known: canTell(list, streams, viewers), names }
+}
+
 /**
  * Which phones have deleted `personId`'s deleted check-ins (KV-325), from the list and the
- * outbox alone, as `deliveryOf`. One line for each viewer still sent to, whether or not
- * there is anything to delete, so a deletion can say beforehand whose phones it reaches.
+ * outbox alone, as `deliveryOf`. One for each viewer still sent to, whether or not there is
+ * anything to delete.
  *
  * `ids` are the check-ins deleted here. Counted from them and not from the deletions given,
  * so one deleted a moment ago, which no pass has seen yet, is never said to be done. One
@@ -421,26 +466,19 @@ export function deletedThere(
   streams: readonly Stream[] | null,
   sending: SendingNow,
 ): DeletedThere {
-  const viewers = (list ?? [])
-    .filter((v) => v.confirmed && v.ending === null && v.personId === personId)
-    .map((v) => {
-      const stream = streams?.find((s) => s.shareId === v.shareId && s.viewer === v.viewer.key)
-      let done = 0
-      let waiting = 0
-      for (const id of stream === undefined ? [] : ids) {
-        const number = stream!.given.indexOf(id) + 1
-        if (number === 0) continue
-        const said = deletionAt(stream!, id)
-        if (said !== null && said <= stream!.acknowledged) done += 1
-        else if (
-          said !== null ||
-          number <= stream!.acknowledged ||
-          stream!.entries.some((e) => e.stream === number && e.offered)
-        ) {
-          waiting += 1
-        }
-      }
-      return { shareId: v.shareId, name: v.name, done, waiting, stuck: sending.stuck[v.shareId] ?? null }
-    })
-  return { known: list !== null && streams !== null, deletions: ids.length, viewers }
+  const sentTo = sentToFor(personId, list)
+  const viewers = sentTo.map((v) => {
+    const stream = streamFor(streams, v)
+    let done = 0
+    let waiting = 0
+    for (const id of stream === undefined ? [] : ids) {
+      const number = stream!.given.indexOf(id) + 1
+      if (number === 0) continue
+      const said = deletionAt(stream!, id)
+      if (said !== null && said <= stream!.acknowledged) done += 1
+      else if (said !== null || mayBeThere(stream!, number)) waiting += 1
+    }
+    return { shareId: v.shareId, name: v.name, done, waiting, stuck: sending.stuck[v.shareId] ?? null }
+  })
+  return { known: canTell(list, streams, sentTo), deletions: ids.length, viewers }
 }

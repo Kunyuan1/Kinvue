@@ -6,7 +6,7 @@ import { FIRST_LINK, MAX_SIGNED_BYTES } from '@kinvue/core/sync/envelope'
 import type { TrustCipher } from '../main/cipher'
 import { deletionMessage } from '@kinvue/core/sync/message'
 import { linkOf } from '../main/envelope-seal'
-import { createOutboxStore, deletionAt, LAPSED_AFTER_MS, type Stream } from '../main/outbox'
+import { createOutboxStore, deletionAt, type Stream } from '../main/outbox'
 
 /**
  * The outbox's streams (KV-302), with a stand-in for the operating system's cipher, as
@@ -642,17 +642,6 @@ describe('following a check-in offered already with its deletion (KV-325)', () =
     expect(await store.withdraw(ANA.shareId, ['b'])).toBe(2)
     expect(now().given).toEqual(['a', 'c'])
     checkChain(now())
-  })
-
-  it('counts a textless entry as offered again only once the relay has dropped it', async () => {
-    const { store, now } = await sent(['a', 'b'], 2)
-    await store.followDeleted(ANA.shareId, ['a'])
-    await store.offering(ANA.shareId, [1, 2], 1000 + LAPSED_AFTER_MS - 1)
-    expect(now().entries[0]).toMatchObject({ offeredAt: 1000, postedAt: 1000 })
-    await store.offering(ANA.shareId, [1, 2], 1000 + LAPSED_AFTER_MS)
-    expect(now().entries[0]).toMatchObject({ offeredAt: 1000 + LAPSED_AFTER_MS, postedAt: null, sealed: 'AAAA' })
-    // One with its text is sealed anew instead, and its times are not moved by an offer.
-    expect(now().entries[1]).toMatchObject({ offeredAt: 1000, postedAt: 1000 })
   })
 
   it('refuses a stream whose textless entry is not a deleted check-in that can still be posted', async () => {
