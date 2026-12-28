@@ -66,6 +66,12 @@ export const ROUTES = {
   envelopes: '/v1/envelopes',
   /** POST by a viewer: everything up to a stream number may go. */
   ack: '/v1/ack',
+  /**
+   * GET by a viewer: that they are one. An ended one is told `ENDED`, as on any route, and a
+   * key nobody enrolled is refused. Hands nothing over, so it is not in the times each
+   * viewer fetched (KV-311): a phone asks it before its caregiver has compared the code.
+   */
+  standing: '/v1/standing',
   /** GET by the check-in device: when each viewer fetched. */
   deliveries: '/v1/deliveries',
   /** DELETE by the check-in device, followed by the viewer's key: sharing ends. */
@@ -323,6 +329,9 @@ export interface Deliveries {
 export const ENDED = { status: 'ended' } as const
 export type Ended = typeof ENDED
 
+/** GET /v1/standing's answer to a viewer. */
+export const STANDING = { status: 'viewer' } as const
+
 /** How the relay refuses a request: a status, and this body. */
 export interface Refused {
   error: string
@@ -348,8 +357,6 @@ export const REFUSED = {
   joinedAlready: 'someone joined it already',
   /** 404 at a pairing that ended in the last `PAIRING_TTL_MS`: not counted as a guess. */
   pairingClosed: 'that pairing has closed',
-  /** 403: a viewer the relay knows, at a route that is the check-in device's. */
-  forDevice: 'for the check-in device',
 } as const
 
 /**

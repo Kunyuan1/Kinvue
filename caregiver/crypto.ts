@@ -63,11 +63,18 @@ export const newSecrets = async (): Promise<Secrets> => ({
 /** The public keys the secrets make: what the relay and the check-in device know it by. */
 export async function publicKeys(secrets: Secrets): Promise<Keys> {
   const lib = await ready()
-  const pair = lib.crypto_sign_seed_keypair(decode(secrets.signSeed))
-  lib.memzero(pair.privateKey)
-  return {
-    key: encode(pair.publicKey),
-    receiveKey: encode(lib.crypto_scalarmult_base(decode(secrets.receiveSecret))),
+  const seed = decode(secrets.signSeed)
+  const secret = decode(secrets.receiveSecret)
+  try {
+    const pair = lib.crypto_sign_seed_keypair(seed)
+    lib.memzero(pair.privateKey)
+    return {
+      key: encode(pair.publicKey),
+      receiveKey: encode(lib.crypto_scalarmult_base(secret)),
+    }
+  } finally {
+    lib.memzero(seed)
+    lib.memzero(secret)
   }
 }
 
@@ -77,7 +84,9 @@ export async function publicKeys(secrets: Secrets): Promise<Keys> {
  */
 export async function signRequest(secrets: Secrets, request: SignedRequest): Promise<string> {
   const lib = await ready()
-  const pair = lib.crypto_sign_seed_keypair(decode(secrets.signSeed))
+  const seed = decode(secrets.signSeed)
+  const pair = lib.crypto_sign_seed_keypair(seed)
+  lib.memzero(seed)
   try {
     return encode(lib.crypto_sign_detached(utf8(requestBytes(request)), pair.privateKey))
   } finally {
@@ -103,6 +112,43 @@ export async function signatureHolds(key: string, signed: string, signature: str
     return lib.crypto_sign_verify_detached(decode(signature), utf8(signed), decode(key))
   } catch {
     return false
+  }
+}
+
+/**
+ * `text` sealed under `key` (32 bytes, base64url), for this phone's own storage: libsodium's
+ * secretbox, with a fresh nonce in front. Without the key it is noise, and a changed byte
+ * does not open.
+ */
+export async function sealForStorage(key: string, text: string): Promise<string> {
+  const lib = await ready()
+  const nonce = crypto.getRandomValues(new Uint8Array(lib.crypto_secretbox_NONCEBYTES))
+  const secret = decode(key)
+  try {
+    const box = lib.crypto_secretbox_easy(utf8(text), nonce, secret)
+    const sealed = new Uint8Array(nonce.length + box.length)
+    sealed.set(nonce)
+    sealed.set(box, nonce.length)
+    return encode(sealed)
+  } finally {
+    lib.memzero(secret)
+  }
+}
+
+/** The text `sealForStorage` sealed under `key`, or null when it is not that. */
+export async function openFromStorage(key: string, sealed: string): Promise<string | null> {
+  const lib = await ready()
+  const secret = decode(key)
+  try {
+    const bytes = decode(sealed)
+    const nonce = bytes.subarray(0, lib.crypto_secretbox_NONCEBYTES)
+    const box = bytes.subarray(lib.crypto_secretbox_NONCEBYTES)
+    const text = lib.crypto_secretbox_open_easy(box, nonce, secret)
+    return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(text)
+  } catch {
+    return null
+  } finally {
+    lib.memzero(secret)
   }
 }
 

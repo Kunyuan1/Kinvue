@@ -2,6 +2,7 @@
 // version numbers do not match and should not be made to: asking for
 // `@eslint/js` at `eslint`'s version fails to install when that release does
 // not exist (KV-134).
+import { builtinModules } from 'node:module'
 import { dirname, resolve } from 'node:path'
 import js from '@eslint/js'
 import tseslint from 'typescript-eslint'
@@ -388,7 +389,9 @@ export default tseslint.config(
                 'dependency its package.json declares.',
             },
             {
-              group: ['node:*'],
+              // By either spelling: `crypto` is `node:crypto` too (review of #316). Anchored,
+              // since an unanchored `events` would also refuse a file of that name here.
+              regex: `^(node:.*|(${builtinModules.join('|')})(/.*)?)$`,
               message:
                 'caregiver/ must not import a Node module: it runs in a phone’s webview, where there ' +
                 'is none. Take it from the web platform, or through the shell (#179).',

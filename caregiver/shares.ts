@@ -9,7 +9,9 @@ import { relayAddress } from './relay-client'
  * covered them, and this phone's own secrets for it.
  *
  * **One item in the phone's secure storage**, so a share and its keys are kept, or ended,
- * in one write: there is no moment when the app holds one without the other. The device's
+ * in one write: there is no moment when the app holds one without the other. The key its
+ * check-ins are sealed under goes in that write too, so once a share has ended no copy of
+ * their file can be read, one in a backup of the phone included (T12). The device's
  * keys are public, and are here because everything shown rests on them: they are what a
  * forged check-in is refused by (T13).
  */
@@ -24,6 +26,11 @@ export interface LiveShare {
   /** The check-in device's keys, from the pairing whose code the caregiver compared. */
   device: Keys
   secrets: Secrets
+  /**
+   * What this share's check-ins are sealed under in the app's files (`check-ins.ts`). Kept
+   * here and nowhere else, so ending the share is what makes them unreadable.
+   */
+  filesKey: string
 }
 
 /**
@@ -66,14 +73,16 @@ export const isShareId = (value: unknown): value is string =>
 function shareOf(value: unknown): Share {
   const unreadable = (why: string): Error => new UnreadableKeptError(WHAT, why)
   if (!isObject(value) || !isShareId(value.id)) throw unreadable('an entry has no id')
-  const { id, ended, address, device, secrets } = value
+  const { id, ended, address, device, secrets, filesKey } = value
   if (ended === true) return { id, ended }
   if (ended !== false) throw unreadable('an entry does not say whether it ended')
   if (typeof address !== 'string' || 'problem' in relayAddress(address)) {
     throw unreadable('an entry has no relay')
   }
-  if (!isKeys(device) || !isSecrets(secrets)) throw unreadable('an entry has no keys')
-  return { id, ended, address, device, secrets }
+  if (!isKeys(device) || !isSecrets(secrets) || !isPairingValue(filesKey)) {
+    throw unreadable('an entry has no keys')
+  }
+  return { id, ended, address, device, secrets, filesKey }
 }
 
 export function createShareStore(secrets: Keeping): ShareStore {

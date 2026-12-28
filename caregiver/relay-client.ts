@@ -11,6 +11,7 @@ import {
   REFUSED,
   type Reveal,
   ROUTES,
+  STANDING,
 } from '@kinvue/core/sync/protocol'
 import { freshNonce, publicKeys, type Secrets, sha256Hex, signRequest } from './crypto'
 
@@ -52,9 +53,7 @@ export interface ViewerRelay {
   ack(through: number): Promise<RelayAnswer | null>
   /**
    * What the relay takes this phone for, asked without fetching anything, so it leaves no
-   * time in the person's list of when each phone fetched (KV-311). Asked at a route that is
-   * the check-in device's: a viewer is refused there as a viewer, and one whose sharing ended
-   * is told so on any route (KV-31).
+   * time in the person's list of when each phone fetched (KV-311).
    */
   standing(): Promise<Standing>
 }
@@ -229,9 +228,10 @@ export function createViewerRelay(options: {
       return request('POST', ROUTES.ack, MAX_SMALL_ANSWER_BYTES, body)
     },
     standing: async () => {
-      const answer = await request('GET', ROUTES.deliveries, MAX_SMALL_ANSWER_BYTES)
+      const answer = await request('GET', ROUTES.standing, MAX_SMALL_ANSWER_BYTES)
       if (answer === null) return 'unknown'
-      if (isRefusal(answer, 403, 'forDevice')) return 'viewer'
+      const { status, body } = answer
+      if (status === 200 && isObject(body) && body.status === STANDING.status) return 'viewer'
       if (isRefusal(answer, 401, 'notEnrolled')) return 'not-enrolled'
       return saysEnded(answer) ? 'ended' : 'unknown'
     },

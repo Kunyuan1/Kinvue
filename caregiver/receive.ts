@@ -1,5 +1,5 @@
-import { isObject, isSealed, isStream, type Waiting } from '@kinvue/core/sync/protocol'
-import type { CheckInStore, Held, Trouble } from './check-ins'
+import { isObject, isSealed, isStream, type Waiting as AtRelay } from '@kinvue/core/sync/protocol'
+import { type CheckInStore, type Held, type Trouble, whoseOf } from './check-ins'
 import { openEnvelope, publicKeys, sha256Hex } from './crypto'
 import { isRefusal, saysEnded, type ViewerRelay } from './relay-client'
 import type { LiveShare } from './shares'
@@ -36,10 +36,21 @@ export type Received =
   | { kind: 'refused'; status: number }
   /**
    * The relay handed over what waits. `added` are new here; `trouble` is what stopped it,
-   * or stopped the last one that brought anything; `acknowledged` is false when the relay
-   * still has to be told what is held.
+   * or one before it that nothing since has put right.
    */
-  | { kind: 'received'; added: number; trouble: Trouble | null; acknowledged: boolean }
+  | { kind: 'received'; added: number; trouble: Trouble | null; ack: Acked }
+
+/** Whether the relay knows what this phone holds, so the check-in device can let it go. */
+export type Acked =
+  /** It does. */
+  | 'done'
+  /** Not yet: no answer came, or what is held is past what stopped the delivery. Asked again next time. */
+  | 'owed'
+  /** It answered, and would not take it: a gap at the relay, which waiting does not mend. */
+  | 'refused'
+
+/** What waits, as this phone uses it. When it was posted is the relay's word, and nothing here's. */
+type Waiting = Pick<AtRelay, 'stream' | 'sealed'>
 
 /** GET /v1/envelopes's answer, lowest number first, or null when it is not one, read whole. */
 function mailboxOf(body: unknown): Waiting[] | null {
@@ -47,7 +58,7 @@ function mailboxOf(body: unknown): Waiting[] | null {
   const waiting: Waiting[] = []
   for (const w of body.envelopes as unknown[]) {
     if (!isObject(w) || !isStream(w.stream) || !isSealed(w.sealed)) return null
-    waiting.push({ stream: w.stream, sealed: w.sealed, postedAt: Number(w.postedAt) })
+    waiting.push({ stream: w.stream, sealed: w.sealed })
   }
   return waiting.sort((a, b) => a.stream - b.stream)
 }
@@ -94,10 +105,10 @@ export async function receiveOnce(steps: {
   // First, so a file that will not open stops here with nothing fetched: fetched and not
   // kept, a delivery would be in the person's list of them and nowhere on this phone. But a
   // file nobody can read is still a copy, so it goes if sharing has ended (T12).
-  const { key } = await publicKeys(share.secrets)
+  const whose = await whoseOf(share)
   let held: Held
   try {
-    held = await store.load({ share: share.id, viewer: key, device: share.device.key })
+    held = await store.load(whose)
   } catch (err) {
     if ((await relay.standing()) === 'ended') return { kind: 'ended' }
     throw err
@@ -112,24 +123,30 @@ export async function receiveOnce(steps: {
   if (waiting === null) return { kind: 'refused', status: answer.status }
   // Nothing waits, which says nothing about what stopped the last one.
   if (waiting.length === 0) {
-    return { kind: 'received', added: 0, trouble: held.trouble, acknowledged: true }
+    return { kind: 'received', added: 0, trouble: held.trouble, ack: 'done' }
   }
 
   const now = await take(share, held, waiting)
   const added = now.envelopes.length - held.envelopes.length
-  const { trouble } = now
-  const same =
-    trouble?.stream === held.trouble?.stream && trouble?.what === held.trouble?.what
-  if (added > 0 || !same) await store.save(share.id, now)
+  // What stopped an earlier one stands until something new is taken or the envelope it names
+  // checks: copies of others already held say nothing about it, and a relay that could clear
+  // the record that way could hide what it had tried (review of #316).
+  const before = held.trouble
+  const mended = before === null || added > 0 || waiting.some((w) => w.stream === before.stream)
+  const trouble = now.trouble ?? (mended ? null : before)
+  const same = trouble?.stream === before?.stream && trouble?.what === before?.what
+  if (added > 0 || !same) await store.save(whose, { ...now, trouble })
 
   // Up to the last one held, and never past one that failed: a changed copy of one already
   // held stays at the relay, to be seen again, rather than being cleared by saying we have it.
   const through = Math.min(now.envelopes.length, (trouble?.stream ?? Infinity) - 1)
   const all = through === now.envelopes.length
   if (!waiting.some((w) => w.stream <= through)) {
-    return { kind: 'received', added, trouble, acknowledged: all }
+    return { kind: 'received', added, trouble, ack: all ? 'done' : 'owed' }
   }
   const acked = await relay.ack(through)
   if (acked !== null && saysEnded(acked)) return { kind: 'ended' }
-  return { kind: 'received', added, trouble, acknowledged: all && acked?.status === 204 }
+  const refused = acked !== null && acked.status !== 204 && acked.status < 500
+  const ack = refused ? 'refused' : all && acked?.status === 204 ? 'done' : 'owed'
+  return { kind: 'received', added, trouble, ack }
 }

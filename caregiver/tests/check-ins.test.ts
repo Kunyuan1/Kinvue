@@ -3,7 +3,7 @@ import { type SharedRecord, toShared } from '@kinvue/core/share'
 import { checkInMessage } from '@kinvue/core/sync/message'
 import { shownIn } from '../check-ins'
 import { NewerKeptError, readKept, UnreadableKeptError } from '../keeping'
-import { newSecrets, publicKeys } from '../crypto'
+import { newSecrets, publicKeys, random32 } from '../crypto'
 import { createShareStore, type LiveShare } from '../shares'
 import { deviceKeys, history, memory } from './helpers'
 
@@ -60,6 +60,7 @@ const live = async (id = ID): Promise<LiveShare> => ({
   address: 'https://relay.example',
   device: (await deviceKeys()).keys,
   secrets: await newSecrets(),
+  filesKey: await random32(),
 })
 
 describe('the list of shares', () => {
@@ -88,6 +89,7 @@ describe('the list of shares', () => {
     expect(await store.list()).toEqual([{ id: first.id, ended: true }, second])
     expect(secrets.kept.get('shares')).not.toContain(first.secrets.signSeed)
     expect(secrets.kept.get('shares')).not.toContain(first.device.key)
+    expect(secrets.kept.get('shares')).not.toContain(first.filesKey)
   })
 
   it.each<[string, (s: LiveShare) => unknown]>([
@@ -95,6 +97,7 @@ describe('the list of shares', () => {
     ['no word on whether it ended', (s) => ({ ...s, ended: undefined })],
     ['a relay in the clear', (s) => ({ ...s, address: 'http://relay.example' })],
     ['a device key that is not one', (s) => ({ ...s, device: { ...s.device, key: 'x' } })],
+    ['no key for its check-ins', (s) => ({ ...s, filesKey: undefined })],
     ['a secret that is not one', (s) => ({ ...s, secrets: { ...s.secrets, signSeed: 'x' } })],
   ])('is refused whole over an entry with %s, and never written over', async (_what, change) => {
     const secrets = memory()

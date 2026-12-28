@@ -29,6 +29,7 @@ import {
   REFUSED,
   REQUEST_WINDOW_MS,
   ROUTES,
+  STANDING,
   type Ack,
   type DeviceValue,
   type Enrol,
@@ -687,7 +688,7 @@ export function createRelayServer({
 
   const only = (role: Role, wanted: Role): void => {
     if (role === wanted) return
-    throw new Refusal(403, wanted === 'device' ? REFUSED.forDevice : 'for a viewer')
+    throw new Refusal(403, wanted === 'device' ? 'for the check-in device' : 'for a viewer')
   }
 
   async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
@@ -819,6 +820,11 @@ export function createRelayServer({
       const acked = await store.ack(key, (value as Ack).through, at)
       if (acked.kind === 'gap') throw new Refusal(422, `stream ${acked.missing} not held here`)
       send(res, 204)
+      return
+    }
+    if (path === ROUTES.standing && req.method === 'GET') {
+      only(role, 'viewer')
+      send(res, 200, STANDING)
       return
     }
     if (path === ROUTES.deliveries && req.method === 'GET') {

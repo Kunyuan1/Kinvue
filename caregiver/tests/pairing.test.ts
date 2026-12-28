@@ -91,6 +91,9 @@ describe('pairing with the check-in device (KV-315)', () => {
     if (share === undefined || share.ended) throw new Error('no share')
     expect(approved).toEqual({ step: 'confirmed', viewer: await publicKeys(share.secrets) })
     expect([...p.kept.secrets.kept.keys()]).toEqual(['shares'])
+    // Its check-ins are sealed under a key made for that, never one of the phone's others.
+    expect(Object.values(share.secrets)).not.toContain(share.filesKey)
+    expect(Object.values(await publicKeys(share.secrets))).not.toContain(share.filesKey)
   })
 
   it('is not paired by the person’s yes alone: the caregiver compares too', async () => {
@@ -178,6 +181,74 @@ describe('pairing with the check-in device (KV-315)', () => {
   })
 })
 
+describe('a reveal whose answer was lost (review of #316)', () => {
+  /** The relay took the reveal, this phone was not told, and the device has its code. */
+  async function lostReveal() {
+    const meddle = { with: (() => undefined) as Meddle }
+    const p = aPhone(meddle)
+    await p.pairing.start(home.base, await opened())
+    await home.pairing.poll()
+    meddle.with = (path, through) => (path.endsWith('/reveal') ? through().then(lost) : undefined)
+    expect((await p.pairing.poll()).step).toBe('joining')
+    expect((await home.pairing.poll()).step).toBe('code')
+    meddle.with = () => undefined
+    return p
+  }
+
+  it.each([
+    ['the relay says the pairing closed', 0],
+    ['its time ran out', PAIRING_TTL_MS],
+  ])('still shows the code when %s, if the person has approved it', async (_how, later) => {
+    const p = await lostReveal()
+    const { code } = home.pairing.state() as { code: string }
+    await home.pairing.confirm()
+    home.clock.at += later
+    expect(await p.pairing.poll()).toMatchObject({ step: 'code', code })
+    expect((await p.pairing.compared(true)).step).toBe('paired')
+  })
+
+  it('closes when it was not approved, saying what to do if it was', async () => {
+    const p = await lostReveal()
+    home.clock.at += PAIRING_TTL_MS
+    const state = await p.pairing.poll()
+    expect(reason(state)).toBe('not-approved')
+    expect((state as { words: string }).words).toContain('ask them to remove it')
+  })
+
+  it.each([
+    ['this phone’s clock', () => json(401, { error: 'clock' })],
+    ['too many tries', () => json(429, { error: 'too many' })],
+  ])('is sent again after a refusal for %s, which says nothing of the first', async (_why, no) => {
+    const meddle = { with: (() => undefined) as Meddle }
+    const p = aPhone(meddle)
+    await p.pairing.start(home.base, await opened())
+    await home.pairing.poll()
+    meddle.with = (path, through) => (path.endsWith('/reveal') ? through().then(lost) : undefined)
+    await p.pairing.poll()
+    await home.pairing.poll()
+    await home.pairing.confirm()
+    meddle.with = (path) => (path.endsWith('/reveal') ? no() : undefined)
+    expect((await p.pairing.poll()).step).toBe('joining')
+    meddle.with = () => undefined
+    expect((await p.pairing.poll()).step).toBe('code')
+  })
+
+  it('waits when the relay cannot say', async () => {
+    const down = await lostReveal()
+    await home.pairing.confirm()
+    const kept = down.kept.secrets.kept.get('pairing')
+    const cut = createViewerPairing({
+      secrets: down.kept.secrets,
+      shares: down.shares,
+      now: () => home.clock.at + PAIRING_TTL_MS,
+      fetch: lost,
+    })
+    expect((await cut.poll()).step).toBe('joining')
+    expect(JSON.parse(kept ?? '')).toMatchObject({ revealed: false })
+    expect((await down.pairing.poll()).step).toBe('code')
+  })
+})
+
 describe('a pairing that ends without this phone', () => {
   it('says not to approve when someone else joined first (T18), and does not ask again', async () => {
     const id = await opened()
@@ -237,7 +308,7 @@ describe('a pairing that ends without this phone', () => {
     const asked = p.paths.length
     expect(reason(await p.pairing.poll())).toBe('not-approved')
     // The pairing itself is not asked about: past its time the relay would count that (T19).
-    expect(p.paths.slice(asked)).toEqual(['/v1/deliveries'])
+    expect(p.paths.slice(asked)).toEqual(['/v1/standing'])
   })
 
   it('is still paired when the approval came in the last moment and this phone asks later', async () => {
@@ -266,7 +337,7 @@ describe('a pairing that ends without this phone', () => {
     await p.pairing.compared(true)
     await home.pairing.confirm()
     for (const answer of [lost, () => json(500, {}), () => json(401, { error: 'outside the time window' }), () => json(403, {})]) {
-      down.with = (path) => (path === '/v1/deliveries' ? answer() : undefined)
+      down.with = (path) => (path === '/v1/standing' ? answer() : undefined)
       expect((await p.pairing.poll()).step).toBe('matched')
     }
     down.with = () => undefined
@@ -394,9 +465,15 @@ describe('starting', () => {
   ])('can stop a kept pairing that is %s, so the next can start', async (_what, text) => {
     const p = aPhone()
     p.kept.secrets.kept.set('pairing', text)
-    await expect(p.pairing.poll()).rejects.toThrow()
+    const id = await opened()
+    // Said, not thrown, so a screen has something to show and a way on (review of #316).
+    const said = { step: 'unreadable', words: expect.stringContaining('Stop it') }
+    expect(await p.pairing.state()).toEqual(said)
+    expect(await p.pairing.poll()).toEqual(said)
+    expect(await p.pairing.start(home.base, id)).toEqual({ ok: false, words: said.words })
+    expect(p.kept.secrets.kept.get('pairing')).toBe(text)
     expect(reason(await p.pairing.cancel())).toBe('cancelled')
-    expect(await p.pairing.start(home.base, await opened())).toMatchObject({ ok: true })
+    expect(await p.pairing.start(home.base, id)).toMatchObject({ ok: true })
   })
 
   it('does not let a pairing go because the phone’s storage could not be read', async () => {
@@ -407,13 +484,14 @@ describe('starting', () => {
       throw new Error('locked')
     }
     await expect(p.pairing.cancel()).rejects.toThrow('locked')
+    await expect(p.pairing.state()).rejects.toThrow('locked')
     p.kept.secrets.read = read
     expect((await p.pairing.state()).step).toBe('code')
   })
 })
 
 describe('what the relay takes a phone for', () => {
-  it('is read off a route of the device’s, before, while and after it is a viewer', async () => {
+  it('is asked at a route of its own, before, while and after it is a viewer', async () => {
     const secrets = await newSecrets()
     const relay = createViewerRelay({ address: home.base, secrets, now: () => home.clock.at })
     expect(await relay.standing()).toBe('not-enrolled')

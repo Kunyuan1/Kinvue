@@ -81,6 +81,8 @@ export type PairingState =
   /** Both have: the share is kept, under this id. */
   | { step: 'paired'; share: string }
   | { step: 'closed'; reason: ClosedReason; words: string }
+  /** One is kept that this app cannot read. `cancel` lets it go. */
+  | { step: 'unreadable'; words: string }
 
 export type Started = { ok: true; state: PairingState } | { ok: false; words: string }
 
@@ -90,7 +92,7 @@ export interface ViewerPairing {
   start(address: string, pairing: string): Promise<Started>
   /** Asks the relay and moves on. */
   poll(): Promise<PairingState>
-  /** The caregiver's answer to the comparison. Refused unless a code is shown. */
+  /** The caregiver's answer to the comparison. Throws unless a code is shown. */
   compared(same: boolean): Promise<PairingState>
   /** The caregiver stops. */
   cancel(): Promise<PairingState>
@@ -127,7 +129,8 @@ export function closedWords(reason: ClosedReason): string {
     case 'not-approved':
       return (
         'The pairing ended without this phone being approved, so it receives nothing. If the ' +
-        `codes matched and they meant to approve it: ${ASK_AGAIN.charAt(0).toLowerCase()}${ASK_AGAIN.slice(1)}`
+        `codes matched and they meant to approve it: ${ASK_AGAIN.charAt(0).toLowerCase()}${ASK_AGAIN.slice(1)} ` +
+        IF_APPROVED
       )
     case 'unreachable':
       return 'The relay did not answer. Check its address, and that this phone is online, then start again.'
@@ -187,6 +190,13 @@ interface Held {
   /** Whether the relay has this phone as a viewer: the person approved it. */
   approved: boolean
 }
+
+const UNREADABLE = {
+  step: 'unreadable',
+  words:
+    'This phone has a pairing open that this version of the app cannot read. Stop it, then ' +
+    `pair again. ${IF_APPROVED}`,
+} as const
 
 const NAME = 'pairing'
 export const PAIRING_VERSION = 1
@@ -256,6 +266,13 @@ export function createViewerPairing(options: {
     return kept === null ? null : heldOf(kept)
   }
 
+  /** What is kept, or `unreadable`: it is there, and storage that fails is still thrown. */
+  const loadOrSay = (): Promise<Held | null | 'unreadable'> =>
+    load().catch((err: unknown) => {
+      if (err instanceof UnreadableKeptError || err instanceof NewerKeptError) return 'unreadable'
+      throw err
+    })
+
   /** Kept as it now stands, before anything that rests on it is sent. */
   const keep = async (h: Held): Promise<Held> => {
     await keeping.write(NAME, JSON.stringify({ version: PAIRING_VERSION, ...h }))
@@ -283,6 +300,7 @@ export function createViewerPairing(options: {
       address: h.address,
       device: h.device as Keys,
       secrets: h.secrets,
+      filesKey: await random32(),
     })
     await keeping.remove(NAME)
     last = { step: 'paired', share: h.share }
@@ -307,18 +325,38 @@ export function createViewerPairing(options: {
   const relayOf = (h: Held): ViewerRelay =>
     createViewerRelay({ address: h.address, secrets: h.secrets, fetch: options.fetch, now })
 
+  /**
+   * The pairing is over, and this phone had a code: whether the person approved it is asked
+   * (`standing`, so nothing is fetched by a phone whose caregiver has yet to compare), and
+   * nothing but "not enrolled" or "ended" drops its keys. Any other answer is waited through:
+   * dropped on a guess, the device would keep a viewer that can open nothing it is sent.
+   */
+  const afterwards = async (h: Held, relay: ViewerRelay): Promise<PairingState> => {
+    const standing = await relay.standing()
+    // Approved, so the reveal landed, whether or not this phone was told.
+    if (standing === 'viewer') return settled(await keep({ ...h, revealed: true, approved: true }))
+    // Approved and removed again before this phone asked, or never approved.
+    if (standing !== 'unknown') return closed('not-approved')
+    return stateOf(h)
+  }
+
   const reveal = async (h: Held, relay: ViewerRelay): Promise<PairingState> => {
     const answer = await relay.reveal(h.pairing, h.value)
     // It may have landed: sent again next time, as the relay takes the same value again.
     if (unanswered(answer)) return stateOf(h)
-    if (answer.status !== 204) return closed(refusalOf(answer))
-    return stateOf(await keep({ ...h, revealed: true }))
+    if (answer.status === 204) return stateOf(await keep({ ...h, revealed: true }))
+    // Over, and an earlier one may have landed with its answer lost (review of #316).
+    if (answer.status === 404) return afterwards(await keep({ ...h, over: true }), relay)
+    // Refused for this phone's clock or its network, not for what it sent: the same holds.
+    if (answer.status === 401 || answer.status === 429) return stateOf(h)
+    return closed(refusalOf(answer))
   }
 
   const joinStep = async (h: Held): Promise<PairingState> => {
-    if (outOfTime(h)) return closed(h.heard ? 'ended' : 'unreachable')
     const relay = relayOf(h)
-    if (h.code !== null) return reveal(h, relay)
+    // With a code, this phone may have revealed and been approved without hearing of either.
+    if (h.code !== null) return h.over || outOfTime(h) ? afterwards(h, relay) : reveal(h, relay)
+    if (outOfTime(h)) return closed(h.heard ? 'ended' : 'unreachable')
     const own = await publicKeys(h.secrets)
     const commitment = await sha256Hex(
       commitmentInput({ pairing: h.pairing, viewer: own, value: h.value }),
@@ -343,11 +381,7 @@ export function createViewerPairing(options: {
 
   /**
    * After the reveal. The relay takes the same reveal again while the pairing is open, so
-   * that is how it is asked; once it is over, what the relay takes this phone for says whether
-   * it was approved (`standing`, so nothing is fetched by a phone whose caregiver has yet to
-   * compare), and nothing but "not enrolled" or "ended" ends the pairing here. Any other answer is
-   * waited through: the person may have approved this phone, and its keys are not dropped on
-   * a guess.
+   * that is how it is asked; once it is over, or out of time, `afterwards` says.
    */
   const codeStep = async (h: Held): Promise<PairingState> => {
     if (h.approved) return settled(h)
@@ -358,17 +392,14 @@ export function createViewerPairing(options: {
       if (answer?.status !== 404) return stateOf(at)
       at = await keep({ ...at, over: true })
     }
-    const standing = await relay.standing()
-    if (standing === 'viewer') return settled(await keep({ ...at, approved: true }))
-    // Approved and removed again before this phone asked, or never approved.
-    if (standing !== 'unknown') return closed('not-approved')
-    return stateOf(at)
+    return afterwards(at, relay)
   }
 
   return {
     state: () =>
       exclusive(async () => {
-        const h = await load()
+        const h = await loadOrSay()
+        if (h === 'unreadable') return UNREADABLE
         return h === null ? last : stateOf(h)
       }),
 
@@ -383,7 +414,9 @@ export function createViewerPairing(options: {
             words: 'That is not a pairing’s name. It is the ten letters and digits the check-in computer shows.',
           }
         }
-        if ((await load()) !== null) {
+        const open = await loadOrSay()
+        if (open === 'unreadable') return { ok: false, words: UNREADABLE.words }
+        if (open !== null) {
           return { ok: false, words: 'A pairing is open on this phone already. Finish or stop it first.' }
         }
         const h = await keep({
@@ -406,7 +439,8 @@ export function createViewerPairing(options: {
 
     poll: () =>
       exclusive(async () => {
-        const h = await load()
+        const h = await loadOrSay()
+        if (h === 'unreadable') return UNREADABLE
         if (h === null) return last
         return h.revealed ? codeStep(h) : joinStep(h)
       }),
@@ -423,14 +457,7 @@ export function createViewerPairing(options: {
       exclusive(async () => {
         // One this app cannot read is let go too: it is minutes old, and kept it would stop
         // every pairing after it.
-        const open = await load().then(
-          (h) => h !== null,
-          (err: unknown) => {
-            if (err instanceof UnreadableKeptError || err instanceof NewerKeptError) return true
-            throw err
-          },
-        )
-        return open ? closed('cancelled') : last
+        return (await loadOrSay()) === null ? last : closed('cancelled')
       }),
   }
 }

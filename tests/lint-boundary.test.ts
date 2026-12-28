@@ -241,6 +241,8 @@ const CAREGIVER_ONLY: Probe[] = [
   ['a Node module', "import { createHash } from 'node:crypto'", 'must not import a Node module'],
   ['a Node type', "import type { Server } from 'node:http'", 'must not import a Node module'],
   ['a Node subpath', "import { readFile } from 'node:fs/promises'", 'must not import a Node module'],
+  ['a Node module by its bare name', "import { randomBytes } from 'crypto'", 'must not import a Node module'],
+  ['a bare Node subpath', "import { readFile } from 'fs/promises'", 'must not import a Node module'],
   ['relay/ by a relative path', "import { hashOf } from '../relay/keys'", 'must not import from relay/'],
   ['the relay by its package', "import { hashOf } from '@kinvue/relay/keys'", 'must not import from relay/'],
 ]
@@ -260,6 +262,7 @@ describe('the caregiver/ import guard (KV-315)', () => {
       "import { ROUTES } from '@kinvue/core/sync/protocol'",
       "import sodium from 'libsodium-wrappers'",
       "import { publicKeys } from './crypto'",
+      "import { x } from './screens/events'",
       "import { useState } from 'react'",
     ]) {
       expect(await guard(source, IN_CAREGIVER), source).toEqual([])

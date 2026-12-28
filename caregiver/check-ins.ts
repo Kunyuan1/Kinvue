@@ -2,8 +2,16 @@ import type { SharedRecord } from '@kinvue/core/share'
 import { FIRST_LINK, readEnvelope } from '@kinvue/core/sync/envelope'
 import { readMessage } from '@kinvue/core/sync/message'
 import { isObject, isSignature, isStream } from '@kinvue/core/sync/protocol'
-import { sha256Hex, signatureHolds, type Signed } from './crypto'
+import {
+  openFromStorage,
+  publicKeys,
+  sealForStorage,
+  sha256Hex,
+  signatureHolds,
+  type Signed,
+} from './crypto'
 import { type Keeping, readKept, UnreadableKeptError } from './keeping'
+import type { LiveShare } from './shares'
 
 /**
  * The check-ins a share has brought, as the phone keeps them (KV-315): each envelope's
@@ -15,9 +23,13 @@ import { type Keeping, readKept, UnreadableKeptError } from './keeping'
  *   both are byte for byte the same.
  * - **What was held aside is not lost.** A message this version cannot read stays as it
  *   came, so the version that can shows it.
- * - **Read back, it is checked again**: every link, and the last signature, which through
- *   the links covers all of them. A file that does not check is refused whole and left as
- *   it is, never shown.
+ * - **It is sealed under a key of the share's own**, which is in the phone's secure storage
+ *   and goes when the share ends (T12, review of #316). The app's files may be copied into a
+ *   backup of the phone that nobody here can reach; what is copied is noise without the key.
+ * - **Read back, it is checked again.** A byte changed anywhere, in a signature as much as
+ *   in a text, does not open. Then every link, and the last signature, which through the
+ *   links covers every text. A file that does not check is refused whole and left as it is,
+ *   never shown, so damage here is never taken for the relay's doing.
  */
 
 /** Why the phone stopped partway through what the relay handed it, and at which envelope. */
@@ -58,11 +70,19 @@ export interface Whose {
   share: string
   viewer: string
   device: string
+  /** What they are sealed under here (`LiveShare.filesKey`). */
+  filesKey: string
+}
+
+/** Whose check-ins `share`'s are. */
+export async function whoseOf(share: LiveShare): Promise<Whose> {
+  const { key } = await publicKeys(share.secrets)
+  return { share: share.id, viewer: key, device: share.device.key, filesKey: share.filesKey }
 }
 
 export interface CheckInStore {
   load(whose: Whose): Promise<Held>
-  save(share: string, held: Held): Promise<void>
+  save(whose: Whose, held: Held): Promise<void>
   remove(share: string): Promise<void>
 }
 
@@ -78,9 +98,12 @@ function troubleOf(value: unknown): Trouble | null {
 
 export function createCheckInStore(files: Keeping): CheckInStore {
   return {
-    load: async ({ share, viewer, device }) => {
-      const kept = await readKept(files, nameOf(share), CHECK_INS_VERSION, WHAT)
-      if (kept === null) return { envelopes: [], link: FIRST_LINK, trouble: null }
+    load: async ({ share, viewer, device, filesKey }) => {
+      const file = await readKept(files, nameOf(share), CHECK_INS_VERSION, WHAT)
+      if (file === null) return { envelopes: [], link: FIRST_LINK, trouble: null }
+      const text = typeof file.sealed === 'string' ? await openFromStorage(filesKey, file.sealed) : null
+      if (text === null) throw new UnreadableKeptError(WHAT, 'they do not open with their key')
+      const kept = JSON.parse(text) as Record<string, unknown>
       if (!Array.isArray(kept.envelopes)) throw new UnreadableKeptError(WHAT, 'it holds no list')
       const envelopes: Signed[] = []
       let link = FIRST_LINK
@@ -102,11 +125,10 @@ export function createCheckInStore(files: Keeping): CheckInStore {
       }
       return { envelopes, link, trouble: troubleOf(kept.trouble) }
     },
-    save: (share, { envelopes, trouble }) =>
-      files.write(
-        nameOf(share),
-        JSON.stringify({ version: CHECK_INS_VERSION, envelopes, trouble }),
-      ),
+    save: async ({ share, filesKey }, { envelopes, trouble }) => {
+      const sealed = await sealForStorage(filesKey, JSON.stringify({ envelopes, trouble }))
+      await files.write(nameOf(share), JSON.stringify({ version: CHECK_INS_VERSION, sealed }))
+    },
     remove: (share) => files.remove(nameOf(share)),
   }
 }

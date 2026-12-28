@@ -104,7 +104,7 @@ it('carries check-ins from the device to the phone, and takes them back', async 
   // Sent, received, and exactly what the share tables let leave: the share's id for the
   // person's, and the pain note only because it was granted.
   expect(await send()).toMatchObject({ kind: 'sent', posted: 9 })
-  expect(await client.receive(share)).toEqual({ kind: 'received', added: 9, trouble: null, acknowledged: true })
+  expect(await client.receive(share)).toEqual({ kind: 'received', added: 9, trouble: null, ack: 'done' })
   const read = await client.read(share)
   expect(read).toEqual({ ended: false, trouble: null, checkIns: expected(), aside: [] })
   expect(expected()).toHaveLength(9)
@@ -148,7 +148,7 @@ it('takes a check-in sealed again after thirteen days as the one it holds (T13)'
   const { share, approved } = await pairWith(client, false)
   const send = sending(history(3), [approved])
   await send()
-  expect(await client.receive(share)).toMatchObject({ added: 3, acknowledged: false })
+  expect(await client.receive(share)).toMatchObject({ added: 3, ack: 'owed' })
   const boxes = async () =>
     (await home.relay.fetch(approved.viewer.key, home.clock.at)).map((w) => w.sealed)
   const before = await boxes()
@@ -160,7 +160,7 @@ it('takes a check-in sealed again after thirteen days as the one it holds (T13)'
   expect(after.some((sealed) => before.includes(sealed))).toBe(false)
 
   deaf = false
-  expect(await client.receive(share)).toEqual({ kind: 'received', added: 0, trouble: null, acknowledged: true })
+  expect(await client.receive(share)).toEqual({ kind: 'received', added: 0, trouble: null, ack: 'done' })
   expect(await client.read(share)).toMatchObject({ trouble: null })
   // Without the grant the note's field is not sent at all.
   const [record] = history(1)

@@ -1,5 +1,4 @@
-import { createCheckInStore, type Shown, shownIn, type Trouble } from './check-ins'
-import { publicKeys } from './crypto'
+import { createCheckInStore, type Shown, shownIn, type Trouble, whoseOf } from './check-ins'
 import { oneAtATime, type Phone } from './keeping'
 import { createViewerPairing, type ViewerPairing } from './pairing'
 import { type Received, receiveOnce } from './receive'
@@ -12,9 +11,9 @@ import { createShareStore } from './shares'
  * What a screen asks for is asked here, and nothing here carries a share's keys.
  *
  * **Sharing that has ended is marked before anything is deleted** (KV-31). The mark takes the
- * share's keys in the same write, and from then on nothing is read back for it, so an app
- * killed before the check-ins are gone shows none of them, and removes them the next time
- * the share is asked about.
+ * share's keys in the same write, the one its check-ins are sealed under among them, so from
+ * then on no copy of them can be read. An app killed before the file is gone removes it the
+ * next time the share is asked about, by a screen reading it included.
  */
 
 /** A share, as a screen lists it. */
@@ -84,9 +83,13 @@ export function createCaregiverClient(options: {
     read: (id) =>
       inTurn(id, async () => {
         const share = await found(id)
-        if (share.ended) return { ended: true }
-        const { key } = await publicKeys(share.secrets)
-        const held = await store.load({ share: id, viewer: key, device: share.device.key })
+        if (share.ended) {
+          // Left by an app killed before it deleted them (T12, review of #316). That it ended
+          // is said either way: a removal that fails is tried again the next time.
+          await store.remove(id).catch(() => undefined)
+          return { ended: true }
+        }
+        const held = await store.load(await whoseOf(share))
         return { ended: false, trouble: held.trouble, ...shownIn(held) }
       }),
     forget: (id) =>
@@ -96,6 +99,7 @@ export function createCaregiverClient(options: {
         // The check-ins first: once the share is off the list, nothing names them.
         await store.remove(id)
         await shares.forget(id)
+        queues.delete(id)
       }),
   }
 }

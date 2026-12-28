@@ -402,6 +402,19 @@ describe('roles', () => {
     expect((await fetchAs(bill)).status).toBe(200)
   })
 
+  it('tells a viewer that they are one, and records no fetch by it (review of #316)', async () => {
+    // What a phone rests its pairing on. Asked before its caregiver has compared the code,
+    // so it must leave nothing in the times the person is shown (KV-311).
+    const ask = (as: typeof ann) => call(base, as, { method: 'GET', path: ROUTES.standing })
+    await post([{ viewer: ann.key, stream: 1, sealed: sealed('one') }])
+    expect(await ask(ann)).toEqual({ status: 200, json: { status: 'viewer' } })
+    expect((await store.deliveries(clock)).viewers.find((v) => v.viewer === ann.key)?.fetchedAt).toEqual([])
+    expect((await ask(device)).status).toBe(403)
+    expect(await ask(identity())).toEqual({ status: 401, json: { error: 'not enrolled' } })
+    await call(base, device, { method: 'DELETE', path: ROUTES.viewers + ann.key })
+    expect(await ask(ann)).toEqual({ status: 410, json: { status: 'ended' } })
+  })
+
   it('lets only a viewer fetch and acknowledge', async () => {
     expect((await fetchAs(device)).status).toBe(403)
     const ack = await call(base, device, { method: 'POST', path: ROUTES.ack, body: { through: 1 } })

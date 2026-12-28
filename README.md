@@ -373,11 +373,11 @@ relay/                   `@kinvue/relay`: the household's relay (KV-39), on Node
                          one-time token at start, and its log on standard output
   server.ts              the routes: envelopes in from the check-in device, out to the
                          viewer they were sealed to; acknowledgements; when each viewer
-                         fetched; a viewer's sharing ended. Who gets in: the device by
-                         the household's one-time token, a viewer by a pairing the
-                         device opened, which commits before it reveals (KV-276), and
-                         confirmed. Failed attempts limited per address; logs with no
-                         key, id or body
+                         fetched; a viewer told they are one; a viewer's sharing ended.
+                         Who gets in: the device by the household's one-time token, a
+                         viewer by a pairing the device opened, which commits before it
+                         reveals (KV-276), and confirmed. Failed attempts limited per
+                         address; logs with no key, id or body
   store.ts               what it holds, in one file: keys, sealed envelopes, fetch times,
                          and briefly a token's hash, an open pairing, or an ended
                          pairing's id; a version 2 file is upgraded, its open pairings
@@ -394,8 +394,8 @@ caregiver/               `@kinvue/caregiver`: the caregiver's client (#42), for 
   pairing.ts             joins a pairing, commits before it reveals, and is paired only once
                          both people say the codes match
   receive.ts             one delivery: opened, checked, kept, and only then acknowledged
-  check-ins.ts           what a share has brought, as it was signed, and what a screen shows
-                         of it
+  check-ins.ts           what a share has brought, as it was signed, sealed under the
+                         share's own key; and what a screen shows of it
   shares.ts              who this phone receives from, with the keys for each
   crypto.ts              signing, opening and hashing, over libsodium and WebCrypto
   relay-client.ts        its signed requests, and what the relay's answers mean
