@@ -74,7 +74,11 @@ export const ROUTES = {
   standing: '/v1/standing',
   /** GET by the check-in device: when each viewer fetched. */
   deliveries: '/v1/deliveries',
-  /** DELETE by the check-in device, followed by the viewer's key: sharing ends. */
+  /**
+   * DELETE by the check-in device, followed by the viewer's key: sharing ends. With
+   * `?ending=`, the device's signature over `endingBytes`, for the viewer's phone to check
+   * (KV-317). In the query and not a body, which a proxy may drop from a DELETE.
+   */
   viewers: '/v1/viewers/',
   /** POST by the check-in device, once, with the household's one-time token (KV-39). */
   enrol: '/v1/enrol',
@@ -327,7 +331,11 @@ export interface Deliveries {
  * reason, nothing to react to (KV-31).
  */
 export const ENDED = { status: 'ended' } as const
-export type Ended = typeof ENDED
+/**
+ * `ENDED` as it is sent: with the check-in device's signature that it ended, where the relay
+ * was given one (KV-317). Without one it is the relay's word alone, and no phone deletes on it.
+ */
+export type Ended = typeof ENDED & { ending?: string }
 
 /** GET /v1/standing's answer to a viewer. */
 export const STANDING = { status: 'viewer' } as const

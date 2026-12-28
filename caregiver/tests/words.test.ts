@@ -24,6 +24,7 @@ const ANSWERS: Received[] = [
   { kind: 'not-known' },
   { kind: 'clock' },
   { kind: 'refused', status: 500 },
+  { kind: 'ended-unconfirmed' },
 ]
 
 describe('what is said when something is wrong', () => {
@@ -45,6 +46,12 @@ describe('what is said when something is wrong', () => {
     }
     expect(answerWords({ kind: 'ended' })).toBeNull()
     expect(answerWords({ kind: 'received', added: 0, trouble: null, ack: 'refused' })).toContain('may say')
+  })
+
+  it('gives an ending nobody signed no cause, and nobody to ask about it (KV-31, KV-317)', () => {
+    const words = answerWords({ kind: 'ended-unconfirmed' }) ?? ''
+    expect(words).toContain('nothing has been deleted')
+    expect(words).not.toMatch(/tell |ask (them|whoever)|removed you|because/i)
   })
 
   it('counts what is held aside by what can be done about it', () => {

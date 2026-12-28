@@ -6,6 +6,7 @@ import Ended from './Ended'
 import NameForm from './NameForm'
 import type { ShareStates } from './share-states'
 import { BUTTON } from './sizes'
+import StopFollowing from './StopFollowing'
 import { useShare } from './useShare'
 import { latestDay, notToday, pairedWords, SOMEONE } from './words'
 
@@ -45,6 +46,8 @@ export default function Followed({
   const cards = held === null || held.ended ? null : latestDay(held.checkIns)
   const latest = cards?.[0]
   const older = latest === undefined ? null : notToday(latest, now())
+  /** Ended by the relay's word alone (KV-317). */
+  const unconfirmed = on.answer?.was.kind === 'ended-unconfirmed'
 
   return (
     <section aria-labelledby={`${heading} ${heading}-paired`}>
@@ -72,7 +75,7 @@ export default function Followed({
 
       <WhatIsWrong on={on}>
         {older !== null && <p>{older}</p>}
-        {cards?.length === 0 && (
+        {cards?.length === 0 && !unconfirmed && (
           <p>
             No check-in has reached this phone yet. Their check-in computer sends them when it is
             on and online.
@@ -104,6 +107,9 @@ export default function Followed({
           </button>
         )}
       </div>
+      {unconfirmed && (
+        <StopFollowing client={client} share={id} about={heading} onStopped={onChanged} />
+      )}
       <LastAnswered on={on} />
     </section>
   )

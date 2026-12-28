@@ -13,6 +13,7 @@ import {
   type DeviceSecrets,
   type DeviceSigner,
   publicKeys,
+  signEnding,
   signRequest,
 } from '../main/envelope-seal'
 import {
@@ -41,6 +42,7 @@ const secrets = (): DeviceSecrets => ({
 const signerOf = (keys: DeviceSecrets): DeviceSigner => ({
   keys: () => publicKeys(keys),
   sign: (request) => signRequest(keys, request),
+  signEnding: (viewer) => signEnding(keys, viewer),
 })
 
 const TOKEN = 'abcdefghijklmnopqrstuv'
@@ -415,8 +417,11 @@ describe('ending a viewer’s share (KV-300)', () => {
 
   it('asks the viewer’s route, and gives the answer as it came', async () => {
     const { fetch, sent } = standIn(empty(204))
-    expect(await clientOf(fetch).endViewer(KEY)).toEqual({ status: 204, body: null })
-    expect(sent[0]?.url).toBe(`${ADDRESS}${ROUTES.viewers}${KEY}`)
+    const keys = secrets()
+    expect(await clientOf(fetch, keys).endViewer(KEY)).toEqual({ status: 204, body: null })
+    // With this device's signature that it ended, for the viewer's phone to check (KV-317).
+    const ending = await signEnding(keys, KEY)
+    expect(sent[0]?.url).toBe(`${ADDRESS}${ROUTES.viewers}${KEY}?ending=${ending}`)
     expect(sent[0]?.init.method).toBe('DELETE')
     expect(sent[0]?.init.body).toBeUndefined()
   })

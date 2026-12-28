@@ -1,3 +1,4 @@
+import { endingBytes } from '@kinvue/core/sync/ending'
 import {
   type Ack,
   ANSWER_WAIT_MS,
@@ -5,6 +6,7 @@ import {
   HEADERS,
   isObject,
   isPairingId,
+  isSignature,
   type Join,
   MAX_SEALED_CHARS,
   MAX_WAITING_PER_VIEWER,
@@ -13,7 +15,7 @@ import {
   ROUTES,
   STANDING,
 } from '@kinvue/core/sync/protocol'
-import { freshNonce, publicKeys, type Secrets, sha256Hex, signRequest } from './crypto'
+import { freshNonce, publicKeys, type Secrets, sha256Hex, signatureHolds, signRequest } from './crypto'
 
 /**
  * The phone's client for the household's relay (KV-315): a viewer's routes, each
@@ -52,10 +54,11 @@ export interface ViewerRelay {
   /** POST /v1/ack: this phone holds every stream up to `through`. */
   ack(through: number): Promise<RelayAnswer | null>
   /**
-   * What the relay takes this phone for, asked without fetching anything, so it leaves no
-   * time in the person's list of when each phone fetched (KV-311).
+   * GET /v1/standing: what the relay takes this phone for (`standingOf`), asked without
+   * fetching anything, so it leaves no time in the person's list of when each phone fetched
+   * (KV-311).
    */
-  standing(): Promise<Standing>
+  standing(): Promise<RelayAnswer | null>
 }
 
 /** A mailbox at its fullest (`protocol.ts`), with room for each envelope's JSON. */
@@ -113,11 +116,36 @@ export const isRefusal = (
 
 /**
  * Whether the relay said this viewer's sharing has ended (KV-31): the status **and** its
- * body. What follows is the check-ins deleted, so a bare 410 — a proxy's page for a site
- * that moved, say — is not taken for it.
+ * body, so a bare 410 — a proxy's page for a site that moved, say — is not taken for it.
+ * Its word alone: nothing is deleted on it (`endedBy`).
  */
-export const saysEnded = (answer: RelayAnswer): boolean =>
+const saysEnded = (answer: RelayAnswer): boolean =>
   answer.status === 410 && isObject(answer.body) && answer.body.status === ENDED.status
+
+/**
+ * What `answer` says of whether sharing with `viewer` has ended, or null when it does not
+ * say it has. `ended` only when the check-in device this phone paired with signed that it
+ * did (KV-317, T13): on that the check-ins are deleted. Said without that signature it is
+ * `ended-unconfirmed`, which whoever runs the relay can say of anyone.
+ */
+export async function endedBy(
+  answer: RelayAnswer,
+  { viewer, device }: { viewer: string; device: string },
+): Promise<'ended' | 'ended-unconfirmed' | null> {
+  if (!saysEnded(answer)) return null
+  const { ending } = answer.body as { ending?: unknown }
+  const signed = isSignature(ending) && (await signatureHolds(device, endingBytes(viewer), ending))
+  return signed ? 'ended' : 'ended-unconfirmed'
+}
+
+/** GET /v1/standing's answer, read. `ended` is the relay's word, unchecked: see `endedBy`. */
+export function standingOf(answer: RelayAnswer | null): Standing {
+  if (answer === null) return 'unknown'
+  const { status, body } = answer
+  if (status === 200 && isObject(body) && body.status === STANDING.status) return 'viewer'
+  if (isRefusal(answer, 401, 'notEnrolled')) return 'not-enrolled'
+  return saysEnded(answer) ? 'ended' : 'unknown'
+}
 
 /** `text` as JSON, or null when it is not any. */
 const jsonOf = (text: string): unknown => {
@@ -227,13 +255,6 @@ export function createViewerRelay(options: {
       const body: Ack = { through }
       return request('POST', ROUTES.ack, MAX_SMALL_ANSWER_BYTES, body)
     },
-    standing: async () => {
-      const answer = await request('GET', ROUTES.standing, MAX_SMALL_ANSWER_BYTES)
-      if (answer === null) return 'unknown'
-      const { status, body } = answer
-      if (status === 200 && isObject(body) && body.status === STANDING.status) return 'viewer'
-      if (isRefusal(answer, 401, 'notEnrolled')) return 'not-enrolled'
-      return saysEnded(answer) ? 'ended' : 'unknown'
-    },
+    standing: () => request('GET', ROUTES.standing, MAX_SMALL_ANSWER_BYTES),
   }
 }

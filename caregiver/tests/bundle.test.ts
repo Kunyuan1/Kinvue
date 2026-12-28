@@ -36,6 +36,7 @@ const REACHED = [
   'core/session/time.ts',
   'core/session/usable.ts',
   'core/share/index.ts',
+  'core/sync/ending.ts',
   'core/sync/envelope.ts',
   'core/sync/message.ts',
   'core/sync/pairing.ts',

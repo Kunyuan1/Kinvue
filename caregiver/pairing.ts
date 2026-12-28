@@ -18,6 +18,7 @@ import {
   relayAddress,
   type RelayAnswer,
   type ViewerRelay,
+  standingOf,
 } from './relay-client'
 import { isSecrets, isShareId, type ShareStore } from './shares'
 
@@ -334,10 +335,12 @@ export function createViewerPairing(options: {
    * dropped on a guess, the device would keep a viewer that can open nothing it is sent.
    */
   const afterwards = async (h: Held, relay: ViewerRelay): Promise<PairingState> => {
-    const standing = await relay.standing()
+    const standing = standingOf(await relay.standing())
     // Approved, so the reveal landed, whether or not this phone was told.
     if (standing === 'viewer') return settled(await keep({ ...h, revealed: true, approved: true }))
-    // Approved and removed again before this phone asked, or never approved.
+    // Approved and removed again before this phone asked, or never approved. On the relay's
+    // word, unlike a share's ending (KV-317): no check-in is held yet to lose by it, and a
+    // relay that wants no pairing made need only not answer.
     if (standing !== 'unknown') return closed('not-approved')
     return stateOf(h)
   }

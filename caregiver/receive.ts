@@ -1,7 +1,7 @@
 import { isObject, isSealed, isStream, type Waiting as AtRelay } from '@kinvue/core/sync/protocol'
 import { type CheckInStore, type Held, type Trouble, whoseOf } from './check-ins'
 import { openEnvelope, publicKeys, sha256Hex } from './crypto'
-import { isRefusal, saysEnded, type ViewerRelay } from './relay-client'
+import { endedBy, isRefusal, type ViewerRelay } from './relay-client'
 import type { LiveShare } from './shares'
 
 /**
@@ -24,8 +24,13 @@ import type { LiveShare } from './shares'
  */
 
 export type Received =
-  /** Sharing has ended (KV-31). Whoever asked deletes what is held. */
+  /** Sharing has ended (KV-31), and the check-in device signed that it did: what is held goes. */
   | { kind: 'ended' }
+  /**
+   * The relay says it has, without that signature (KV-317). Nothing is deleted, since whoever
+   * runs a relay can say so, and it is asked again as ever: the signature may yet come.
+   */
+  | { kind: 'ended-unconfirmed' }
   /** No answer: the relay, or the network between. */
   | { kind: 'unreachable' }
   /** The relay does not know this phone: restored from an older backup (T21), or begun again. */
@@ -104,19 +109,22 @@ export async function receiveOnce(steps: {
   const { share, relay, store } = steps
   // First, so a file that will not open stops here with nothing fetched: fetched and not
   // kept, a delivery would be in the person's list of them and nowhere on this phone. But a
-  // file nobody can read is still a copy, so it goes if sharing has ended (T12).
+  // file nobody can read is still a copy, so it goes if sharing has ended (T12), which the
+  // check-in device has to have signed here as anywhere.
   const whose = await whoseOf(share)
   let held: Held
   try {
     held = await store.load(whose)
   } catch (err) {
-    if ((await relay.standing()) === 'ended') return { kind: 'ended' }
+    const said = await relay.standing()
+    if (said !== null && (await endedBy(said, whose)) === 'ended') return { kind: 'ended' }
     throw err
   }
 
   const answer = await relay.mailbox()
   if (answer === null || answer.status >= 500) return { kind: 'unreachable' }
-  if (saysEnded(answer)) return { kind: 'ended' }
+  const over = await endedBy(answer, whose)
+  if (over !== null) return { kind: over }
   if (isRefusal(answer, 401, 'notEnrolled')) return { kind: 'not-known' }
   if (isRefusal(answer, 401, 'clock')) return { kind: 'clock' }
   const waiting = answer.status === 200 ? mailboxOf(answer.body) : null
@@ -145,7 +153,9 @@ export async function receiveOnce(steps: {
     return { kind: 'received', added, trouble, ack: all ? 'done' : 'owed' }
   }
   const acked = await relay.ack(through)
-  if (acked !== null && saysEnded(acked)) return { kind: 'ended' }
+  // Ended as they came: what was just kept goes too, if the check-in device signed it.
+  const since = acked === null ? null : await endedBy(acked, whose)
+  if (since !== null) return { kind: since }
   const refused = acked !== null && acked.status !== 204 && acked.status < 500
   const ack = refused ? 'refused' : all && acked?.status === 204 ? 'done' : 'owed'
   return { kind: 'received', added, trouble, ack }

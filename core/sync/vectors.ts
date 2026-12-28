@@ -113,6 +113,16 @@ export const REQUEST = {
 }
 
 /**
+ * `DEVICE` ending `VIEWER`'s sharing (KV-317): the device signs it, the relay checks it, and
+ * the phone checks it again. Signed with `node:crypto` and with libsodium, which agree.
+ */
+export const VIEWER_ENDED = {
+  lines: ['kinvue-ending/1', VIEWER.key],
+  signature:
+    'xG70BG6jbeMvzdQr432a3-b2aP4rGLffLaqyURVr0L22dPuBbcuZOu6t2PQgl-rOji-yuMUbx1w9zCv-uZDEDQ',
+}
+
+/**
  * A pairing between `DEVICE` and `VIEWER` (KV-276): each side's random value, the viewer's
  * commitment and the code both screens show. Computed with `node:crypto` and checked with
  * a second implementation (Python's hashlib) before being written here. The values are

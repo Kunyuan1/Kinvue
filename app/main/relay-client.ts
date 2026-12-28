@@ -111,6 +111,8 @@ export interface RelayTransport {
    * nothing reached, no answer in time, or an answer too long to read.
    */
   request(method: Method, path: string, body?: unknown): Promise<RelayAnswer | null>
+  /** That a viewer's sharing has ended, by their key, signed for their phone (KV-317). */
+  signEnding(viewer: string): Promise<string>
 }
 
 /**
@@ -141,6 +143,8 @@ export interface RelayClient {
   /**
    * DELETE /v1/viewers/:key: the viewer's share ended, their mailbox and enrolment going
    * together (KV-300, #45). 204 ended, or already had; 404 the relay holds no such viewer.
+   * Sent with this device's signature that it ended, which the relay hands to the viewer's
+   * phone: without it the phone does not delete what it holds (KV-317).
    */
   endViewer(key: string): Promise<RelayAnswer | null>
   /**
@@ -350,7 +354,7 @@ export function createRelayTransport(options: {
     return { status: res.status, body: parsed }
   }
 
-  return { address, keys, request }
+  return { address, keys, request, signEnding: (viewer) => signer.signEnding(viewer) }
 }
 
 /** A viewer's path; throws unless `key` is a public key, so no other route is reached. */
@@ -415,7 +419,7 @@ export function createRelayClient(transport: RelayTransport): RelayClient {
     closePairing: (id) => atPairing('DELETE', id),
     endViewer: async (key) => {
       const path = viewerPath(key)
-      return await transport.request('DELETE', path)
+      return await transport.request('DELETE', `${path}?ending=${await transport.signEnding(key)}`)
     },
     postEnvelopes: (envelopes) => {
       const body: PostEnvelopes = { envelopes: [...envelopes] }

@@ -126,6 +126,11 @@ it('carries check-ins from the device to the phone, and takes them back', async 
   expect(await client.read(share)).toMatchObject({ checkIns: expected() })
   expect(expected()[0]?.id).toBe('restored')
 
+  // The relay ending it by itself deletes nothing: only the check-in computer can (KV-317).
+  await home.relay.revoke(approved.viewer.key, home.clock.at)
+  expect(await client.receive(share)).toEqual({ kind: 'ended-unconfirmed' })
+  expect(await client.read(share)).toMatchObject({ checkIns: expected() })
+
   // Removed at the check-in computer: the next contact deletes everything here.
   expect((await home.client.endViewer(approved.viewer.key))?.status).toBe(204)
   expect(await client.receive(share)).toEqual({ kind: 'ended' })

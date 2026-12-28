@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { ENROL_TOKEN_TTL_MS, REQUEST_WINDOW_MS, ROUTES } from '@kinvue/core/sync/protocol'
 import { createRelayServer, MAX_FAILED_ATTEMPTS } from '../../relay/server'
 import { createRelayStore, type RelayStore } from '../../relay/store'
-import { type DeviceSecrets, publicKeys, signRequest } from '../main/envelope-seal'
+import { type DeviceSecrets, publicKeys, signEnding, signRequest } from '../main/envelope-seal'
 import {
   createRelayClient,
   createRelayTransport,
@@ -53,7 +53,11 @@ let asked: string[] = []
 const transportOf = (keys: DeviceSecrets, now = () => relayClock): RelayTransport =>
   createRelayTransport({
     address,
-    signer: { keys: () => publicKeys(keys), sign: (request) => signRequest(keys, request) },
+    signer: {
+      keys: () => publicKeys(keys),
+      sign: (request) => signRequest(keys, request),
+      signEnding: (viewer) => signEnding(keys, viewer),
+    },
     now,
     fetch: (input, init) => {
       asked.push(`${init?.method ?? 'GET'} ${new URL(String(input)).pathname}`)
@@ -102,6 +106,34 @@ describe('against the relay', () => {
     asked = []
     expect(await clientOf(keys).enrol(token)).toEqual({ outcome: 'enrolled' })
     expect(asked).toEqual([`POST ${ROUTES.enrol}`])
+  })
+
+  it('ends a share with the signature its phone checks, though the answer is lost (KV-317)', async () => {
+    const keys = secrets()
+    await clientOf(keys).enrol(await store.issueToken(relayClock))
+    const ana = await publicKeys(secrets())
+    await store.enrolViewer(ana.key, ana.receiveKey, relayClock)
+    const deaf = createRelayClient(
+      createRelayTransport({
+        address,
+        signer: {
+          keys: () => publicKeys(keys),
+          sign: (request) => signRequest(keys, request),
+          signEnding: (viewer) => signEnding(keys, viewer),
+        },
+        now: () => relayClock,
+        fetch: async (input, init) => {
+          await fetch(input, init)
+          throw new TypeError('network')
+        },
+      }),
+    )
+    expect(await deaf.endViewer(ana.key)).toBeNull()
+    const ending = await signEnding(keys, ana.key)
+    expect(await store.endingOf(ana.key)).toBe(ending)
+    // Asked again, as one still being removed is: ended already, and the same one kept.
+    expect(await clientOf(keys).endViewer(ana.key)).toEqual({ status: 204, body: null })
+    expect(await store.endingOf(ana.key)).toBe(ending)
   })
 
   it('is enrolled when its address is closed to enrolment, by asking (review of #284)', async () => {

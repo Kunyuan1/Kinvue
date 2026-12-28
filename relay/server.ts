@@ -9,6 +9,7 @@ import {
 } from 'node:http'
 import { createServer as createTlsServer } from 'node:https'
 import { BlockList, isIP, type Socket } from 'node:net'
+import { endingBytes } from '@kinvue/core/sync/ending'
 import {
   checkAck,
   checkEnrol,
@@ -32,6 +33,7 @@ import {
   STANDING,
   type Ack,
   type DeviceValue,
+  type Ended,
   type Enrol,
   type Join,
   type Joined,
@@ -789,7 +791,11 @@ export function createRelayServer({
     }
     if (role === null) throw new Refusal(401, REFUSED.notEnrolled)
     if (role === 'ended') {
-      send(res, 410, ENDED)
+      // With the device's own signature that it did (KV-317): their phone deletes on that,
+      // and never on this relay's word.
+      const ending = await store.endingOf(key)
+      const ended: Ended = ending === null ? ENDED : { ...ENDED, ending }
+      send(res, 410, ended)
       return
     }
 
@@ -878,7 +884,13 @@ export function createRelayServer({
       only(role, 'device')
       const viewer = path.slice(ROUTES.viewers.length)
       if (!isKey(viewer)) throw new Refusal(400, 'not a key')
-      if (!(await store.revoke(viewer, at))) throw new Refusal(404, 'not a viewer here')
+      // A removal is taken without one, so nothing stands in its way; one that is not the
+      // device's would leave a phone holding what it was to delete, so it is refused aloud.
+      const ending = new URLSearchParams((req.url ?? '').split('?')[1]).get('ending')
+      if (ending !== null && !(isSignature(ending) && signedBy(key, endingBytes(viewer), ending))) {
+        throw new Refusal(400, 'ending: not signed by this device')
+      }
+      if (!(await store.revoke(viewer, at, ending))) throw new Refusal(404, 'not a viewer here')
       send(res, 204)
       return
     }

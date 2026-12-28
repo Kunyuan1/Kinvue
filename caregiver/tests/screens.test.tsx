@@ -54,6 +54,7 @@ function stand() {
     receive: vi.fn<(id: string) => Promise<Received>>(async () => RECEIVED),
     read: vi.fn<(id: string) => Promise<ShareShown>>(async () => holding(TODAY)),
     forget: vi.fn<(id: string) => Promise<void>>(async () => undefined),
+    stopFollowing: vi.fn<(id: string) => Promise<void>>(async () => undefined),
   }
 }
 
@@ -77,6 +78,60 @@ afterEach(() => {
   cleanup()
   vi.useRealTimers()
   vi.restoreAllMocks()
+})
+
+describe('sharing the relay says has ended, unsigned (KV-317)', () => {
+  beforeEach(() => client.receive.mockResolvedValue({ kind: 'ended-unconfirmed' }))
+
+  it('keeps the cards, says so, and goes on asking', async () => {
+    await open()
+    expect(screen.getByText('Looks normal')).toBeTruthy()
+    expect(screen.getByRole('status').textContent).toContain('nothing has been deleted')
+    expect(screen.queryByText(/sharing with this phone has ended\.$/)).toBeNull()
+    await pass(ASK_EVERY_MS)
+    expect(client.receive).toHaveBeenCalledTimes(2)
+    // Signed after all: gone, as any ending is, and the offer with it.
+    client.receive.mockResolvedValue({ kind: 'ended' })
+    client.read.mockResolvedValue({ ended: true })
+    await pass(ASK_EVERY_MS)
+    expect(screen.getByText('Mum: sharing with this phone has ended.')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Stop following' })).toBeNull()
+  })
+
+  it('does not say the check-in computer will send some, when it holds none', async () => {
+    client.read.mockResolvedValue(holding())
+    await open()
+    expect(document.body.textContent).not.toContain('sends them when it is')
+  })
+
+  it('deletes them only when the caregiver says so twice, and says what that does', async () => {
+    await open()
+    expect(screen.queryByRole('button', { name: 'Delete them and stop following' })).toBeNull()
+    await press('Stop following')
+    expect(screen.getByText(/they cannot be fetched again/)).toBeTruthy()
+    expect(client.stopFollowing).not.toHaveBeenCalled()
+    client.stopFollowing.mockImplementation(async () => void (shares = []))
+    await press('Delete them and stop following')
+    expect(client.stopFollowing).toHaveBeenCalledExactlyOnceWith(MUM.id)
+    expect(screen.queryByText('Looks normal')).toBeNull()
+  })
+
+  it('says when that did not work, and can be asked again', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    client.stopFollowing.mockRejectedValueOnce(new Error('busy'))
+    await open()
+    await press('Stop following')
+    await press('Delete them and stop following')
+    expect(screen.getByRole('alert').textContent).toContain('did not work')
+    await press('Delete them and stop following')
+    expect(client.stopFollowing).toHaveBeenCalledTimes(2)
+  })
+
+  it('is not offered while the share is as it should be, or the relay is only away', async () => {
+    client.receive.mockResolvedValue({ kind: 'unreachable' })
+    await open()
+    expect(screen.queryByRole('button', { name: 'Stop following' })).toBeNull()
+  })
 })
 
 describe('the latest check-ins', () => {
@@ -624,6 +679,14 @@ describe('one person’s history (KV-321)', () => {
     client.forget.mockImplementation(async () => void (shares = []))
     await press('Take this off the list')
     expect(screen.getByRole('heading', { name: 'Latest check-ins' })).toBeTruthy()
+  })
+
+  it('stays, with what is held, when the relay says it ended and nobody signed that (KV-317)', async () => {
+    await openHistory()
+    client.receive.mockResolvedValue({ kind: 'ended-unconfirmed' })
+    await press('Ask for new check-ins')
+    expect(screen.getByRole('status').textContent).toContain('The relay says that sharing')
+    expect(document.querySelector('article')).not.toBeNull()
   })
 
   it('has a way back even when it cannot be drawn', async () => {

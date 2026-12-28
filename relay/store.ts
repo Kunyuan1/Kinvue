@@ -8,6 +8,7 @@ import {
   ENROL_TOKEN_TTL_MS,
   ENVELOPE_RETENTION_MS,
   isKey,
+  isSignature,
   MAX_DELIVERIES_KEPT_PER_VIEWER,
   MAX_WAITING_PER_VIEWER,
   isCommitment,
@@ -61,7 +62,8 @@ import {
  */
 
 /**
- * The file's shape. 3 since KV-276, whose pairings hold the viewer's commitment and both
+ * The file's shape. 4 since KV-317, which keeps the check-in device's signature that a
+ * viewer's sharing ended beside when it did. 3 was KV-276's, whose pairings hold the viewer's commitment and both
  * sides' values; 2 was KV-39's second PR's, which added the device's receiving key,
  * enrolment tokens and pairings; 1 was the first PR's, which no relay ever ran (review of
  * #218). A file of another version is refused by name — a newer one as newer, an older one
@@ -71,9 +73,10 @@ import {
  * **A 2 is read, and upgraded** (`upgraded`): its pairings were open ones without a
  * commitment, which this relay can no longer finish, so they are dropped and everything
  * else is kept. A pairing open across the upgrade is opened again at the device. There is
- * no upgrade from 1: no such file exists.
+ * no upgrade from 1: no such file exists. **So is a 3**: whoever it says ended has no
+ * signature for it, and is told so without one.
  */
-export const RELAY_FILE_VERSION = 3
+export const RELAY_FILE_VERSION = 4
 
 /**
  * An envelope as the relay holds it: what the viewer fetches, and whether a fetch has
@@ -130,6 +133,16 @@ interface PairingEntry {
   deviceValue: string | null
 }
 
+/** A viewer whose sharing ended. */
+interface EndedEntry {
+  at: number
+  /**
+   * The check-in device's signature that it did (KV-317), which their phone checks before it
+   * deletes anything. Null when the device gave none: ended before there were any.
+   */
+  ending: string | null
+}
+
 interface RelayState {
   version: typeof RELAY_FILE_VERSION
   /** The check-in device's signing key, once enrolled. */
@@ -137,8 +150,8 @@ interface RelayState {
   /** Its X25519 key, given to a viewer joining a pairing, for their half of the code. */
   deviceReceiveKey: string | null
   viewers: Record<string, ViewerEntry>
-  /** Viewers whose sharing ended, and when. */
-  ended: Record<string, number>
+  /** Viewers whose sharing ended, by key. */
+  ended: Record<string, EndedEntry>
   /**
    * Enrolment tokens not yet redeemed, by the SHA-256 of the token, with when each
    * expires. The token itself is never written: whoever reads this file cannot redeem one.
@@ -226,8 +239,14 @@ export interface RelayStore {
    * `MAX_DELIVERIES_KEPT_PER_VIEWER` times, and where their stream stands.
    */
   deliveries(at: number): Promise<Deliveries>
-  /** Sharing with `viewer` ends: their mailbox and enrolment go together. False if unknown. */
-  revoke(viewer: string, at: number): Promise<boolean>
+  /**
+   * Sharing with `viewer` ends: their mailbox and enrolment go together. False if unknown.
+   * `ending` is the device's signature that it did, checked by whoever calls this; given for
+   * one ended already without one, it is kept, and one already kept is not replaced.
+   */
+  revoke(viewer: string, at: number, ending?: string | null): Promise<boolean>
+  /** The device's signature that `viewer`'s sharing ended, or null: none held, or not ended. */
+  endingOf(viewer: string): Promise<string | null>
   /**
    * Drops what retention says has gone, and writes if anything did. The server runs it every
    * `EXPIRE_EVERY_MS` (`relay/server.ts`): reads write nothing, so without it a quiet relay
@@ -424,8 +443,11 @@ function problemWith(value: unknown): string | null {
     }
   }
   if (typeof state.ended !== 'object' || state.ended === null) return 'ended: not an object'
-  for (const [key, at] of Object.entries(state.ended as Record<string, unknown>)) {
-    if (!isKey(key) || !isNumber(at)) return `ended: ${key} is not a key and a time`
+  for (const [key, entry] of Object.entries(state.ended as Record<string, unknown>)) {
+    if (!isKey(key)) return `ended: ${key} is not a key`
+    const { at, ending } = (entry ?? {}) as Partial<EndedEntry>
+    if (!isNumber(at)) return `ended.${key}.at: not a time`
+    if (ending !== null && !isSignature(ending)) return `ended.${key}.ending: not a signature`
     // One role per key (review of #216): `roleOf` reads viewers first, so a key in both
     // would keep its access and never be told its sharing ended.
     if (Object.hasOwn(state.viewers, key)) return `${key}: both a viewer and ended`
@@ -477,7 +499,24 @@ function v2PairingsProblem(pairings: unknown): string | null {
 }
 
 /**
- * A version 2 file as version 3 (KV-276): the same, without its open pairings. They were
+ * A version 3 file as version 4 (KV-317): the same, with nobody's ending signed. Its `ended`
+ * is checked against what version 3 held, so a corrupt one is refused as any other is.
+ */
+function withEndings(parsed: Record<string, unknown>): unknown {
+  const { ended } = parsed
+  if (typeof ended !== 'object' || ended === null) {
+    throw new UnreadableRelayFileError('The relay file: ended: not an object.')
+  }
+  const entries = Object.entries(ended).map(([key, at]: [string, unknown]) => {
+    if (isNumber(at)) return [key, { at, ending: null }] as const
+    throw new UnreadableRelayFileError(`The relay file: ended.${key}: not a time.`)
+  })
+  return { ...parsed, version: RELAY_FILE_VERSION, ended: Object.fromEntries(entries) }
+}
+
+/**
+ * An older file as this version's: a 3 with nobody's ending signed (`withEndings`), and a
+ * version 2 file as version 3 first (KV-276): the same, without its open pairings. They were
  * joined without a commitment, so none could reach a code this relay would let the device
  * confirm; the device opens another. Each is remembered as ended, as one closed here would
  * be, so a viewer still asking at it is not counted as guessing. Anything else is returned
@@ -485,7 +524,9 @@ function v2PairingsProblem(pairings: unknown): string | null {
  */
 function upgraded(parsed: unknown): unknown {
   if (typeof parsed !== 'object' || parsed === null) return parsed
-  if ((parsed as { version?: unknown }).version !== 2) return parsed
+  const { version } = parsed as { version?: unknown }
+  if (version === 3) return withEndings(parsed as Record<string, unknown>)
+  if (version !== 2) return parsed
   const { pairings } = parsed as { pairings?: unknown }
   const problem = v2PairingsProblem(pairings)
   if (problem !== null) throw new UnreadableRelayFileError(`The relay file: ${problem}.`)
@@ -495,7 +536,7 @@ function upgraded(parsed: unknown): unknown {
       pairing.expiresAt + PAIRING_TTL_MS,
     ]),
   )
-  return { ...parsed, version: RELAY_FILE_VERSION, pairings: {}, closedPairings }
+  return withEndings({ ...parsed, pairings: {}, closedPairings })
 }
 
 async function load(path: string): Promise<RelayState> {
@@ -861,12 +902,22 @@ export function createRelayStore(path: string): RelayStore {
         }),
       })),
 
-    revoke: (key, at) =>
+    async endingOf(key) {
+      const { ended } = await current()
+      return (Object.hasOwn(ended, key) ? ended[key]?.ending : null) ?? null
+    },
+
+    revoke: (key, at, ending = null) =>
       change(at, (draft) => {
-        if (Object.hasOwn(draft.ended, key)) return { result: true, then: 'keep' }
+        const already = Object.hasOwn(draft.ended, key) ? draft.ended[key] : undefined
+        if (already !== undefined) {
+          if (already.ending !== null || ending === null) return { result: true, then: 'keep' }
+          already.ending = ending
+          return { result: true, then: 'write' }
+        }
         if (!Object.hasOwn(draft.viewers, key)) return { result: false, then: 'keep' }
         delete draft.viewers[key]
-        draft.ended[key] = at
+        draft.ended[key] = { at, ending }
         return { result: true, then: 'write' }
       }),
 
