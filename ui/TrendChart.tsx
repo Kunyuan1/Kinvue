@@ -3,6 +3,7 @@ import type { ComparedMetric, SessionRecord } from '@kinvue/core/session/types'
 import {
   earlierThatDay,
   ON_THE_LINE,
+  trendAsSent,
   TREND_METRICS,
   trendNotes,
   trendOf,
@@ -28,13 +29,36 @@ import { CHART_BOX } from './boxes'
  * in the check-ins shows as one.
  */
 
-// The drawing's own coordinates; the SVG scales to the card's width.
-const W = 640
-const H = 180
-// The right margin holds the latest value, where no line or gridline reaches.
-const PAD = { left: 40, right: 72, top: 16, bottom: 28 }
-const PLOT_W = W - PAD.left - PAD.right
-const PLOT_H = H - PAD.top - PAD.bottom
+/**
+ * The drawing's own coordinates; the SVG scales to the card's width. The right margin holds
+ * the latest value, where no line or gridline reaches.
+ */
+interface Frame {
+  W: number
+  H: number
+  PAD: { left: number; right: number; top: number; bottom: number }
+  /** The axis's text, and the latest value's. */
+  text: number
+  valueText: number
+}
+const WIDE: Frame = {
+  W: 640,
+  H: 180,
+  PAD: { left: 40, right: 72, top: 16, bottom: 28 },
+  text: 11,
+  valueText: 12,
+}
+/**
+ * About a card's width on a phone, so the text is drawn near the size it is given (KV-321):
+ * the wide frame scaled into one put its 11px dates at five.
+ */
+const NARROW: Frame = {
+  W: 300,
+  H: 200,
+  PAD: { left: 32, right: 74, top: 16, bottom: 30 },
+  text: 13,
+  valueText: 14,
+}
 
 /** The day a point was captured, where it was captured (KV-28). */
 /**
@@ -87,7 +111,18 @@ function timeOf(point: TrendPoint): string {
   })
 }
 
-function Plot({ trend, scale }: { trend: Trend; scale: TrendScale }): React.JSX.Element {
+function Plot({
+  trend,
+  scale,
+  frame,
+}: {
+  trend: Trend
+  scale: TrendScale
+  frame: Frame
+}): React.JSX.Element {
+  const { W, H, PAD } = frame
+  const PLOT_W = W - PAD.left - PAD.right
+  const PLOT_H = H - PAD.top - PAD.bottom
   const [hovered, setHovered] = useState<number | null>(null)
   const unit = READING_UNIT[trend.metric]
   // One point a day, its latest reading (KV-170): the rest of the day is in the hover
@@ -194,7 +229,7 @@ function Plot({ trend, scale }: { trend: Trend; scale: TrendScale }): React.JSX.
               y={y(t)}
               textAnchor="end"
               dominantBaseline="middle"
-              fontSize={11}
+              fontSize={frame.text}
               fill="var(--color-muted)"
               style={{ fontVariantNumeric: 'tabular-nums' }}
             >
@@ -260,7 +295,7 @@ function Plot({ trend, scale }: { trend: Trend; scale: TrendScale }): React.JSX.
             x={last.cx + 12}
             y={last.cy}
             dominantBaseline="middle"
-            fontSize={12}
+            fontSize={frame.valueText}
             fill="var(--color-ink)"
           >
             {`${readingText(last.p.value)} ${unit}`}
@@ -274,7 +309,7 @@ function Plot({ trend, scale }: { trend: Trend; scale: TrendScale }): React.JSX.
             x={first === last ? first.cx : PAD.left}
             y={H - 8}
             textAnchor={first === last ? 'middle' : 'start'}
-            fontSize={11}
+            fontSize={frame.text}
             fill="var(--color-muted)"
             data-axis-date
           >
@@ -286,7 +321,7 @@ function Plot({ trend, scale }: { trend: Trend; scale: TrendScale }): React.JSX.
             x={last.cx}
             y={H - 8}
             textAnchor="end"
-            fontSize={11}
+            fontSize={frame.text}
             fill="var(--color-muted)"
             data-axis-date
           >
@@ -302,7 +337,12 @@ function Plot({ trend, scale }: { trend: Trend; scale: TrendScale }): React.JSX.
           fill="transparent"
           data-pointer-area
           onPointerMove={onMove}
-          onPointerLeave={() => setHovered(null)}
+          // A tap does not move, and a finger leaves as it lifts: a day tapped stays shown
+          // until another is, where a mouse's goes with it (KV-321).
+          onPointerDown={onMove}
+          onPointerLeave={(e) => {
+            if (e.pointerType !== 'touch') setHovered(null)
+          }}
         />
       </svg>
 
@@ -352,12 +392,21 @@ function Notes({ trend }: { trend: Trend }): React.JSX.Element {
 export default function TrendChart({
   records,
   personId,
+  phone = false,
 }: {
   records: readonly SessionRecord[]
   personId: string
+  /**
+   * On the caregiver's phone (KV-321): shaped by `trendAsSent`, since a viewer holds only what
+   * it was sent, and drawn for a narrow screen and a finger.
+   */
+  phone?: boolean
 }): React.JSX.Element | null {
   const [metric, setMetric] = useState<ComparedMetric>('pulse')
-  const trend = useMemo(() => trendOf(records, personId, metric), [records, personId, metric])
+  const trend = useMemo(
+    () => (phone ? trendAsSent : trendOf)(records, personId, metric),
+    [records, personId, metric, phone],
+  )
   // No usable check-in at all — for any metric, since that is what null means:
   // nothing to draw, and the cards say why.
   if (trend === null) return null
@@ -378,18 +427,26 @@ export default function TrendChart({
   const scale = trendScale(trend)
   return (
     <section className={CHART_BOX}>
-      <div className="mb-3 flex gap-2" role="group" aria-label="Metric">
+      <div className="mb-3 flex flex-wrap gap-2" role="group" aria-label="Metric">
         {TREND_METRICS.map((m) => (
           <button
             key={m}
             type="button"
             aria-pressed={m === metric}
             onClick={() => setMetric(m)}
-            className={`rounded-md border px-3 py-1 text-sm ${
-              m === metric
-                ? 'border-(--color-muted) text-(--color-ink)'
-                : 'border-(--color-line) text-(--color-muted) hover:bg-(--color-ground)'
-            }`}
+            className={
+              phone
+                ? `min-h-12 rounded-lg border-2 px-4 py-2 ${
+                    m === metric
+                      ? 'border-(--color-ink) font-medium'
+                      : 'border-(--color-control) text-(--color-muted)'
+                  }`
+                : `rounded-md border px-3 py-1 text-sm ${
+                    m === metric
+                      ? 'border-(--color-muted) text-(--color-ink)'
+                      : 'border-(--color-line) text-(--color-muted) hover:bg-(--color-ground)'
+                  }`
+            }
           >
             {READING_LABEL[m]}
           </button>
@@ -411,7 +468,7 @@ export default function TrendChart({
           {/* Keyed by metric: a hovered index is a point on one metric's line,
               and a tab changed from the keyboard never fires pointerleave
               (second review of #162). */}
-          <Plot key={metric} trend={trend} scale={scale} />
+          <Plot key={metric} trend={trend} scale={scale} frame={phone ? NARROW : WIDE} />
           <p className="mt-2 flex flex-wrap items-center gap-4 text-xs text-(--color-muted)">
             {usualLabel(trend) !== null && (
               <span className="flex items-center gap-1">
@@ -461,7 +518,9 @@ export default function TrendChart({
           </p>
           <Notes trend={trend} />
           <details className="mt-2 text-sm">
-            <summary className="cursor-pointer text-(--color-muted)">Show as a table</summary>
+            <summary className={`cursor-pointer text-(--color-muted) ${phone ? 'py-3' : ''}`}>
+              Show as a table
+            </summary>
             <table className="mt-2 w-full text-left">
               <thead className="text-(--color-muted)">
                 <tr>

@@ -2,7 +2,19 @@ import { describe, expect, it } from 'vitest'
 import type { Aside, Trouble } from '../check-ins'
 import { NewerKeptError } from '../keeping'
 import type { Received } from '../receive'
-import { answerWords, asideWords, latestDay, notToday, storageWords, troubleWords } from '../screens/words'
+import {
+  answerWords,
+  asideWords,
+  betweenWords,
+  byDay,
+  called,
+  dayWords,
+  latestDay,
+  notToday,
+  startWords,
+  storageWords,
+  troubleWords,
+} from '../screens/words'
 
 /** What the phone says when it is not simply a check-in (KV-318). */
 
@@ -88,5 +100,51 @@ describe('the latest day, where the person is', () => {
 
   it('says nothing of a check-in dated after today: that clock is wrong, not the day', () => {
     expect(notToday(at('2026-12-28T03:00:00.000Z', TOKYO), Date.parse('2026-12-26T03:00:00Z'))).toBeNull()
+  })
+})
+
+describe('the history’s days (KV-321)', () => {
+  const taken = (capturedAt: string, timeZone?: string) => ({ capturedAt, ...(timeZone === undefined ? {} : { timeZone }) })
+  const NOW = Date.parse('2026-12-27T12:00:00Z')
+
+  it('puts each check-in under the day it was where it was taken, newest first', () => {
+    // The first two are one evening in New York, across midnight UTC.
+    const [a, b, c] = [
+      taken('2026-12-20T23:00:00Z', 'America/New_York'),
+      taken('2026-12-21T01:00:00Z', 'America/New_York'),
+      taken('2026-12-24T15:00:00Z', 'America/New_York'),
+    ]
+    const days = byDay([a, b, c])
+    expect(days.map((d) => d.checkIns)).toEqual([[c], [b, a]])
+    expect(betweenWords(days[0]!, days[1])).toBe('No check-in is shown here for the 3 days between.')
+    expect(betweenWords(days[1]!, undefined)).toBeNull()
+  })
+
+  it('says nothing of days that adjoin, or whose dates are not known', () => {
+    const between = (x: string, y: string, zone?: string) => {
+      const [later, earlier] = byDay([taken(x, zone), taken(y, zone)])
+      return betweenWords(later!, earlier)
+    }
+    expect(between('2026-12-20T12:00:00Z', '2026-12-21T12:00:00Z', 'UTC')).toBeNull()
+    expect(between('2026-12-20T12:00:00Z', '2026-12-22T12:00:00Z', 'UTC')).toMatch(/for the day between/)
+    expect(between('2026-12-10T12:00:00Z', '2026-12-22T12:00:00Z')).toBeNull()
+    // Neither missed, nor late, nor a reason for either (#44).
+    expect(between('2026-12-10T12:00:00Z', '2026-12-22T12:00:00Z', 'UTC')).not.toMatch(/miss|skip|late|fail/i)
+  })
+
+  it('gives the year only of a day that is not this year’s', () => {
+    expect(dayWords(taken('2026-12-20T12:00:00Z', 'UTC'), NOW)).not.toContain('2026')
+    expect(dayWords(taken('2025-12-20T12:00:00Z', 'UTC'), NOW)).toContain('2025')
+  })
+
+  it('says the history starts where sharing did, and may not be all there is', () => {
+    expect(startWords(taken('2026-12-08T12:00:00Z', 'UTC'), NOW)).toMatch(/starts on .*8.*may hold earlier ones/)
+  })
+
+  it('tells two nobody has named apart in one line', () => {
+    const share = { id: 'a', name: null, ended: false }
+    expect(called({ ...share, pairedAt: '2026-12-18T12:00:00Z' })).toMatch(/Someone you follow, paired .*18/)
+    expect(called({ ...share, pairedAt: null })).toBe('Someone you follow')
+    expect(called({ ...share, name: 'Mum', pairedAt: '2026-12-18T12:00:00Z' })).toBe('Mum')
   })
 })

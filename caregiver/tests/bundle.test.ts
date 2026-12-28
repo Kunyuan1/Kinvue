@@ -40,6 +40,7 @@ const REACHED = [
   'core/sync/message.ts',
   'core/sync/pairing.ts',
   'core/sync/protocol.ts',
+  'core/trend/index.ts',
 ]
 
 let inputs: Metafile['inputs']

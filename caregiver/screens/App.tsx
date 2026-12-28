@@ -4,10 +4,11 @@ import { useFocusWhenShown } from '@kinvue/ui/focus'
 import SectionBoundary from '@kinvue/ui/SectionBoundary'
 import type { PairingState } from '../pairing'
 import type { CaregiverClient, ShareListed } from '../phone'
-import Followed from './Followed'
+import Followed, { headingOf } from './Followed'
+import History from './History'
 import Pair from './Pair'
-import { PRIMARY } from './sizes'
-import { FRAMING, storageWords } from './words'
+import { BUTTON, PRIMARY } from './sizes'
+import { called, FRAMING, storageWords } from './words'
 
 /**
  * The caregiver's app (KV-318, #42): everyone this phone follows, each with their latest
@@ -25,6 +26,9 @@ export default function App({
   const [failed, setFailed] = useState<string | null>(null)
   /** The pairing drawn instead of the list, as it stood when it was opened. */
   const [pairing, setPairing] = useState<PairingState | null>(null)
+
+  /** The share whose history is drawn instead of the list. */
+  const [viewing, setViewing] = useState<string | null>(null)
 
   const load = useCallback(async (): Promise<void> => {
     try {
@@ -75,6 +79,33 @@ export default function App({
       />
     )
   }
+  const viewed = shares?.find((s) => s.id === viewing)
+  if (viewed !== undefined) {
+    return (
+      <main className="mx-auto max-w-xl px-5 py-8">
+        {/* Outside the boundary: a history that cannot be drawn still has a way back. */}
+        <button type="button" onClick={() => setViewing(null)} className={`mb-6 ${BUTTON}`}>
+          Back to the latest check-ins
+        </button>
+        <SectionBoundary
+          // Another person's is another screen: nothing drawn of one is left for the next.
+          key={viewed.id}
+          fallback="This history could not be shown. What this phone holds is unchanged."
+          className={CARD_BOX}
+          resetKey={viewed}
+        >
+          <History
+            client={client}
+            share={viewed}
+            others={(shares ?? []).filter((s) => s.id !== viewed.id && !s.ended)}
+            now={now}
+            onOther={setViewing}
+            onChanged={() => void load()}
+          />
+        </SectionBoundary>
+      </main>
+    )
+  }
   return (
     <List
       client={client}
@@ -83,6 +114,7 @@ export default function App({
       now={now}
       onChanged={() => void load()}
       onFollow={() => void follow()}
+      onHistory={setViewing}
     />
   )
 }
@@ -98,6 +130,7 @@ function List({
   now,
   onChanged,
   onFollow,
+  onHistory,
 }: {
   client: CaregiverClient
   shares: ShareListed[] | null
@@ -105,8 +138,14 @@ function List({
   now: () => number
   onChanged: () => void
   onFollow: () => void
+  onHistory: (share: string) => void
 }): React.JSX.Element {
   const heading = useFocusWhenShown<HTMLHeadingElement>()
+  const [glances, setGlances] = useState<Readonly<Record<string, string>>>({})
+  const onGlance = useCallback((share: string, words: string): void => {
+    setGlances((all) => (all[share] === words ? all : { ...all, [share]: words }))
+  }, [])
+  const followed = (shares ?? []).filter((s) => !s.ended)
   return (
     <main className="mx-auto max-w-xl px-5 py-8">
       <header className="mb-6">
@@ -122,6 +161,26 @@ function List({
           pairing, and the person there decides what is shared.
         </p>
       )}
+      {/* In the order they were paired, always: whoever needs a look first would be a ranking of
+          people by how they are, and would move under a thumb (KV-321). */}
+      {followed.length > 1 && (
+        <nav aria-label="Everyone you follow" className="mb-10">
+          <ul className="space-y-3">
+            {followed.map((share) => (
+              <li key={share.id}>
+                <button
+                  type="button"
+                  onClick={() => document.getElementById(headingOf(share.id))?.focus()}
+                  className={`w-full text-left ${BUTTON}`}
+                >
+                  <span className="block font-medium">{called(share)}</span>
+                  <span className="block text-(--color-muted)">{glances[share.id]}</span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        </nav>
+      )}
       <div className="space-y-10">
         {shares?.map((share) => (
           <SectionBoundary
@@ -130,7 +189,14 @@ function List({
             className={CARD_BOX}
             resetKey={share}
           >
-            <Followed client={client} share={share} now={now} onChanged={onChanged} />
+            <Followed
+              client={client}
+              share={share}
+              now={now}
+              onChanged={onChanged}
+              onGlance={onGlance}
+              onHistory={() => onHistory(share.id)}
+            />
           </SectionBoundary>
         ))}
       </div>

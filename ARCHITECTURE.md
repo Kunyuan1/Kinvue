@@ -1897,7 +1897,7 @@ are cheap to honour today and expensive to retrofit once real check-ins exist.
   exports map ends in `"./*"`. With one consumer that describes the filesystem rather
   than a surface anyone chose, and it cannot keep a module internal. Naming what the
   relay may import is #39's to decide when it imports anything, and the caregiver
-  client's is #42's, which reaches fourteen modules and pins which (KV-315, KV-318); each
+  client's is #42's, which reaches fifteen modules and pins which (KV-315, KV-318, KV-321); each
   narrows the map, so that widening it afterwards is a change someone has to make on
   purpose, as a new route past KV-15 is (review of #214).
 - **`core/session/store.ts` and `protect.ts` stay in `core/`** (KV-38). They are the two
@@ -1981,7 +1981,7 @@ field to it (KV-53, KV-87, KV-100, KV-138, KV-154), and a sixth must not leave b
   card **is** shared (KV-37): its stored verdict already says it was compared with demo
   data, and holding back a real check-in would be the wrong way round. What the viewer's
   chart draws beside such a card — it holds none of the days its usual was built from — is
-  #42's to decide; the count it needs (`baselineSeededSessions`) travels with the card.
+  no usual, and a sentence saying why (KV-321, `trendAsSent`).
 - It travels end-to-end encrypted and signed, through a relay that cannot read it (KV-33).
 
 ### Who sees it, and how it is taken back (KV-31)
@@ -3039,7 +3039,7 @@ native** apps reuse nothing and mean two codebases.
   needs around them does not exist in either app. The caregiver app is the many-people case
   — a parent with three children who each look, a relative following more than one person
   (#18) — so a person index, a switcher and a combined "today" view are new work for #42,
-  not reuse. (An aide with six clients was named here too; KV-35 puts that case outside
+  not reuse (**built** in KV-321). (An aide with six clients was named here too; KV-35 puts that case outside
   the scope, behind its tripwires 1 and 2.)
 - **A webview**, less native in feel than React Native.
 - When the repo is split (#38), the shared components move to a `ui` package beside
@@ -3118,8 +3118,8 @@ open.
 Chromium 152 with no Node in the page. No iPhone or Android webview has run it.
 
 **The first screens (KV-318).** Built 2026-12-27, the second part of #42: pairing, and the
-latest check-ins of each person followed. History, trends, and a view made for many people
-are the next. In `caregiver/screens/`, over the client above and nothing else.
+latest check-ins of each person followed. History, trends, and a view of several people came
+next (KV-321, below). In `caregiver/screens/`, over the client above and nothing else.
 
 - **The card is the dashboard's own**, moved with the chart, the boundary and the colours to
   `ui/`, which may import neither app. Lint holds that, and the dashboard's built stylesheet
@@ -3165,6 +3165,48 @@ are the next. In `caregiver/screens/`, over the client above and nothing else.
 device's own code: paired by code, named, a day's check-in with every rule that fired, the
 relay gone, and the share ended, which left nothing in storage but its id and the name. Not
 on a phone, and not with a screen reader.
+
+**History, trends and several people (KV-321).** Built 2026-12-27, the last of the screens #42
+asks for. Each person's section opens a page of its own: the dashboard's chart, then every
+check-in this phone holds for them.
+
+- **No usual is drawn unless it is the one the latest card had.** A viewer holds what it was
+  sent, and a usual worked out from less would contradict the card under it. Most often it
+  holds everything that counts, since sharing starts at the earliest check-in behind the
+  usual (KV-32). `trendAsSent` checks rather than trusts that: the check-ins held must match
+  the card's own count of them and when the first and last were taken, under rules this app
+  has. Otherwise there is no line, no band, and a sentence saying why. It catches seeded days,
+  which never leave, one held aside, and one deleted at the check-in device since. Matching a
+  count and two times is not proof that every one between is the same, so a swap inside the
+  span would pass; nothing in the app makes one.
+- **What an earlier day was found to be is read off its card**, not worked out again. The days
+  nearest the start of sharing were compared with check-ins this phone was never sent.
+- **Where the history starts is said**, and that their check-in computer may hold earlier
+  ones, so a chart that begins where sharing did is not read as beginning where they did.
+- **Days with none are counted, and no more is said of them.** "No check-in is shown here for
+  the 3 days between", by the days where the person was. Some people check in twice a week:
+  whether one was missed is #44's. A gap in the *stream* cannot be inside the history, since
+  receiving stops at one (T13); it is said above it, as on the first screen, by the same code.
+- **A fortnight of days at a time**, every rule in full on each. A press adds a fortnight and
+  puts the focus on the first day it added, so reading goes on from there.
+- **Several people are a line each at the top, in the order they were paired.** Never whoever
+  needs a look first: that would rank people by how they are, and move a line under a thumb.
+- **A line may not reassure more than the cards do.** It gives every verdict of the day in
+  order ("Looks different, then Looks normal"), gives a date and no verdict when the latest is not
+  from today, and says there may be newer when the relay did not answer, a delivery stopped,
+  or a check-in is held aside that is not on the screen.
+- **The chart is drawn narrow on a phone**, near the size its text is given; the dashboard's
+  drawing scaled down put its dates at about five pixels. A finger lifting leaves the tapped
+  day's reading up, where a mouse leaving takes it down.
+- **The card wraps.** At twice the text size its date and last reading ran off a phone's edge.
+  The dashboard's cards wrap the same way when as cramped, and its chart answers a tap; nothing
+  else it draws has changed.
+
+*Seen outside the tests:* at 375 by 812 in Chromium, over the real relay and the check-in
+device's own sealing: two people, one of 34 check-ins with their usual drawn and one with a
+check-in missing from behind it and none drawn; the rest of a history opened; the relay
+stopped; the people's lines by keyboard; and the history, the list and the pairing form at
+twice the text size with nothing past the edge. Not on a phone, and not with a screen reader, which wait for the shell (#179).
 
 ### What a record carries on its own (KV-30)
 
@@ -4124,7 +4166,7 @@ code on two screens can.
   sharing screen (#40; #36's T2).
 - **No caregiver app yet.** The check-in device now pairs phones and sends them its
   check-ins through the household's relay (#40, #41), and the code that receives and
-  checks them on a phone is built (KV-315), with its first screens (KV-318), but there is
+  checks them on a phone is built (KV-315), with its screens (KV-318, KV-321), but there is
   no app around them to install: until #179's shell, the caregiver still has to be at the same machine
   as the camera, which is precisely backwards for the family-member-at-a-distance case the
   product is for. Remote access renegotiates the privacy guarantees, which is why it is

@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { presentAll, scoreSession } from '@kinvue/core/scoring'
+import { trendOf } from '@kinvue/core/trend'
 import { checkInMessage } from '@kinvue/core/sync/message'
 import { toShared } from '@kinvue/core/share'
 import { newSecrets, publicKeys, random32 } from '../crypto'
@@ -118,6 +119,16 @@ it('pairs, names someone, and shows their latest check-in as their own computer 
   const shown = presentAll(records).get(records[8]!.id)
   expect(await screen.findByText(shown!.label)).toBeTruthy()
   expect(screen.getByText(shown!.summary)).toBeTruthy()
+
+  // Their history, and the usual the check-in computer draws, from what crossed (KV-321).
+  press('History and trends')
+  await waitFor(() => expect(document.querySelectorAll('article')).toHaveLength(9))
+  const usual = trendOf(records, 'pat', 'pulse')!.usual
+  expect(usual).not.toBeNull()
+  expect(screen.getByText(`their usual ${Math.round(usual!)} bpm`)).toBeTruthy()
+  press('Back to the latest check-ins')
+  // Coming back asks again, as opening does.
+  await screen.findByRole('button', { name: 'Ask for new check-ins' })
   // The name is kept in the phone's secure storage, and not beside the check-ins.
   expect(kept.secrets.kept.get('shares')).toContain(NAME)
   expect(JSON.stringify([...kept.files.kept])).not.toContain(NAME)

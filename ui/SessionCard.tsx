@@ -74,8 +74,10 @@ export default function SessionCard({
 
   return (
     <article className={CARD_BOX}>
-      <header className="flex items-baseline justify-between gap-4">
-        <div>
+      {/* Each wraps where the text is large and the screen narrow (KV-321): a phone at twice the
+          text size ran the date and the last reading off the card's edge. */}
+      <header className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
+        <div className="flex-1 basis-36">
           <p className={`font-medium ${FLAG_COLOR[flag]}`}>
             {presentation?.label ?? FLAG_LABEL[flag]}
           </p>
@@ -115,7 +117,7 @@ export default function SessionCard({
         </p>
       )}
 
-      <dl className="mt-4 flex gap-6 text-sm">
+      <dl className="mt-4 flex flex-wrap gap-x-6 gap-y-3 text-sm">
         <Reading metric="pulse" value={vitals.pulseRateBpm} />
         <Reading metric="breathing" value={vitals.breathingRateBrpm} />
         <Reading metric="hrv" value={vitals.hrvRmssdMs} />

@@ -6,11 +6,14 @@ import {
   type Stat,
 } from '../baseline'
 import {
+  ALL_RULES,
   canBeCalledUsual,
   METRIC_NAME,
   READING_LABEL,
   READING_UNIT,
   readingText,
+  RULES_VERSION,
+  VERDICTS_MOVED_IN,
   flaggedIn,
   narrowestRangeAround,
   usualRangeOf,
@@ -121,6 +124,13 @@ export interface Trend {
    * around a usual the rules would quote — and where the rules would not run.
    */
   usualRange: UsualRange | null
+  /**
+   * On a viewer's chart, why no usual is drawn though the check-in device may have one
+   * (`trendAsSent`); null everywhere else, where `usual` says all there is to say.
+   * `not-all-here`: the check-ins held are not known to be the ones the latest was compared
+   * with. `other-rules`: they are, and this app does not have the rules that compared it.
+   */
+  usualWithheld: 'not-all-here' | 'other-rules' | null
   /** Readings of this metric behind that usual, whether or not it is one yet. */
   usualReadings: number
   /** Whether the latest check-in measured this metric at all. */
@@ -179,6 +189,58 @@ export function trendOf(
   personId: string,
   metric: ComparedMetric,
 ): Trend | null {
+  return shaped(records, personId, metric, false)
+}
+
+/**
+ * The same trend on a viewer's device (KV-321), which holds only what it was sent (KV-32).
+ *
+ * Sharing starts at the earliest check-in behind the usual, so most often what is held is
+ * what the latest was compared with, and the chart is the dashboard's. Not always: one may
+ * have been deleted at the check-in device since, or held aside here, or have been a seeded
+ * day, which never leaves. A usual worked out from less than its card had would contradict the
+ * card in front of a caregiver, so **it is drawn only when the check-ins held are the ones the
+ * latest card says it was compared with** (their count, and when the first and last were
+ * taken), by rules this app has. Otherwise `usualWithheld` says why there is none.
+ *
+ * What the other days' cards said is read off those cards, never worked out again: the days
+ * nearest the start of sharing were compared with check-ins this device was never sent.
+ */
+export function trendAsSent(
+  records: readonly SessionRecord[],
+  personId: string,
+  metric: ComparedMetric,
+): Trend | null {
+  return shaped(records, personId, metric, true)
+}
+
+/** Why the usual worked out from `baseline` is not known to be the one `latest` was given. */
+function whyWithheld(latest: SessionRecord, baseline: Baseline): Trend['usualWithheld'] {
+  const card = latest.assessment
+  if (
+    card === undefined ||
+    card.baselineSessions !== baseline.sessions ||
+    card.baselineSpan?.from !== baseline.span?.from ||
+    card.baselineSpan?.to !== baseline.span?.to
+  ) {
+    return 'not-all-here'
+  }
+  const by = card.rulesVersion
+  return by === undefined || by < VERDICTS_MOVED_IN || by > RULES_VERSION ? 'other-rules' : null
+}
+
+/** Whether a rule comparing `metric` fired on `record`'s own card. */
+const flaggedOnCard = (record: SessionRecord, metric: ComparedMetric): boolean =>
+  record.assessment?.firedRules.some((fired) =>
+    ALL_RULES.some((rule) => rule.id === fired.id && rule.compares?.metric === metric),
+  ) === true
+
+function shaped(
+  records: readonly SessionRecord[],
+  personId: string,
+  metric: ComparedMetric,
+  asSent: boolean,
+): Trend | null {
   const theirs = recordsOf(records, personId).sort((a, b) =>
     a.capturedAt.localeCompare(b.capturedAt),
   )
@@ -189,7 +251,9 @@ export function trendOf(
   // What the latest check-in was scored against: the check-ins before it.
   const before = theirs.filter((r) => r.capturedAt < latest.capturedAt)
   const window = baselineWindow(before)
-  const stat = USUAL[metric](computeBaseline(before))
+  const baseline = computeBaseline(before)
+  const usualWithheld = asSent ? whyWithheld(latest, baseline) : null
+  const stat = usualWithheld === null ? USUAL[metric](baseline) : null
   const read = READING[metric]
 
   const points = [...window, latest].flatMap((r): TrendPoint[] => {
@@ -234,6 +298,10 @@ export function trendOf(
     band === null
       ? 0
       : days.slice(0, -1).filter(({ point }) => {
+          if (asSent) {
+            const card = theirs.find((r) => r.id === point.id)
+            return card !== undefined && flaggedOnCard(card, metric) !== flaggedIn(band, point.value)
+          }
           const own = USUAL[metric](
             computeBaseline(theirs.filter((o) => o.capturedAt < point.capturedAt)),
           )
@@ -265,6 +333,7 @@ export function trendOf(
     daysWithMore: days.filter((d) => d.earlier.length > 0).length,
     usual: canBeCalledUsual(stat) ? stat.mean : null,
     usualRange: band,
+    usualWithheld,
     usualReadings: stat?.n ?? 0,
     latestMeasured: read(latest.vitals) !== null,
     seededPoints: drawn.filter((p) => p.seeded).length,
@@ -486,7 +555,15 @@ export function trendNotes(trend: Trend): string[] {
         : `The ${trend.refusedSince} most recent check-ins could not be used${then}`,
     )
   }
-  if (trend.usual === null) {
+  if (trend.usualWithheld !== null) {
+    notes.push(
+      trend.usualWithheld === 'not-all-here'
+        ? 'No usual is drawn here: this phone may not have every check-in the latest was ' +
+            'compared with. Its card says what was found.'
+        : 'No usual is drawn here: the latest check-in was compared by a different version of ' +
+            'the rules from the one in this app. Its card says what was found.',
+    )
+  } else if (trend.usual === null) {
     notes.push(
       `No usual for ${name} yet — ${trend.usualReadings} of the ${MIN_BASELINE_SESSIONS} ` +
         'readings needed, so there is no line to compare with.',
