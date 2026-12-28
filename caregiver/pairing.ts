@@ -209,7 +209,8 @@ function heldOf(kept: Record<string, unknown>): Held {
   const holds =
     isShareId(h.share) &&
     typeof h.address === 'string' &&
-    'origin' in relayAddress(h.address) &&
+    // An address one could have been typed as. Whether this app may use it, `createViewerRelay` says.
+    'origin' in relayAddress(h.address, true) &&
     isPairingId(h.pairing) &&
     Number.isSafeInteger(h.startedAt) &&
     isSecrets(h.secrets) &&
@@ -255,7 +256,7 @@ export function createViewerPairing(options: {
   shares: ShareStore
   fetch?: typeof fetch
   now?: () => number
-  /** Whether a relay on this very machine may be paired through over http: see `relayAddress`. */
+  /** See `relayAddress`. Left out, https alone. */
   thisMachine?: boolean
 }): ViewerPairing {
   const { secrets: keeping, shares } = options
@@ -328,7 +329,13 @@ export function createViewerPairing(options: {
   const outOfTime = (h: Held): boolean => now() - h.startedAt >= PAIRING_TTL_MS
 
   const relayOf = (h: Held): ViewerRelay =>
-    createViewerRelay({ address: h.address, secrets: h.secrets, fetch: options.fetch, now })
+    createViewerRelay({
+      address: h.address,
+      secrets: h.secrets,
+      fetch: options.fetch,
+      now,
+      thisMachine: options.thisMachine,
+    })
 
   /**
    * The pairing is over, and this phone had a code: whether the person approved it is asked
@@ -412,7 +419,7 @@ export function createViewerPairing(options: {
 
     start: (address, typed) =>
       exclusive(async () => {
-        const relay = relayAddress(address, options.thisMachine)
+        const relay = relayAddress(address, options.thisMachine === true)
         if ('problem' in relay) return { ok: false, words: relay.problem }
         const pairing = pairingIdOf(typed)
         if (pairing === null) {

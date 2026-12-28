@@ -93,6 +93,9 @@ describe('a request made by the phone', () => {
     await expect(through('https://relay.example', { credentials: 'omit' })).rejects.toThrow('no redirect')
     await expect(through('https://relay.example', { redirect: 'error' })).rejects.toThrow('no cookie')
     await expect(through('https://relay.example', { ...ALWAYS, method: 'POST', body: new Blob(['a']) })).rejects.toThrow('text alone')
+    // One that brings its own method and body, which would not be sent (review of #328).
+    const whole = new Request('https://relay.example', { method: 'POST', body: 'a' })
+    await expect(through(whole, ALWAYS)).rejects.toThrow('takes an address')
     expect(asked).toEqual([])
   })
 
@@ -139,8 +142,11 @@ describe('the client over it', () => {
       createCaregiverClient({ phone: phoneOf(answers), fetch: fetchThrough(answers), now: () => home.clock.at, thisMachine })
     const opened = await home.pairing.open()
     if (opened.step !== 'waiting') throw new Error(opened.step)
-    const refused = await client(false).pairing.start(home.base, opened.pairing)
-    expect(JSON.stringify(refused)).toContain('has to be reached over https://')
+    // Left out as much as said: silence is never yes.
+    for (const thisMachine of [false, undefined]) {
+      const refused = await client(thisMachine).pairing.start(home.base, opened.pairing)
+      expect(JSON.stringify(refused)).toContain('has to be reached over https://')
+    }
     expect([asked.length, kept.secrets.kept.size]).toEqual([0, 0])
     // A debug build may: the relay here is on this machine.
     await client(true).pairing.start(home.base, opened.pairing)
@@ -149,7 +155,7 @@ describe('the client over it', () => {
 
   it('pairs, receives and keeps, with every request the phone’s', async () => {
     const { answers, kept, asked } = native()
-    const client = createCaregiverClient({ phone: phoneOf(answers), fetch: fetchThrough(answers), now: () => home.clock.at })
+    const client = createCaregiverClient({ phone: phoneOf(answers), fetch: fetchThrough(answers), now: () => home.clock.at, thisMachine: true })
 
     const opened = await home.pairing.open()
     if (opened.step !== 'waiting') throw new Error(opened.step)

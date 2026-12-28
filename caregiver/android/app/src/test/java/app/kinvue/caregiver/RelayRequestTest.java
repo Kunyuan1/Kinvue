@@ -121,10 +121,15 @@ public class RelayRequestTest {
     }
 
     @Test
-    public void doesNotPassOffADamagedAnswerAsText() {
+    public void doesNotPassOffADamagedAnswerAsText() throws Exception {
         sentAs = StandardCharsets.ISO_8859_1;
         answer = "HTTP/1.1 200 OK\r\ncontent-length: 1\r\nconnection: close\r\n\r\né";
         assertThrows(IOException.class, () -> new RelayRequest().send(url("/"), "GET", Map.of(), null));
+        // A refusal is still one, and which.
+        answer = "HTTP/1.1 502 Bad Gateway\r\ncontent-length: 1\r\nconnection: close\r\n\r\né";
+        RelayRequest.Answer refused = new RelayRequest().send(url("/"), "GET", Map.of(), null);
+        assertEquals(502, refused.status());
+        assertEquals("", refused.body());
     }
 
     @Test

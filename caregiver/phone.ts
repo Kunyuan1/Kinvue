@@ -70,7 +70,7 @@ export function createCaregiverClient(options: {
   phone: Phone
   fetch?: typeof fetch
   now?: () => number
-  /** False where the app speaks https alone: see `relayAddress`. */
+  /** See `relayAddress`. Left out, https alone. */
   thisMachine?: boolean
 }): CaregiverClient {
   const { phone, now } = options
@@ -128,6 +128,7 @@ export function createCaregiverClient(options: {
             secrets: share.secrets,
             fetch: options.fetch,
             now,
+            thisMachine: options.thisMachine,
           })
           const received = await receiveOnce({ share, relay, store })
           if (received.kind === 'ended-unconfirmed') unsigned.add(id)

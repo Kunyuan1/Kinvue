@@ -27,19 +27,20 @@ public class PhonePlugin extends Plugin {
 
     private final ExecutorService network = Executors.newCachedThreadPool();
     private final Map<String, RelayRequest> asking = new ConcurrentHashMap<>();
+    private AppLock lock;
     private Places places;
 
     @Override
     public void load() {
-        // Left out of every backup by Android itself, and out of reach of the page's own requests:
-        // Capacitor serves it the ordinary folders at an address, whether or not this is locked.
-        places = Places.under(getContext().getNoBackupFilesDir(), new PhoneKey());
+        CaregiverApp app = CaregiverApp.of(getContext());
+        lock = app.lock;
+        places = app.places();
     }
 
     /** Waits for the phone's unlock: nothing kept reaches the page before it. */
     @PluginMethod
     public void read(PluginCall call) {
-        MainActivity.LOCK.whenOpen(() ->
+        lock.whenOpen(this, () ->
             on(places.disk, call, () -> {
                 String text = place(call).read(name(call));
                 JSObject kept = new JSObject();
@@ -115,6 +116,8 @@ public class PhonePlugin extends Plugin {
 
     @Override
     protected void handleOnDestroy() {
+        // What this page asked to read and is still waiting for: there is no page to tell.
+        lock.forget(this);
         network.shutdown();
     }
 

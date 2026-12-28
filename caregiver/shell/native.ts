@@ -56,6 +56,8 @@ export function fetchThrough(native: Native): typeof fetch {
     if (redirect !== 'error' || credentials !== 'omit') {
       throw new TypeError('the phone follows no redirect and keeps no cookie')
     }
+    // Its method, headers and body would be left behind.
+    if (input instanceof Request) throw new TypeError('the phone takes an address, and the rest beside it')
     if (body !== null && typeof body !== 'string') throw new TypeError('the phone sends text alone')
     signal?.throwIfAborted()
     // Not a count: that starts again when the page does, and the phone's side does not.
@@ -65,7 +67,7 @@ export function fetchThrough(native: Native): typeof fetch {
       const { status, body: text } = await Promise.race([
         native.request({
           id,
-          url: input instanceof Request ? input.url : String(input),
+          url: String(input),
           method,
           headers: Object.fromEntries(new Headers(headers)),
           body,

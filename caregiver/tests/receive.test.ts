@@ -44,6 +44,7 @@ const answering = (status: number, body: unknown) => async (): Promise<Response>
 const open = (): CaregiverClient =>
   createCaregiverClient({
     phone: kept,
+    thisMachine: true,
     now: () => home.clock.at,
     fetch: (input, init) => {
       const { pathname } = new URL(String(input))

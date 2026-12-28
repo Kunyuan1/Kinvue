@@ -12,13 +12,19 @@ import java.util.List;
  *
  * <p>It is kept here and not by the page, which cannot answer for itself. The page is not told
  * it is locked: what it asks to read waits.
+ *
+ * <p>There is one, and it outlives every screen. So each thing given to it to run comes with the
+ * screen's own object, and {@link #forget} lets go of all that object gave.
  */
 final class AppLock {
+
+    private record Given(Object by, Runnable then) {}
 
     private static final long HERE = -1;
 
     private final long graceMs;
-    private final List<Runnable> waiting = new ArrayList<>();
+    private final List<Given> waiting = new ArrayList<>();
+    private final List<Given> watching = new ArrayList<>();
     private boolean open = false;
     private long leftAt = HERE;
 
@@ -32,15 +38,19 @@ final class AppLock {
     }
 
     /** The app is in sight again at {@code now}: whether it is open still. */
-    synchronized boolean returned(long now) {
-        if (open && leftAt != HERE && now - leftAt > graceMs) open = false;
-        leftAt = HERE;
-        return open;
+    boolean returned(long now) {
+        boolean tooLong;
+        synchronized (this) {
+            tooLong = leftAt != HERE && now - leftAt > graceMs;
+            leftAt = HERE;
+        }
+        if (tooLong) lock();
+        return isOpen();
     }
 
     /** The phone's own unlock was given: what waited runs, in the order it was asked. */
     void opened() {
-        List<Runnable> now;
+        List<Given> now;
         synchronized (this) {
             open = true;
             // The unlock can be a screen of the system's, over this one. That was not leaving.
@@ -48,11 +58,18 @@ final class AppLock {
             now = new ArrayList<>(waiting);
             waiting.clear();
         }
-        for (Runnable each : now) each.run();
+        for (Given each : now) each.then().run();
     }
 
-    synchronized void lock() {
-        open = false;
+    /** Locks it. Whoever watches is told, when it had been open. */
+    void lock() {
+        List<Given> now;
+        synchronized (this) {
+            if (!open) return;
+            open = false;
+            now = new ArrayList<>(watching);
+        }
+        for (Given each : now) each.then().run();
     }
 
     synchronized boolean isOpen() {
@@ -60,13 +77,24 @@ final class AppLock {
     }
 
     /** Runs {@code then} at once when open, and otherwise once it is. */
-    void whenOpen(Runnable then) {
+    void whenOpen(Object by, Runnable then) {
         synchronized (this) {
             if (!open) {
-                waiting.add(then);
+                waiting.add(new Given(by, then));
                 return;
             }
         }
         then.run();
+    }
+
+    /** Runs {@code then} each time it locks. */
+    synchronized void whenLocked(Object by, Runnable then) {
+        watching.add(new Given(by, then));
+    }
+
+    /** Drops everything {@code by} gave: it is gone, and so is whoever would have been answered. */
+    synchronized void forget(Object by) {
+        waiting.removeIf((given) -> given.by() == by);
+        watching.removeIf((given) -> given.by() == by);
     }
 }

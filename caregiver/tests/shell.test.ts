@@ -83,12 +83,35 @@ describe('the page is the one in the app (KV-34, KV-327)', () => {
     expect(main.indexOf('NoWebViewPlugin.class')).toBeLessThan(main.indexOf('super.onCreate'))
   })
 
-  it('locks as the screen goes dark and as it is closed, before another could open (review of #328)', () => {
+  it('locks as the screen goes dark and as it is closed, whatever became of the screen (review of #328)', () => {
+    // The lock and what closes it are the app's, made once, and outlive any screen of it.
+    const app = code(`${JAVA}/CaregiverApp.java`)
+    expect(app).toMatch(/final AppLock lock = new AppLock\(60_000\);/)
+    expect(app).toMatch(/registerReceiver\(\s+new BroadcastReceiver\(\) \{\s+@Override\s+public void onReceive\(Context context, Intent intent\) \{\s+lock\.lock\(\);\s+\}\s+\},\s+new IntentFilter\(Intent\.ACTION_SCREEN_OFF\)/)
+    expect(app).not.toContain('unregisterReceiver')
+    expect(code(`${ANDROID}/app/src/main/AndroidManifest.xml`)).toMatch(/<application\s+android:name="\.CaregiverApp"/)
     const main = code(`${JAVA}/MainActivity.java`)
-    expect(main).toContain('registerReceiver(dark, new IntentFilter(Intent.ACTION_SCREEN_OFF));')
-    expect(main).toMatch(/onReceive\(Context context, Intent intent\) \{\s+LOCK\.lock\(\);\s+draw\(\);/)
-    expect(main).toMatch(/void onPause\(\) \{\s+super\.onPause\(\);\s+if \(isFinishing\(\)\) LOCK\.lock\(\);/)
-    expect(all(main, /LOCK\.(lock)\(\)/g)).toHaveLength(2)
+    expect(main).toMatch(/void onPause\(\) \{\s+super\.onPause\(\);\s+if \(isFinishing\(\)\) lock\.lock\(\);/)
+    expect(main + code(`${JAVA}/PhonePlugin.java`)).not.toMatch(/new AppLock|registerReceiver/)
+  })
+
+  it('lets the page go when it locks, and what a screen asked when that is gone (review of #328)', () => {
+    const main = code(`${JAVA}/MainActivity.java`)
+    expect(main).toContain('lock.whenLocked(this, this::letGo);')
+    expect(main).toMatch(/void letGo\(\) \{\s+draw\(\);\s+if \(bridge != null && !isFinishing\(\)\) bridge\.reload\(\);/)
+    expect(main).toMatch(/void onDestroy\(\) \{\s+lock\.forget\(this\);/)
+    const plugin = code(`${JAVA}/PhonePlugin.java`)
+    expect(plugin).toMatch(/void read\(PluginCall call\) \{\s+lock\.whenOpen\(this, \(\) ->/)
+    expect(plugin).toMatch(/void handleOnDestroy\(\) \{\s+lock\.forget\(this\);/)
+    // Capacitor's reload is the app's own page again, and nothing of the last one's.
+    expect(text(`${CAPACITOR}/src/main/java/com/getcapacitor/Bridge.java`)).toMatch(/void reload\(\) \{\s+webView\.post\(\(\) -> webView\.loadUrl\(appUrl\)\);/)
+  })
+
+  it('opens on a strong unlock or the PIN, and is in no picture on any version (review of #328)', () => {
+    const main = code(`${JAVA}/MainActivity.java`)
+    expect(all(main, /(?:Authenticators|Authenticators\.\w+ \|) *\.?(BIOMETRIC_\w+|DEVICE_\w+)/g)).toEqual(['BIOMETRIC_STRONG', 'DEVICE_CREDENTIAL'])
+    expect(main).toMatch(/super\.onCreate\(state\);\s+lock = [^;]+;\s+getWindow\(\)\.addFlags\(WindowManager\.LayoutParams\.FLAG_SECURE\);/)
+    expect(main).not.toMatch(/clearFlags|setRecentsScreenshotEnabled|SDK_INT/)
   })
 
   it('follows nothing out of the app', () => {
@@ -132,14 +155,19 @@ describe('the native half is ours, Capacitor’s and Google’s (KV-327)', () =>
   })
 
   it('keeps one store, one key and one queue however many screens there are (review of #328)', () => {
-    // What PlacesTest.java shows of `Places` is only so while nothing else makes them.
-    const made = ['PhonePlugin', 'MainActivity', 'Places'].flatMap((f) =>
-      all(code(`${JAVA}/${f}.java`), /(?:new |\.new)(Kept|Sealed|PhoneKey|SingleThreadExecutor)\(/g).map((what) => `${f} ${what}`),
+    // Android makes one CaregiverApp for as long as the app runs, so what only it makes is one.
+    const made = ['CaregiverApp', 'PhonePlugin', 'MainActivity', 'Places'].flatMap((f) =>
+      all(code(`${JAVA}/${f}.java`), /(?:new |\.new)(Places|Kept|Sealed|PhoneKey|PhoneDisk|SingleThreadExecutor)\(/g).map((what) => `${f} ${what}`),
     )
     expect(made).toEqual([
-      'PhonePlugin PhoneKey', 'Places SingleThreadExecutor', 'Places Kept', 'Places Sealed', 'Places Kept',
+      'CaregiverApp Places', 'CaregiverApp PhoneKey', 'CaregiverApp PhoneDisk',
+      'Places SingleThreadExecutor', 'Places Kept', 'Places Sealed', 'Places Kept',
     ])
-    expect(code(`${JAVA}/PhonePlugin.java`)).toContain('Places.under(getContext().getNoBackupFilesDir(), new PhoneKey())')
+    const app = code(`${JAVA}/CaregiverApp.java`)
+    expect(app).toMatch(/void onCreate\(\) \{\s+super\.onCreate\(\);\s+places = new Places\(getNoBackupFilesDir\(\), new PhoneKey\(\), new PhoneDisk\(\)\);/)
+    // Android's own calls: whether Java's file classes open a folder there is not known.
+    expect(code(`${JAVA}/PhoneDisk.java`)).toMatch(/Os\.open\(folder\.toString\(\), OsConstants\.O_RDONLY, 0\);\s+try \{\s+Os\.fsync\(open\);/)
+    expect(code(`${JAVA}/Kept.java`)).not.toContain('FileChannel')
   })
 
   it('comes through the release’s shrinking with what is found by name (review of #328)', () => {
@@ -186,7 +214,10 @@ describe('what the phone gives the app, and what leaves it (T5, T12)', () => {
     }
     expect(rules).not.toContain('<include')
     // And where Android itself backs nothing up, which Capacitor also serves no page from.
-    expect(all(code(`${JAVA}/PhonePlugin.java`), /getContext\(\)\.(get\w+)\(\)/g)).toEqual(['getNoBackupFilesDir'])
+    const folders = ['CaregiverApp', 'PhonePlugin', 'MainActivity', 'Places', 'Kept'].flatMap((f) =>
+      all(code(`${JAVA}/${f}.java`), /\b(get\w*(?:Dirs?|Directory)|openFile\w+|getSharedPreferences)\(/g),
+    )
+    expect(folders).toEqual(['getNoBackupFilesDir'])
     // It serves the page files from these folders and what is in them, and no other (review of
     // #328). The page's policy, which lets it ask for nothing, is the other half.
     const server = text(`${CAPACITOR}/src/main/java/com/getcapacitor/AndroidProtocolHandler.java`)

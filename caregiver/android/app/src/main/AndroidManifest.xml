@@ -9,6 +9,7 @@
          come back with it, and a key that left the phone would open what was copied.
          `allowBackup` alone does not stop a transfer between phones, so the rules say it too. -->
     <application
+        android:name=".CaregiverApp"
         android:allowBackup="false"
         android:dataExtractionRules="@xml/nothing_leaves"
         android:fullBackupContent="false"

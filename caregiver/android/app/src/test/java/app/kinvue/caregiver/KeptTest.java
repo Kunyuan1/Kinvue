@@ -10,7 +10,6 @@ import java.io.IOException;
 import java.nio.charset.CharacterCodingException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
-import java.nio.file.Path;
 import java.security.GeneralSecurityException;
 import java.util.ArrayList;
 import java.util.List;
@@ -27,16 +26,11 @@ public class KeptTest {
 
     private final List<String> synced = new ArrayList<>();
 
-    /** With the folder's own flush recorded and not made: Windows opens no folder. */
-    private final class Here extends Kept {
-        Here(File folder, Seal seal) {
-            super(folder, seal);
-        }
-
-        @Override
-        void sync(Path folder) {
-            synced.add(folder.getFileName() + ":" + String.join(",", names(folder.toFile())));
-        }
+    /** With each folder's flush recorded and not made: that is Android's to do (`PhoneDisk`). */
+    private Kept here(File folder, Kept.Seal seal) {
+        return new Kept(folder, seal, (flushed) ->
+            synced.add(flushed.getFileName() + ":" + String.join(",", names(flushed.toFile())))
+        );
     }
 
     private static List<String> names(File folder) {
@@ -56,14 +50,14 @@ public class KeptTest {
 
     @Test
     public void keepsReadsReplacesAndRemoves() throws Exception {
-        Kept kept = new Here(folder(), null);
+        Kept kept = here(folder(), null);
         assertNull(kept.read("shares"));
         kept.remove("shares");
         assertEquals(List.of(), synced);
         kept.write("shares", "one — é 🙂");
         assertEquals("one — é 🙂", kept.read("shares"));
         kept.write("shares", "two");
-        assertEquals("two", new Here(folder(), null).read("shares"));
+        assertEquals("two", here(folder(), null).read("shares"));
         assertNull(kept.read("Shares-2"));
         kept.remove("shares");
         assertNull(kept.read("shares"));
@@ -71,13 +65,13 @@ public class KeptTest {
         // and gone, and only then said to be.
         assertEquals(List.of("no_backup:files", "app:no_backup", "files:shares", "files:shares", "files:"), synced);
         synced.clear();
-        new Here(folder(), null).write("shares", "three");
+        here(folder(), null).write("shares", "three");
         assertEquals(List.of("no_backup:files", "app:no_backup", "files:shares"), synced);
     }
 
     @Test
     public void leavesWhatWasKeptWhenAWriteIsCutShort() throws Exception {
-        Kept kept = new Here(folder(), null);
+        Kept kept = here(folder(), null);
         kept.write("shares", "whole");
         // As a kill between the two steps leaves it.
         Files.writeString(new File(folder(), "shares.next").toPath(), "ha");
@@ -103,26 +97,23 @@ public class KeptTest {
                 return sealed;
             }
         };
-        new Here(folder(), null).write("shares", "whole");
-        Kept kept = new Here(folder(), broken);
+        here(folder(), null).write("shares", "whole");
+        Kept kept = here(folder(), broken);
         assertThrows(IOException.class, () -> kept.write("shares", "new"));
         assertEquals("whole", kept.read("shares"));
         // A folder where the text should be cannot be replaced: thrown, never passed over.
         assertEquals(true, new File(folder(), "stuck/in").mkdirs());
-        assertThrows(IOException.class, () -> new Here(folder(), null).write("stuck", "x"));
-        assertThrows(IOException.class, () -> new Here(folder(), null).read("stuck"));
+        assertThrows(IOException.class, () -> here(folder(), null).write("stuck", "x"));
+        assertThrows(IOException.class, () -> here(folder(), null).read("stuck"));
     }
 
     @Test
     public void placesTheFolderAgainWhenThatDidNotReachTheDisk() throws Exception {
         List<String> tried = new ArrayList<>();
-        Kept kept = new Kept(folder(), null) {
-            @Override
-            void sync(Path folder) throws IOException {
-                tried.add(folder.getFileName().toString());
-                if (tried.size() == 2) throw new IOException("no");
-            }
-        };
+        Kept kept = new Kept(folder(), null, (folder) -> {
+            tried.add(folder.getFileName().toString());
+            if (tried.size() == 2) throw new IOException("no");
+        });
         assertThrows(IOException.class, () -> kept.write("shares", "x"));
         assertNull(kept.read("shares"));
         kept.write("shares", "x");
@@ -131,7 +122,7 @@ public class KeptTest {
 
     @Test
     public void refusesANameThatIsAPath() {
-        Kept kept = new Here(folder(), null);
+        Kept kept = here(folder(), null);
         for (String name : List.of("", "..", "a/b", "../x", "a.next", "a\\b", "a\n", "x".repeat(201))) {
             assertThrows(name, IllegalArgumentException.class, () -> kept.read(name));
             assertThrows(name, IllegalArgumentException.class, () -> kept.write(name, "x"));
@@ -141,7 +132,7 @@ public class KeptTest {
 
     @Test
     public void doesNotReadDamageAsText() throws Exception {
-        Kept kept = new Here(folder(), null);
+        Kept kept = here(folder(), null);
         kept.write("shares", "x");
         Files.write(new File(folder(), "shares").toPath(), new byte[] { 'a', (byte) 0xff });
         assertThrows(CharacterCodingException.class, () -> kept.read("shares"));
@@ -150,7 +141,7 @@ public class KeptTest {
     @Test
     public void sealsWhatItIsToldToAndOpensItUnderItsOwnNameAlone() throws Exception {
         SecretKey key = aKey();
-        Kept kept = new Here(folder(), new Sealed((make) -> key));
+        Kept kept = here(folder(), new Sealed((make) -> key));
         kept.write("shares", "a secret");
         kept.write("pairing", "another");
         byte[] first = Files.readAllBytes(new File(folder(), "shares").toPath());
@@ -177,7 +168,7 @@ public class KeptTest {
         assertThrows(GeneralSecurityException.class, () -> kept.read("shares"));
         SecretKey other = aKey();
         assertThrows(GeneralSecurityException.class, () ->
-            new Here(folder(), new Sealed((make) -> other)).read("pairing")
+            here(folder(), new Sealed((make) -> other)).read("pairing")
         );
     }
 
@@ -185,7 +176,7 @@ public class KeptTest {
     public void makesAKeyToSealWithAndNeverToOpenWith() throws Exception {
         SecretKey key = aKey();
         List<Boolean> asked = new ArrayList<>();
-        Kept kept = new Here(folder(), new Sealed((make) -> {
+        Kept kept = here(folder(), new Sealed((make) -> {
             asked.add(make);
             return key;
         }));

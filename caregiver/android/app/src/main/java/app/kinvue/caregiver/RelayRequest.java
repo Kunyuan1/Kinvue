@@ -8,6 +8,7 @@ import java.net.CookieHandler;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.ByteBuffer;
+import java.nio.charset.CharacterCodingException;
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
 
@@ -44,7 +45,8 @@ final class RelayRequest {
     Answer send(URL url, String method, Map<String, String> headers, String body) throws IOException {
         // A connection takes its cookies from whatever the whole process was given, and Capacitor's
         // own cookie plugin gives it one that keeps them all. It is turned off in the
-        // configuration; this does not rest on that (review of #328).
+        // configuration; this does not rest on that. Here, before each one is made, and not once as
+        // the app starts: that would miss whatever put one in place later (review of #328).
         CookieHandler.setDefault(null);
         HttpURLConnection to = (HttpURLConnection) url.openConnection();
         synchronized (this) {
@@ -77,7 +79,7 @@ final class RelayRequest {
                 throw new IOException("the relay answered " + status);
             }
             try (InputStream in = status >= 400 ? to.getErrorStream() : to.getInputStream()) {
-                return new Answer(status, in == null ? "" : text(in));
+                return new Answer(status, in == null ? "" : text(in, status));
             }
         } finally {
             to.disconnect();
@@ -94,7 +96,7 @@ final class RelayRequest {
         if (to != null) to.disconnect();
     }
 
-    private static String text(InputStream in) throws IOException {
+    private static String text(InputStream in, int status) throws IOException {
         ByteArrayOutputStream all = new ByteArrayOutputStream();
         byte[] some = new byte[16 * 1024];
         for (int n; (n = in.read(some)) != -1; ) {
@@ -102,6 +104,12 @@ final class RelayRequest {
             all.write(some, 0, n);
         }
         // Strictly: damage put right with a stand-in character would read as something forged.
-        return StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(all.toByteArray())).toString();
+        try {
+            return StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(all.toByteArray())).toString();
+        } catch (CharacterCodingException damaged) {
+            // A refusal is told by its number, whatever a server in front of the relay wrote under it.
+            if (status >= 400) return "";
+            throw damaged;
+        }
     }
 }

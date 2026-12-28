@@ -99,7 +99,7 @@ async function pairWith(client: ReturnType<typeof createCaregiverClient>, painNo
 
 it('carries check-ins from the device to the phone, and takes them back', async () => {
   const kept = phone()
-  const open = () => createCaregiverClient({ phone: kept, now: () => home.clock.at })
+  const open = () => createCaregiverClient({ phone: kept, now: () => home.clock.at, thisMachine: true })
   let client = open()
   const { share, approved } = await pairWith(client, true)
   const viewers = [approved]
@@ -158,6 +158,7 @@ it('takes a check-in sealed again after thirteen days as the one it holds (T13)'
   let deaf = true
   const client = createCaregiverClient({
     phone: kept,
+    thisMachine: true,
     now: () => home.clock.at,
     fetch: async (input, init) => {
       if (deaf && String(input).endsWith('/v1/ack')) throw new TypeError('network')
@@ -188,7 +189,7 @@ it('takes a check-in sealed again after thirteen days as the one it holds (T13)'
 
 it('deletes on the phone what is deleted at the check-in computer, though the app is killed (KV-325, T12)', async () => {
   const kept = phone()
-  const open = () => createCaregiverClient({ phone: kept, now: () => home.clock.at })
+  const open = () => createCaregiverClient({ phone: kept, now: () => home.clock.at, thisMachine: true })
   const { share, approved } = await pairWith(open(), true)
   const records = history(4)
   records[1] = { ...records[1]!, answers: { ...records[1]!.answers, painNote: 'the left knee' } }
@@ -233,6 +234,7 @@ it('deletes on the phone what is deleted at the check-in computer, though the ap
   const writes = kept.files.writes.length
   const deaf = createCaregiverClient({
     phone: kept,
+    thisMachine: true,
     now: () => home.clock.at,
     fetch: async (input, init) => {
       if (String(input).endsWith('/v1/ack')) throw new TypeError('network')

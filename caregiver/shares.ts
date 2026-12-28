@@ -110,7 +110,8 @@ function shareOf(value: unknown): Share {
   if (ended === true) return { id, ended, name }
   if (pairedAt !== null && !isInstant(pairedAt)) throw unreadable('an entry has a date that is not one')
   if (ended !== false) throw unreadable('an entry does not say whether it ended')
-  if (typeof address !== 'string' || 'problem' in relayAddress(address)) {
+  // An address one could have been typed as. Whether this app may use it, `createViewerRelay` says.
+  if (typeof address !== 'string' || 'problem' in relayAddress(address, true)) {
     throw unreadable('an entry has no relay')
   }
   if (!isKeys(device) || !isSecrets(secrets) || !isPairingValue(filesKey)) {

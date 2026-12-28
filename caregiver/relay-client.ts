@@ -76,11 +76,12 @@ const THIS_MACHINE = '127.0.0.1'
 
 /**
  * The relay's address as typed, as an origin; or why it cannot be one, for the caregiver.
- * `thisMachine` false is an app that speaks https alone, as a released one does.
+ * `thisMachine` is whether a relay on this very machine may be spoken to over http. A released app
+ * says no, so nothing here takes silence for yes (review of #328).
  */
 export function relayAddress(
   typed: string,
-  thisMachine = true,
+  thisMachine: boolean,
 ): { origin: string } | { problem: string } {
   const NOT_ONE = {
     problem: 'That is not a relay’s address. It starts with https://, then the name of the relay.',
@@ -195,8 +196,10 @@ export function createViewerRelay(options: {
   fetch?: typeof fetch
   now?: () => number
   timeoutMs?: number
+  /** See `relayAddress`. Left out, https alone. */
+  thisMachine?: boolean
 }): ViewerRelay {
-  const checked = relayAddress(options.address)
+  const checked = relayAddress(options.address, options.thisMachine === true)
   if ('problem' in checked) throw new Error(checked.problem)
   const address = checked.origin
   const { secrets } = options
