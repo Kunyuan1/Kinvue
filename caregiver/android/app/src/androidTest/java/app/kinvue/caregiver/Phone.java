@@ -78,10 +78,7 @@ final class Phone {
         press("KEYCODE_WAKEUP");
         shell("wm dismiss-keyguard");
         SystemClock.sleep(500);
-        if (locked()) {
-            typePin();
-            until("the phone is unlocked", () -> !locked());
-        }
+        typePinUntil("the phone is unlocked", () -> !locked());
         until("nothing is over the screen", () -> !focus().contains("NotificationShade"));
     }
 
@@ -89,10 +86,15 @@ final class Phone {
         return TEST.getTargetContext().getSystemService(android.app.KeyguardManager.class).isKeyguardLocked();
     }
 
-    static void typePin() throws Exception {
-        SystemClock.sleep(1000);
-        shell("input text " + PIN);
-        press("KEYCODE_ENTER");
+    /** Again when it has to be: what asks for it is drawn a moment before it hears a key. */
+    private static void typePinUntil(String what, Callable<Boolean> so) throws Exception {
+        for (int i = 0; i < 4 && !so.call(); i++) {
+            SystemClock.sleep(1000);
+            shell("input text " + PIN);
+            press("KEYCODE_ENTER");
+            for (int waited = 0; waited < 50 && !so.call(); waited++) SystemClock.sleep(100);
+        }
+        until(what, so);
     }
 
     /** Whether Android's prompt is what a key would go to. */
@@ -121,8 +123,7 @@ final class Phone {
 
     static void unlock() throws Exception {
         until("the phone asks for the PIN", Phone::isAsking);
-        typePin();
-        until("the app is open", () -> app().lock.isOpen());
+        typePinUntil("the app is open", () -> app().lock.isOpen());
         until("the prompt is gone", () -> !isAsking());
     }
 
