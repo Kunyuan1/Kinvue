@@ -65,7 +65,8 @@ import {
   type Answer,
   type Confirm,
 } from "./confirmation";
-import { type Asker, createSharing, type Sharing } from "./sharing";
+import { showCard } from "./card-window";
+import { type Asker, createSharing, type Sharing, type ShowCard } from "./sharing";
 import { settleOnce } from "./seal-loop";
 import type { KeyStatus, SetKeyResult } from "../shared/api-key";
 import { protectedRestores, unconfirmedRestores, type PageEvents } from "./protected-restore";
@@ -82,6 +83,8 @@ import type {
   AccessNow,
   FetchedNow,
   ApproveResult,
+  CardNow,
+  CardResult,
   CheckInDelivery,
   DeletedThere,
   OnPhones,
@@ -260,6 +263,14 @@ const confirmIn =
     const shown = confirmationDialog(asked);
     const { response } = await dialog.showMessageBox(window, { ...shown.box, signal });
     return answerFor(shown, response, signal.aborted);
+  };
+
+/** KV-340. Shows a recovery card over the window that asked for it. False: nobody saw it. */
+const showCardIn =
+  (event: IpcMainInvokeEvent): ShowCard =>
+  async (card) => {
+    const window = BrowserWindow.fromWebContents(event.sender);
+    return window !== null && (await showCard(window, card));
   };
 
 function createWindow(): BrowserWindow {
@@ -863,6 +874,18 @@ function registerIpc(
   handle(
     "sharing:forget",
     (event, shareId: unknown): Promise<ForgetResult> => sharing.forget(shareId, confirmIn(event)),
+  );
+
+  // KV-340. The recovery card: the page asks and is told how it went, and main shows the
+  // card itself in a window the page cannot read. Making and cancelling are confirmed too.
+  handle("sharing:card", (): Promise<CardNow> => sharing.card());
+  handle(
+    "sharing:makeCard",
+    (event): Promise<CardResult> => sharing.makeCard(confirmIn(event), showCardIn(event)),
+  );
+  handle(
+    "sharing:cancelCard",
+    (event): Promise<CardResult> => sharing.cancelCard(confirmIn(event)),
   );
 
   // KV-304. Whether a check-in reached each viewer it is sent to, for the line under it on

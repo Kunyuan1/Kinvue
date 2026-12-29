@@ -4,15 +4,17 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { REFUSED, type Keys } from '@kinvue/core/sync/protocol'
 import { shareSetStart } from '@kinvue/core/share'
+import type { CardStanding } from '@kinvue/core/sync/card'
 import type { SessionRecord } from '@kinvue/core/session/types'
 import { session } from '../../core/tests/helpers'
-import { dayOf } from '../shared/sharing'
+import { dayOf, momentOf } from '../shared/sharing'
+import type { CardShown } from '../main/card-page'
 import type { TrustCipher } from '../main/cipher'
 import { createDeviceKeyStore } from '../main/device-keys'
 import type { DevicePairing, PairingState } from '../main/device-pairing'
 import { type Consent, createViewerStore, sharingWith } from '../main/device-viewers'
 import { createRelayAddressStore } from '../main/relay-address'
-import { enrolledBy, type Enrolment, type RelayAnswer, type RelayClient } from '../main/relay-client'
+import { type CancelledCard, enrolledBy, type Enrolment, type RelayAnswer, type RelayClient } from '../main/relay-client'
 import { notConfirmed, type Answer, type Confirm, type Confirmation } from '../main/confirmation'
 import { closedWords } from '../main/device-pairing'
 import { createAccessShownStore } from '../main/access-shown'
@@ -79,6 +81,13 @@ function relay() {
     ends: 'ended' as 'ended' | number | null,
     /** The keys it was asked to end, in order. */
     ended: [] as string[],
+    /** How GET /v1/card is answered, and what a card sent, or a cancel, comes to (KV-340). */
+    card: { status: 200, body: { card: null, use: null, viewers: [] } } as RelayAnswer | null,
+    takesCard: { status: 204, body: null } as RelayAnswer | null,
+    cancels: { outcome: 'cancelled' } as CancelledCard,
+    /** The cards it was sent, and the standing each cancel was asked of, in order. */
+    cardsSent: [] as Array<{ key: string; replaces: string | null }>,
+    cancelled: [] as CardStanding[],
     /** Run as each end is asked, before it is answered. */
     onEnd: (): void => undefined,
   }
@@ -112,9 +121,21 @@ function relay() {
     confirmPairing: () => Promise.reject(new Error('the stand-in pairing does this')),
     closePairing: () => Promise.reject(new Error('the stand-in pairing does this')),
     postEnvelopes: () => Promise.reject(new Error('sharing does not post')),
-    setCard: () => Promise.reject(new Error('sharing makes no card yet')),
-    card: () => Promise.reject(new Error('sharing makes no card yet')),
-    cancelCard: () => Promise.reject(new Error('sharing makes no card yet')),
+    setCard: (key, replaces) => {
+      r.asks.push(`${asker} setCard`)
+      r.cardsSent.push({ key, replaces })
+      return Promise.resolve(r.takesCard)
+    },
+    card: async () => {
+      r.asks.push(`${asker} card`)
+      if (r.slow !== null) await r.slow
+      return r.card
+    },
+    cancelCard: (standing) => {
+      r.asks.push(`${asker} cancelCard`)
+      r.cancelled.push(standing)
+      return Promise.resolve(r.cancels)
+    },
     endViewer: (key) => {
       r.asks.push(`${asker} end`)
       r.ended.push(key)
@@ -240,14 +261,22 @@ async function setUp(
     answer.onAsk()
     return Promise.resolve(answer.says)
   }
+  // KV-340. The window main draws a card in: the cards it was given, and whether it could.
+  const window = { shown: [] as CardShown[], draws: true }
   const sharing = {
     ...made,
     setRelay: (typed: unknown, c: Confirm = confirm) => made.setRelay(typed, c),
     approve: (approval: unknown, c: Confirm = confirm) => made.approve(approval, c),
     remove: (asked: unknown, c: Confirm = confirm) => made.remove(asked, c),
     forget: (asked: unknown, c: Confirm = confirm) => made.forget(asked, c),
+    makeCard: (c: Confirm = confirm) =>
+      made.makeCard(c, (card) => {
+        window.shown.push(card)
+        return Promise.resolve(window.draws)
+      }),
+    cancelCard: (c: Confirm = confirm) => made.cancelCard(c),
   }
-  return { sharing, keys, viewers, address, r, p, paths, os, counted, asked, answer, clock }
+  return { window, sharing, keys, viewers, address, r, p, paths, os, counted, asked, answer, clock }
 }
 afterEach(async () => {
   await Promise.all(dirs.splice(0).map((d) => rm(d, { recursive: true, force: true })))
@@ -1616,5 +1645,238 @@ describe('confirmed where the page cannot answer (KV-296)', () => {
       expect(mine).toHaveLength(1)
       expect(t.asked.filter((c) => c.kind === 'viewer')).toEqual([])
     })
+  })
+})
+
+describe('the recovery card (KV-340)', () => {
+  const CARD = keyOf(200)
+  const HOUR = 60 * 60 * 1000
+  const USE = { at: NOW - HOUR, endsAt: NOW + 71 * HOUR, signature: null }
+  const standing = (card: string | null, use: CardStanding['use'] = null): RelayAnswer => ({
+    status: 200,
+    body: { card, use, viewers: [] },
+  })
+
+  describe('where it stands', () => {
+    it('says none, one made, and one used with when sharing ends', async () => {
+      const t = await enrolled()
+      expect(await t.sharing.card()).toEqual({ step: 'none', unfinished: false })
+      t.r.card = standing(CARD)
+      expect(await t.sharing.card()).toEqual({ step: 'made', unfinished: false })
+      t.r.card = standing(CARD, USE)
+      expect(await t.sharing.card()).toEqual({ step: 'used', at: USE.at, endsAt: USE.endsAt })
+    })
+
+    it.each([
+      ['no answer', null],
+      ['a failure', { status: 503, body: null }],
+      ['an answer that is not one', { status: 200, body: { card: 7 } }],
+      ['a refusal that is not of this computer', { status: 401, body: { error: REFUSED.clock } }],
+    ])('is not known with %s, and never said to be none', async (_what, answer) => {
+      const t = await enrolled()
+      t.r.card = answer
+      expect(await t.sharing.card()).toMatchObject({ step: 'unknown', words: expect.any(String) })
+    })
+
+    it('has nothing to say with no relay, or one that does not know this computer', async () => {
+      const t = await setUp()
+      expect(await t.sharing.card()).toEqual({ step: 'not-set-up' })
+      expect(t.r.asks).toEqual([])
+      const u = await enrolled()
+      u.r.card = { status: 401, body: { error: REFUSED.notEnrolled } }
+      expect(await u.sharing.card()).toEqual({ step: 'not-set-up' })
+    })
+
+    it('says a card ended sharing, once this computer’s place at the relay went with it', async () => {
+      const t = await enrolled()
+      t.r.card = { status: 410, body: { error: REFUSED.retired } }
+      expect(await t.sharing.card()).toEqual({ step: 'ended' })
+    })
+
+    it('asks the relay once for everyone who asks meanwhile', async () => {
+      const t = await enrolled()
+      let go = (): void => undefined
+      t.r.slow = new Promise((done) => (go = done))
+      const both = [t.sharing.card(), t.sharing.card()]
+      go()
+      await Promise.all(both)
+      expect(t.r.asks.filter((a) => a === 'page card')).toHaveLength(1)
+      await t.sharing.card()
+      expect(t.r.asks.filter((a) => a === 'page card')).toHaveLength(2)
+    })
+  })
+
+  describe('making one', () => {
+    it('asks first, then shows the code in main’s window and never answers with it', async () => {
+      const t = await enrolled()
+      const result = await t.sharing.makeCard()
+      expect(t.asked.at(-1)).toEqual({ kind: 'card', address: RELAY, replacing: false })
+      expect(t.r.cardsSent).toEqual([{ key: expect.any(String), replaces: null }])
+      expect(t.window.shown).toEqual([
+        { code: expect.any(String), address: RELAY, madeOn: dayOf({ capturedAt: new Date(NOW).toISOString() }) },
+      ])
+      expect(result).toEqual({ ok: true, words: expect.any(String) })
+      const { code } = t.window.shown[0] as CardShown
+      expect(code).toHaveLength(34)
+      for (const group of code.split('-')) expect(JSON.stringify(result)).not.toContain(group)
+      expect(JSON.stringify(t.asked)).not.toContain(code)
+    })
+
+    it('says it replaces one, and replaces the one the relay had when it was asked', async () => {
+      const t = await enrolled()
+      t.r.card = standing(CARD)
+      t.answer.onAsk = () => {
+        t.r.card = standing(keyOf(201))
+      }
+      await t.sharing.makeCard()
+      expect(t.asked.at(-1)).toEqual({ kind: 'card', address: RELAY, replacing: true })
+      expect(t.r.cardsSent).toMatchObject([{ replaces: CARD }])
+    })
+
+    it.each(['no', 'timed-out', 'not-shown'] as const)('sends nothing on %s', async (says) => {
+      const t = await enrolled()
+      t.answer.says = says
+      expect(await t.sharing.makeCard()).toEqual({ ok: false, words: notConfirmed('card', says) })
+      expect(t.r.cardsSent).toEqual([])
+      expect(t.window.shown).toEqual([])
+    })
+
+    it('asks nothing while a card is in use, or when the relay cannot say', async () => {
+      const t = await enrolled()
+      t.r.card = standing(CARD, USE)
+      expect(await t.sharing.makeCard()).toMatchObject({ ok: false, words: expect.stringMatching(/has been used/) })
+      t.r.card = null
+      expect(await t.sharing.makeCard()).toMatchObject({ ok: false, words: expect.stringMatching(/could not say/) })
+      const u = await setUp()
+      expect(await u.sharing.makeCard()).toMatchObject({ ok: false })
+      expect([...t.asked, ...u.asked].filter((a) => a.kind === 'card')).toEqual([])
+      expect(t.r.cardsSent).toEqual([])
+    })
+
+    it.each([
+      [REFUSED.cardInUse, /has been used/],
+      [REFUSED.cardChanged, /Another recovery card was made/],
+      ['something else', /refused the card/],
+    ])('shows no card when the relay refuses it: %s', async (error, words) => {
+      const t = await enrolled()
+      t.r.takesCard = { status: 409, body: { error } }
+      expect(await t.sharing.makeCard()).toEqual({ ok: false, words: expect.stringMatching(words) })
+      expect(t.window.shown).toEqual([])
+      expect(await t.sharing.card()).toMatchObject({ unfinished: false })
+    })
+
+    it('offers the same card again after no answer, asking nothing more, and shows it once taken', async () => {
+      const t = await enrolled()
+      t.r.takesCard = null
+      expect(await t.sharing.makeCard()).toMatchObject({ ok: false })
+      expect(t.window.shown).toEqual([])
+      // The relay did take it: made, by its account, with nobody holding its code.
+      t.r.card = standing(t.r.cardsSent[0]?.key ?? null)
+      expect(await t.sharing.card()).toEqual({ step: 'made', unfinished: true })
+      expect(await t.sharing.makeCard()).toMatchObject({ ok: false })
+      t.r.takesCard = { status: 204, body: null }
+      expect(await t.sharing.makeCard()).toMatchObject({ ok: true })
+      expect(new Set(t.r.cardsSent.map((c) => JSON.stringify(c))).size).toBe(1)
+      expect(t.r.cardsSent).toHaveLength(3)
+      expect(t.asked.filter((a) => a.kind === 'card')).toHaveLength(1)
+      expect(t.window.shown).toHaveLength(1)
+      // Let go of: the next is a new card, asked about again.
+      expect(await t.sharing.card()).toEqual({ step: 'made', unfinished: false })
+      await t.sharing.makeCard()
+      expect(t.asked.filter((a) => a.kind === 'card')).toHaveLength(2)
+      expect(t.r.cardsSent[3]?.key).not.toBe(t.r.cardsSent[0]?.key)
+    })
+
+    it('lets go of an unfinished card the relay then refuses', async () => {
+      const t = await enrolled()
+      t.r.takesCard = null
+      await t.sharing.makeCard()
+      t.r.takesCard = { status: 409, body: { error: REFUSED.cardChanged } }
+      expect(await t.sharing.makeCard()).toMatchObject({ ok: false })
+      expect(await t.sharing.card()).toMatchObject({ unfinished: false })
+    })
+
+    it('says nobody has the code when the window could not be drawn', async () => {
+      const t = await enrolled()
+      t.window.draws = false
+      expect(await t.sharing.makeCard()).toEqual({
+        ok: false,
+        words: expect.stringMatching(/could not be shown, so nobody has its code/),
+      })
+    })
+  })
+
+  describe('cancelling one that was used', () => {
+    it('asks with when it was used and when sharing ends, then cancels that use', async () => {
+      const t = await enrolled()
+      t.r.card = standing(CARD, USE)
+      expect(await t.sharing.cancelCard()).toMatchObject({ ok: true })
+      expect(t.asked.at(-1)).toEqual({
+        kind: 'card-cancel',
+        used: momentOf(USE.at),
+        ends: momentOf(USE.endsAt),
+      })
+      expect(t.r.cancelled).toEqual([{ card: CARD, use: USE, viewers: [] }])
+    })
+
+    it.each(['no', 'timed-out', 'not-shown'] as const)('sends nothing on %s', async (says) => {
+      const t = await enrolled()
+      t.r.card = standing(CARD, USE)
+      t.answer.says = says
+      expect(await t.sharing.cancelCard()).toEqual({ ok: false, words: notConfirmed('card-cancel', says) })
+      expect(t.r.cancelled).toEqual([])
+    })
+
+    it('asks nothing with none in use, or when the relay cannot say', async () => {
+      const t = await enrolled()
+      t.r.card = standing(CARD)
+      expect(await t.sharing.cancelCard()).toMatchObject({ ok: false, words: expect.stringMatching(/No recovery card is in use/) })
+      t.r.card = null
+      expect(await t.sharing.cancelCard()).toMatchObject({ ok: false, words: expect.stringMatching(/could not say/) })
+      expect(t.asked.filter((a) => a.kind === 'card-cancel')).toEqual([])
+      expect(t.r.cancelled).toEqual([])
+    })
+
+    it('is said to have worked only when it did, each other way in words of its own', async () => {
+      const others: CancelledCard[] = [
+        { outcome: 'not-used' },
+        { outcome: 'changed' },
+        { outcome: 'unproven' },
+        { outcome: 'unreachable' },
+        { outcome: 'refused', status: 409 },
+      ]
+      const t = await enrolled()
+      t.r.card = standing(CARD, USE)
+      const said = new Set<string>()
+      for (const cancels of others) {
+        t.r.cancels = cancels
+        const { ok, words } = await t.sharing.cancelCard()
+        expect(ok).toBe(false)
+        said.add(words)
+      }
+      expect(said.size).toBe(others.length)
+    })
+  })
+
+  // As removing someone is (review of #301): each of these is about ending shares.
+  it('is made and cancelled with a second person here, and with a history that will not open', async () => {
+    const people = [PERSON]
+    const t = await enrolled({ people })
+    people.push(SECOND)
+    expect(await t.sharing.status()).toMatchObject({ step: 'not-offered', why: 'more-than-one' })
+    expect(await t.sharing.makeCard()).toMatchObject({ ok: true })
+    t.r.card = standing(CARD, USE)
+    expect(await t.sharing.card()).toMatchObject({ step: 'used' })
+    expect(await t.sharing.cancelCard()).toMatchObject({ ok: true })
+
+    let opens = true
+    const u = await enrolled({
+      people: (() =>
+        opens
+          ? Promise.resolve([{ id: PERSON, name: 'Pat' }])
+          : Promise.reject(new Error('not this key'))) as unknown as () => Promise<never>,
+    })
+    opens = false
+    expect(await u.sharing.makeCard()).toMatchObject({ ok: true })
   })
 })

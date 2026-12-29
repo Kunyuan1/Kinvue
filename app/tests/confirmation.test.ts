@@ -31,10 +31,12 @@ const VIEWER: Confirmation = {
 }
 const KEY: Confirmation = { kind: 'key', ending: 'WXYZ', replacing: null }
 const REMOVAL: Confirmation = { kind: 'removal', person: 'Pat', viewer: 'Ana' }
+const CARD: Confirmation = { kind: 'card', address: 'https://relay.example', replacing: false }
+const CANCEL: Confirmation = { kind: 'card-cancel', used: '29 December 2026 at 09:00', ends: '1 January 2027 at 09:00' }
 const FORGET: Confirmation = { kind: 'forget', viewer: 'Ana', relay: 'https://relay.example', since: '13 December 2026' }
 
 describe('the dialog', () => {
-  it.each([RELAY, VIEWER, KEY, REMOVAL, FORGET])('refuses by default, by Enter and by Escape alike: %o', (asked) => {
+  it.each([RELAY, VIEWER, KEY, REMOVAL, FORGET, CARD, CANCEL])('refuses by default, by Enter and by Escape alike: %o', (asked) => {
     const { box, answers } = confirmationDialog(asked)
     expect(box.defaultId).toBe(0)
     expect(box.cancelId).toBe(0)
@@ -78,6 +80,26 @@ describe('the dialog', () => {
     expect(box.detail).toContain('Do this only if the relay is gone for good')
     expect(confirmationDialog({ ...FORGET, relay: null } as Confirmation).box.detail).toMatch(/^The relay has not ended/)
     expect(notConfirmed('forget', 'timed-out')).toMatch(/^Nobody was taken off the list: /)
+  })
+
+  it('asks before a recovery card is made, saying the one there is stops working only when there is one (KV-340)', () => {
+    const { box } = confirmationDialog(CARD)
+    expect(box.message).toBe('Make a recovery card?')
+    expect(box.detail).toContain('\n\nhttps://relay.example\n\n')
+    expect(box.detail).not.toContain('stops working')
+    const replacing = confirmationDialog({ ...CARD, replacing: true } as Confirmation).box
+    expect(replacing.message).toBe('Make a new recovery card, in place of the one there is?')
+    expect(replacing.detail).toContain('The card there is now stops working')
+    expect(replacing.buttons[0]).toBe('No, keep the one there is')
+    expect(notConfirmed('card', 'no')).toBe('No card was made: it was not confirmed.')
+  })
+
+  it('asks before a used card is cancelled, letting sharing end by default (KV-340)', () => {
+    const { box } = confirmationDialog(CANCEL)
+    expect(box.buttons).toEqual(['No, let sharing end', 'Cancel it, go on sharing'])
+    expect(box.detail).toContain('used on 29 December 2026 at 09:00')
+    expect(box.detail).toContain('ends for everyone on 1 January 2027 at 09:00')
+    expect(notConfirmed('card-cancel', 'timed-out')).toMatch(/^Nothing was cancelled, so sharing still ends: /)
   })
 
   it('shows whose check-ins, who, the pain note and the code for an approval', () => {
@@ -219,6 +241,16 @@ describe('each handler asks before it keeps', () => {
     const calls = callsIn(fn, callee)
     expect(calls).toHaveLength(1)
     expect(calls[0]?.arguments.map(text)[1]).toBe(`confirmIn(${event})`)
+  })
+
+  it.each([
+    ['sharing:makeCard', 'sharing.makeCard', ['confirmIn', 'showCardIn']],
+    ['sharing:cancelCard', 'sharing.cancelCard', ['confirmIn']],
+  ])('%s is confirmed, and drawn, over the window that asked (KV-340)', (channel, callee, by) => {
+    const { fn, event } = listener(channel)
+    const calls = callsIn(fn, callee)
+    expect(calls).toHaveLength(1)
+    expect(calls[0]?.arguments.map(text)).toEqual(by.map((f) => `${f}(${event})`))
   })
 
   it('setup:setApiKey asks about a new key before it is kept, and returns on anything but yes', () => {

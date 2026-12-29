@@ -86,6 +86,8 @@ export type ClosedReason =
   | 'clock'
   /** The relay does not know this device as its check-in device. */
   | 'not-enrolled'
+  /** A recovery card is in use, and until it is cancelled nobody can be let in (KV-332). */
+  | 'card-in-use'
   /** The relay refused a step, or answered in a way a relay does not. */
   | 'refused'
 
@@ -186,6 +188,11 @@ export function closedWords(reason: ClosedReason, address: string, status: numbe
         'The relay does not know this computer as its check-in device, so nobody was added. ' +
         'Enrol this computer with the relay before pairing.'
       )
+    case 'card-in-use':
+      return (
+        'A recovery card has been used, so sharing is due to end for everyone and nobody can ' +
+        'be added. Cancel that first, under Recovery card, if sharing is to go on.'
+      )
     case 'refused':
       return (
         `The relay refused a step of the pairing (${status ?? 'no status'}), and nobody ` +
@@ -196,8 +203,9 @@ export function closedWords(reason: ClosedReason, address: string, status: numbe
 
 /** Why a refusal ended a pairing, read from the relay's words where they tell. */
 function refusalOf(answer: RelayAnswer): ClosedReason {
-  if (answer.status !== 401) return 'refused'
   const error = errorOf(answer.body)
+  if (answer.status === 409 && error === REFUSED.cardInUse) return 'card-in-use'
+  if (answer.status !== 401) return 'refused'
   if (error === REFUSED.clock) return 'clock'
   if (error === REFUSED.notEnrolled) return 'not-enrolled'
   return 'refused'

@@ -238,6 +238,44 @@ export type RemoveResult = { ok: true; ended: boolean } | { ok: false; words: st
  */
 export type ForgetResult = { ok: true } | { ok: false; words: string }
 
+/** Where the household's recovery card stands (KV-340), as the relay says. */
+export type CardNow =
+  /** No relay to ask, or one that does not know this computer: there is nothing to say of it. */
+  | { step: 'not-set-up' }
+  /** Not known, and said as that: never as there being no card. */
+  | { step: 'unknown'; words: string }
+  /**
+   * None, or one made. `unfinished`: the relay did not answer while one was being made here,
+   * so it may have it, and nobody has its code until it is finished.
+   */
+  | { step: 'none' | 'made'; unfinished: boolean }
+  /** One was used: every share ends at `endsAt`, unless it is cancelled here. */
+  | { step: 'used'; at: number; endsAt: number }
+  /** One ended every share, and this computer's place at the relay with them. */
+  | { step: 'ended' }
+
+/** What making a card, or cancelling one, came to, in words. Never the card's code. */
+export interface CardResult {
+  ok: boolean
+  words: string
+}
+
+/** A moment, as the card's screens and main's dialog both say it. */
+export const momentOf = (at: number): string => `${dayAt(at)} at ${timeAt(at)}`
+
+/** That a card was used and when sharing ends, for the caregiver. */
+export function cardUsedLine(
+  { at, endsAt }: { at: number; endsAt: number },
+  now: number = Date.now(),
+): string {
+  const used = `A recovery card was used on ${momentOf(at)}.`
+  return now < endsAt
+    ? `${used} Sharing ends for everyone on ${momentOf(endsAt)}, unless it is cancelled here.`
+    : // Still shown as used only while the relay has not said more.
+      `${used} Sharing was due to end for everyone on ${momentOf(endsAt)}. The relay has not ` +
+        'said yet that it has.'
+}
+
 /** A step of setting up that may be refused in words. */
 export type SetUpResult = { ok: true; status: SharingStatus } | { ok: false; words: string }
 

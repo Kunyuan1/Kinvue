@@ -2,6 +2,7 @@ import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from
 import { MAX_NAME_LENGTH, normalName } from '@kinvue/core/session/people'
 import { shareSetStart } from '@kinvue/core/share'
 import type { PersonShown } from '../../shared/people'
+import { type AskedCard, RecoveryCard } from './RecoveryCard'
 import { clock, FetchedBy, FetchedNote, readAccess, removedWords, UNREACHABLE, useFetched } from './access'
 import {
   type AccessNow,
@@ -67,8 +68,11 @@ export default function SharingSettings({
   people,
   changes,
   onChanged,
+  card,
 }: {
   people: PersonShown[]
+  /** Where the recovery card stands, asked once for the whole dashboard (KV-340). */
+  card: AskedCard
   /** Counts up when who has access was changed, or shown, anywhere on the page (KV-313). */
   changes: number
   /** Once it may have changed here: the page counts it, and each list of it is read again. */
@@ -78,6 +82,7 @@ export default function SharingSettings({
   const [access, setAccess] = useState<AccessNow | null>(null)
   const [pairing, setPairing] = useState<PairingShown>({ step: 'none' })
   const [failed, setFailed] = useState(false)
+  const { ask: askCard } = card
   // Who has access is read by `load` and after each change, which can overlap: only the
   // latest asked is drawn, so an answer from before a change never comes in over the one
   // after it (review of #314).
@@ -125,9 +130,15 @@ export default function SharingSettings({
     (next: SharingStatus): void => {
       if (next.step === 'ready') void load()
       else setStatus(next)
+      // There may be a relay to ask of it now, where there was none.
+      askCard()
     },
-    [load],
+    [load, askCard],
   )
+  const askAgain = (): void => {
+    void load()
+    askCard()
+  }
 
   useEffect(() => {
     void load()
@@ -156,7 +167,7 @@ export default function SharingSettings({
       {failed ? (
         <>
           <p className="mt-2 text-(--color-muted)">{UNREACHABLE}</p>
-          <button type="button" onClick={() => void load()} className={`mt-3 ${BUTTON}`}>
+          <button type="button" onClick={askAgain} className={`mt-3 ${BUTTON}`}>
             Ask again
           </button>
         </>
@@ -169,7 +180,7 @@ export default function SharingSettings({
           </p>
           {status.step === 'not-offered' && status.why === 'not-yet' && (
             // Main's words say to try again in a minute (KV-290): the way to, here.
-            <button type="button" onClick={() => void load()} className={`mt-3 ${BUTTON}`}>
+            <button type="button" onClick={askAgain} className={`mt-3 ${BUTTON}`}>
               Ask again
             </button>
           )}
@@ -184,7 +195,7 @@ export default function SharingSettings({
           )}
           {status.step === 'unreachable' && (
             <>
-              <button type="button" onClick={() => void load()} className={`mt-3 ${BUTTON}`}>
+              <button type="button" onClick={askAgain} className={`mt-3 ${BUTTON}`}>
                 Ask the relay again
               </button>
               <Access access={access} people={people} onChanged={onChanged} />
@@ -224,6 +235,7 @@ export default function SharingSettings({
               />
             </>
           )}
+          <RecoveryCard asked={card} />
         </>
       )}
     </section>
