@@ -3416,10 +3416,12 @@ and the names of who has access come next.
   have been lost as soon as the card was made.
 - **A card replaced or cancelled is void, and the device signs that too** (KV-336):
   `kinvue-card-void/1` and the card's key. The relay checks it, keeps it in the change that makes
-  the card void, and hands it to every viewer with their mailbox, the newest 100. So the phones
-  are told even if the device is lost a minute later, and nothing new is kept there. A phone checks
-  the signature, keeps the card's key with the share's own, and takes nothing that card signed
-  again, before or after its 72 hours. The relay never takes a void card back.
+  the card void, and hands it to every viewer with their mailbox, the newest 100 of the check-in
+  device enrolled then, and to one that asks only how it stands, as a phone does whose check-ins
+  do not open. So the phones are told even if the device is lost a minute later, and nothing new
+  is kept there. A phone checks the signature, keeps the card's key with the share's own, and
+  takes nothing that card signed again, before or after its 72 hours. The relay never takes a void
+  card back.
 - **It signs once, for everyone** (`kinvue-card-ending/1`: a viewer's key and the time). It may
   never be typed again, so nothing waits for it to come back. The relay checks each signature
   and refuses a use that leaves out someone who has access. From then nobody can be let in: any
@@ -3436,10 +3438,14 @@ and the names of who has access come next.
   and goes on saying it until the day even if the relay stops.
 - **The check-in device can cancel it**, and that card is then void: whoever used it still has it.
   A cancel names the card, and is refused with none in use, so a use still on its way is not taken
-  for cancelled, or with another in use. **A phone that was told of the countdown says it was
-  called off** (KV-336), only on the device's signature, and until the caregiver has been told,
-  though the app is restarted. One never told of it says nothing. It can also go on ending one
-  share at a time, in its own name.
+  for cancelled, or with another in use. **The device signs that only once the card's own
+  signature shows it was used** (`kinvue-card-use/1` and the time, made with the endings): that
+  one is in use is the relay's word, and on that alone a relay could have the card in the person's
+  hand made void (review of #339). **A phone that was told of the countdown says it was called
+  off** (KV-336), only on the device's signature, and until the caregiver has been told, though
+  the app is restarted. One never told of it says nothing, and one shown a later card in use
+  before then says when that one ends sharing instead: the day it ends now is what matters. It can
+  also go on ending one share at a time, in its own name.
 - **What is left at the relay** once it has ended everything: who was ended and what the card
   signed for them, for a phone that comes back later; the card's key, so whoever typed it is told
   it is done, until another device enrols; and no check-in device, so a replacement can enrol with
@@ -3447,7 +3453,8 @@ and the names of who has access come next.
   as retired and told so (`410`) whenever it asks, a replacement enrolled or not, so one that
   still exists can say what happened. One that is asking as the 72 hours run out is told the same,
   and never that it cancelled in time. Only a new token enrols it again (review of #333). The
-  relay's file is version 6: a 4 is read as one with no card, and a 5 as one with no void ones.
+  relay's file is version 6: a 4 is read as one with no card, and a 5 as one with no void ones,
+  and with nothing signed to show that a card in use was used.
 - **Who has access is keys and times** here, since the relay knows no names.
 
 *Its limits:*
@@ -3458,11 +3465,17 @@ and the names of who has access come next.
 - **A card is void only to a phone that has been told** (KV-336). A relay that holds that back
   leaves a phone taking a replaced card, or a cancelled one whose signatures it kept, as good; so
   does a phone that has not asked since. It would delete what it holds; the history on the
-  check-in device is untouched. What the relay cannot do is untell a phone, or make a card void.
-  A card replaced or cancelled before KV-336 was signed as void by nobody.
-- **A check-in device that enrols again starts with none void.** The relay forgets them with the
-  viewers it ended, so to someone approved after that, a card the same device made before would be
-  good, to whoever has both it and the relay.
+  check-in device is untouched. What the relay cannot do is untell a phone, make a card void, or
+  have the device make void one nobody used. It can take a new card and answer as if it had not:
+  the person was replacing the old one, which phones then refuse, and holds none until another is
+  made. A card replaced or cancelled before KV-336 was signed as void by nobody.
+- **The card that ended every share is not void.** A check-in device that enrols again after keeps
+  the ones it replaced or cancelled (review of #339), but nobody signed that of the one used to
+  the end. So to someone approved after that by the same device, it would be good, to whoever has
+  both it and the relay. Not signed as the device enrols: that would be a second request, which
+  could be lost and leave the same gap unsaid.
+- **A card used before it signed that it was** (by a build from before the review of #339) cannot
+  be cancelled: nothing shows the device that it was used. No screen has made one.
 - **A relay can refuse the card, or keep the countdown from a phone.** It can already withhold
   anything (T13). A phone not told still deletes nothing early.
 - **A check-in device that exists and did not cancel goes on listing whoever it had**, though the

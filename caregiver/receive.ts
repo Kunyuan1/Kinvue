@@ -131,7 +131,7 @@ async function take(share: LiveShare, held: Held, waiting: Waiting[]): Promise<H
   return { envelopes, link, trouble: null }
 }
 
-/** What a mailbox adds to what `share` knows of the recovery cards. */
+/** What a mailbox, or a standing, adds to what `share` knows of the recovery cards. */
 async function cardsAfter(
   answer: RelayAnswer,
   share: LiveShare,
@@ -140,7 +140,9 @@ async function cardsAfter(
   const { countdown } = share
   const fresh = await newlyVoid(answer, { ...whose, voidCards: share.voidCards })
   const voidCards = [...share.voidCards, ...fresh]
-  // One in use stands until another is, the share ends, or it is told that it was called off.
+  // One in use stands until another is, the share ends, or the caregiver is told that it was
+  // called off. Another takes its place even before that: the day sharing ends now is what
+  // matters, and it was not called off for good (review of #339).
   return { voidCards, countdown: (await endingSoon(answer, { ...whose, voidCards })) ?? countdown }
 }
 
@@ -172,11 +174,22 @@ export async function receiveOnce(steps: {
   // this comes to, so the caregiver may let the file go (review of #324): that it would not
   // open is found again by whoever reads it.
   const whose = { ...(await whoseOf(share)), voidCards: share.voidCards }
+  /** Keeps what `answer` tells of the cards, before anything is said of it or taken from one. */
+  const learnOfCards = async (answer: RelayAnswer): Promise<Cards> => {
+    const cards = await cardsAfter(answer, share, whose)
+    whose.voidCards = cards.voidCards
+    const { voidCards, countdown } = share
+    if (JSON.stringify(cards) !== JSON.stringify({ voidCards, countdown })) await heardOfCards(cards)
+    return cards
+  }
   let held: Held
   try {
     held = await store.load(whose)
   } catch (err) {
     const said = await relay.standing()
+    // Told of void cards here too, since the mailbox is not asked for while the file stays shut
+    // (review of #339).
+    if (said !== null) await learnOfCards(said)
     const over = said === null ? null : await endedBy(said, whose, now())
     if (over !== null) return { kind: over }
     throw err
@@ -190,12 +203,7 @@ export async function receiveOnce(steps: {
   if (isRefusal(answer, 401, 'clock')) return { kind: 'clock' }
   const waiting = answer.status === 200 ? mailboxOf(answer.body) : null
   if (waiting === null) return { kind: 'refused', status: answer.status }
-  // Kept before anything is said of it, or taken from a card.
-  const cards = await cardsAfter(answer, share, whose)
-  whose.voidCards = cards.voidCards
-  const { voidCards, countdown } = share
-  if (JSON.stringify(cards) !== JSON.stringify({ voidCards, countdown })) await heardOfCards(cards)
-  const ending = countdownSaid(cards, now())
+  const ending = countdownSaid(await learnOfCards(answer), now())
   // Nothing waits, which says nothing about what stopped the last one.
   if (waiting.length === 0) {
     return { kind: 'received', added: 0, trouble: held.trouble, ack: 'done', ...ending }

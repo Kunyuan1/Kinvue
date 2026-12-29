@@ -67,7 +67,7 @@ export interface ViewerRelay {
   /**
    * GET /v1/standing: what the relay takes this phone for (`standingOf`), asked without
    * fetching anything, so it leaves no time in the person's list of when each phone fetched
-   * (KV-311).
+   * (KV-311). Told of void cards as a mailbox tells them (`newlyVoid`).
    */
   standing(): Promise<RelayAnswer | null>
 }
@@ -75,6 +75,9 @@ export interface ViewerRelay {
 /** A mailbox at its fullest (`protocol.ts`), with room for the JSON of each envelope and void card. */
 export const MAX_MAILBOX_BYTES =
   MAX_WAITING_PER_VIEWER * (MAX_SEALED_CHARS + 256) + MAX_VOID_CARDS * 256 + 1024
+
+/** A standing at its fullest: with every void card a relay hands on (review of #339). */
+export const MAX_STANDING_BYTES = MAX_VOID_CARDS * 256 + 1024
 
 /** Every other answer is a few hundred bytes. */
 export const MAX_SMALL_ANSWER_BYTES = 16 * 1024
@@ -208,7 +211,7 @@ export async function endingSoon(answer: RelayAnswer, whose: Whose): Promise<Car
 }
 
 /**
- * The cards a mailbox shows to be void that `whose` does not know of yet, by key (KV-336). One
+ * The cards a mailbox, or a standing, shows to be void that `whose` does not know of yet, by key (KV-336). One
  * the check-in device did not sign for is passed over, as an announcement that does not check
  * is: the relay could otherwise void the card in the person's hand.
  */
@@ -217,7 +220,8 @@ export async function newlyVoid(answer: RelayAnswer, whose: Whose): Promise<stri
   const { voidCards } = answer.body
   if (!Array.isArray(voidCards)) return []
   const found = new Set<string>()
-  for (const given of (voidCards as unknown[]).slice(0, MAX_VOID_CARDS)) {
+  // The newest, which a relay lists last.
+  for (const given of (voidCards as unknown[]).slice(-MAX_VOID_CARDS)) {
     if (!isVoidCard(given) || whose.voidCards.includes(given.card)) continue
     if (await signatureHolds(whose.device, cardVoidBytes(given.card), given.signature)) {
       found.add(given.card)
@@ -345,6 +349,6 @@ export function createViewerRelay(options: {
       const body: Ack = { through }
       return request('POST', ROUTES.ack, MAX_SMALL_ANSWER_BYTES, body)
     },
-    standing: () => request('GET', ROUTES.standing, MAX_SMALL_ANSWER_BYTES),
+    standing: () => request('GET', ROUTES.standing, MAX_STANDING_BYTES),
   }
 }

@@ -39,14 +39,15 @@ export class UnreadableKeptError extends Error {
 }
 
 /**
- * What is kept under `name`, as the object `version` of it holds, or null when nothing is.
- * Never read as a version it is not (KV-13's rule for the history), and never repaired:
+ * What is kept under `name`, as the object its version holds, or null when nothing is. `versions`
+ * is the one this app writes, or that and the older ones it also reads. Never read as a version
+ * it is not (KV-13's rule for the history), and never repaired:
  * whoever asked leaves what is kept alone.
  */
 export async function readKept(
   keeping: Keeping,
   name: string,
-  version: number,
+  versions: number | readonly [current: number, ...older: number[]],
   what: string,
 ): Promise<Record<string, unknown> | null> {
   const text = await keeping.read(name)
@@ -61,10 +62,12 @@ export async function readKept(
     throw new UnreadableKeptError(what, 'it is not an object')
   }
   const kept = parsed as Record<string, unknown>
-  if (typeof kept.version === 'number' && kept.version > version) {
-    throw new NewerKeptError(what, kept.version)
+  const known = typeof versions === 'number' ? [versions] : versions
+  const { version } = kept
+  if (typeof version === 'number' && version > Math.max(...known)) {
+    throw new NewerKeptError(what, version)
   }
-  if (kept.version !== version) throw new UnreadableKeptError(what, 'it has no version this app knows')
+  if (typeof version !== 'number' || !known.includes(version)) throw new UnreadableKeptError(what, 'it has no version this app knows')
   return kept
 }
 

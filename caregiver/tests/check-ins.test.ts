@@ -207,6 +207,9 @@ describe('the list of shares', () => {
     const cards = { voidCards: [before.device.key], countdown: { card: before.device.key, endsAt: 1 } }
     await store.heardOfCards(ID, cards)
     expect(await createShareStore(secrets).get(ID)).toEqual({ ...before, ...cards })
+    // Written as a version a build from before refuses, and would not write back without them.
+    expect(JSON.parse(secrets.kept.get('shares') ?? '')).toMatchObject({ version: 2 })
+    await expect(readKept(secrets, 'shares', 1, 'It')).rejects.toThrow(NewerKeptError)
     await store.end(ID)
     const ended = secrets.kept.get('shares')
     await store.heardOfCards(ID, cards)

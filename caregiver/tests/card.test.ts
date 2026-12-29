@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { CARD_WAIT_MS, cardEndingBytes, cardEndsAt, type CardProof } from '@kinvue/core/sync/card'
+import { CARD_WAIT_MS, cardEndingBytes, cardEndsAt, type CardProof, MAX_VOID_CARDS } from '@kinvue/core/sync/card'
 import { REQUEST_WINDOW_MS, ROUTES } from '@kinvue/core/sync/protocol'
 import { CARD_USED, DEVICE, VIEWER, VIEWER_ENDED } from '@kinvue/core/sync/vectors'
 import { cardKeyOf, createCardClient, makeCard } from '../../app/main/recovery-card'
@@ -82,6 +82,12 @@ describe('a card the check-in device has signed as void (KV-336)', () => {
     ['its signature for another', [{ ...voidCard, card: VIEWER.key }]],
   ])('is not one by %s, so a relay cannot void the card in the person’s hand', async (_, given) => {
     expect(await newlyVoid(mailbox(given), whose)).toEqual([])
+  })
+
+  it('is read among the newest, which a relay lists last', async () => {
+    const others = Array.from({ length: MAX_VOID_CARDS }, () => ({ ...voidCard, card: VIEWER.key }))
+    expect(await newlyVoid(mailbox([...others, voidCard]), whose)).toEqual([proof.card])
+    expect(await newlyVoid(mailbox([voidCard, ...others]), whose)).toEqual([])
   })
 
   it('is not one by another device’s word, or in an answer that is no mailbox', async () => {
@@ -172,8 +178,8 @@ describe('the whole way, over the relay', () => {
   })
 
   const cancel = async () => {
-    const there = (await home.relay.cardStanding(home.clock.at)).card
-    expect((await home.client.cancelCard(there ?? ''))?.status).toBe(204)
+    const standing = await home.relay.cardStanding(home.clock.at)
+    expect(await home.client.cancelCard(standing)).toEqual({ outcome: 'cancelled' })
   }
   /** The app started again, over what it kept, and over a relay that `answers` in its place. */
   const again = (answers?: (path: string) => Response | null) =>
@@ -198,6 +204,32 @@ describe('the whole way, over the relay', () => {
     expect(await client.receive(SHARE)).toEqual(received(0, { calledOff: true }))
     await client.toldCalledOff(SHARE)
     expect(await client.receive(SHARE)).toEqual(received(0))
+    expect(kept.files.kept.size).toBe(1)
+  })
+
+  it('says when a later card ends it, in place of an earlier one called off and not yet said', async () => {
+    await (await card()).use()
+    await client.receive(SHARE)
+    await cancel()
+    home.clock.at += 1000
+    await (await card()).use()
+    const endsAt = home.clock.at + CARD_WAIT_MS
+    expect(await client.receive(SHARE)).toEqual(received(0, { endsAt }))
+    await cancel()
+    expect(await client.receive(SHARE)).toEqual(received(0, { calledOff: true }))
+  })
+
+  it('hears of a void card while its check-ins do not open, and keeps them from it after', async () => {
+    const used = await card()
+    await used.use()
+    const proof = await home.relay.cardProofOf(me.key)
+    // Never asked for its mailbox since, only for what the relay takes it for.
+    kept.files.kept.set(`check-ins-${SHARE}`, '{}')
+    await cancel()
+    await expect(client.receive(SHARE)).rejects.toThrow()
+    home.clock.at += 2 * CARD_WAIT_MS
+    const lying = again(() => json(410, { status: 'ended', card: proof }))
+    expect(await lying.receive(SHARE)).toEqual({ kind: 'ended-unconfirmed' })
     expect(kept.files.kept.size).toBe(1)
   })
 

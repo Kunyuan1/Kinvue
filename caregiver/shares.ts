@@ -89,7 +89,12 @@ export interface ShareStore {
 }
 
 const NAME = 'shares'
-export const SHARES_VERSION = 1
+/**
+ * The list's shape. 2 since KV-336, which keeps what each share knows of recovery cards: a build
+ * from before would read it as its own and write it back without them, so it has to refuse it
+ * (review of #339). A 1 is read as one that knows of none (`shareOf`).
+ */
+export const SHARES_VERSION = 2
 const WHAT = 'The list of who this phone receives check-ins from'
 
 const isKeys = (value: unknown): value is Keys =>
@@ -151,7 +156,7 @@ export function createShareStore(secrets: Keeping): ShareStore {
 
   /** Read whole or not at all: a share left out would look like one that never was. */
   const load = async (): Promise<Share[]> => {
-    const kept = await readKept(secrets, NAME, SHARES_VERSION, WHAT)
+    const kept = await readKept(secrets, NAME, [SHARES_VERSION, 1], WHAT)
     if (kept === null) return []
     if (!Array.isArray(kept.shares)) throw new UnreadableKeptError(WHAT, 'it holds no list')
     const shares = kept.shares.map(shareOf)

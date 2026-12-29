@@ -12,6 +12,7 @@ import { BlockList, isIP, type Socket } from 'node:net'
 import {
   cardBytes,
   cardEndingBytes,
+  cardUseBytes,
   cardVoidBytes,
   checkSetCard,
   checkUseCard,
@@ -43,6 +44,7 @@ import {
   REQUEST_WINDOW_MS,
   ROUTES,
   STANDING,
+  type StandingSent,
   type Ack,
   type DeviceValue,
   type Ended,
@@ -885,7 +887,12 @@ export function createRelayServer({
     }
     if (path === ROUTES.standing && req.method === 'GET') {
       only(role, 'viewer')
-      send(res, 200, STANDING)
+      const voidCards = await store.voidCards()
+      const standing: StandingSent = {
+        ...STANDING,
+        ...(voidCards.length === 0 ? {} : { voidCards }),
+      }
+      send(res, 200, standing)
       return
     }
     if (path === ROUTES.deliveries && req.method === 'GET') {
@@ -949,7 +956,7 @@ export function createRelayServer({
       // Refused, not kept: a phone would check it and delete nothing, and by the day that
       // is found out the device that could have signed another is gone.
       if (!signedBy(key, cardBytes(card), vouch)) throw new Refusal(422, REFUSED.vouch)
-      if (replaces !== null && !voidedBy(key, replaces)) throw new Refusal(422, REFUSED.vouch)
+      if (replaces !== null && !voidedBy(key, replaces)) throw new Refusal(422, REFUSED.voidCard)
       const result = await store.setCard(key, { card, vouch, replaces }, at)
       if (result === 'not-device') throw await noLongerDevice(key)
       if (result === 'in-use') throw new Refusal(409, REFUSED.cardInUse)
@@ -966,6 +973,8 @@ export function createRelayServer({
       const use = value as UseCard
       // The wait runs from the time the card signed, so that has to be now.
       if (Math.abs(at - use.at) > REQUEST_WINDOW_MS) throw new Refusal(401, REFUSED.clock)
+      // Refused, not kept: the check-in device checks it, and could not cancel this use.
+      if (!signedBy(key, cardUseBytes(use.at), use.signature)) throw new Refusal(422, REFUSED.cardUse)
       const holds = Object.entries(use.endings).every(([viewer, ending]) =>
         signedBy(key, cardEndingBytes(viewer, use.at), ending),
       )
@@ -982,11 +991,11 @@ export function createRelayServer({
       const card = { card: asked.get('card'), signature: asked.get('signature') }
       if (!isVoidCard(card)) throw new Refusal(400, 'not a card and a signature')
       // Refused, not kept, for the reason a card is above: the phones would go on taking it.
-      if (!voidedBy(key, card)) throw new Refusal(422, REFUSED.vouch)
+      if (!voidedBy(key, card)) throw new Refusal(422, REFUSED.voidCard)
       const result = await store.cancelCard(key, card, at)
       if (result === 'not-device') throw await noLongerDevice(key)
       if (result === 'not-used') throw new Refusal(409, REFUSED.cardNotUsed)
-      if (result === 'changed') throw new Refusal(409, REFUSED.cardChanged)
+      if (result === 'changed') throw new Refusal(409, REFUSED.cardOther)
       send(res, 204)
       return
     }

@@ -612,7 +612,7 @@ KINVUE_RELAY_DATA=/var/lib/kinvue/relay.json node main.js start
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `KINVUE_RELAY_DATA` | — | The file it keeps: keys, sealed envelopes it cannot open, when each viewer fetched, and the recovery card's public key, with those of the ones it replaced (KV-33, KV-332, KV-336). Required, and absolute: `npm run relay` runs in `relay/`, so a relative path would name a different file depending on how it was started. `relay-data/` in a checkout is ignored by git. |
+| `KINVUE_RELAY_DATA` | — | The file it keeps: keys, sealed envelopes it cannot open, when each viewer fetched, and the recovery card's public key, with those of the ones replaced or cancelled and the check-in device's signature for each (KV-33, KV-332, KV-336). Required, and absolute: `npm run relay` runs in `relay/`, so a relative path would name a different file depending on how it was started. `relay-data/` in a checkout is ignored by git. |
 | `KINVUE_RELAY_HOST` | `127.0.0.1` | Where it listens. Anything but this machine needs a certificate, or it refuses to start. |
 | `KINVUE_RELAY_PORT` | `8787` | Its port. |
 | `KINVUE_RELAY_TLS_CERT`, `KINVUE_RELAY_TLS_KEY` | — | Its certificate and key, PEM. Both or neither. Without them it serves plain HTTP on loopback, for a reverse proxy in front of it to serve HTTPS. |

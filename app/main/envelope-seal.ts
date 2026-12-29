@@ -182,6 +182,17 @@ export const signEnding = async (secrets: DeviceSecrets, viewer: string): Promis
 export const signCard = async (secrets: DeviceSecrets, card: string): Promise<string> =>
   signText(secrets, cardBytes(card))
 
+/** Whether `signature` is `key`'s over `text`. False, never a throw, for any that is not one. */
+export async function signatureHolds(key: string, text: string, signature: string): Promise<boolean> {
+  const lib = await ready()
+  try {
+    const [bytes, by] = [Buffer.from(signature, 'base64url'), Buffer.from(key, 'base64url')]
+    return lib.crypto_sign_verify_detached(bytes, Buffer.from(text, 'utf8'), by)
+  } catch {
+    return false
+  }
+}
+
 /** That the recovery card with this key is good for nothing more, for the same phones (KV-336). */
 export const signVoidCard = async (secrets: DeviceSecrets, card: string): Promise<string> =>
   signText(secrets, cardVoidBytes(card))

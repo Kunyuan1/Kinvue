@@ -359,8 +359,14 @@ export const ENDED = { status: 'ended' } as const
  */
 export type Ended = typeof ENDED & { ending?: string; card?: CardProof }
 
-/** GET /v1/standing's answer to a viewer. */
+/** GET /v1/standing's answer to a viewer, sent with any void cards (`StandingSent`). */
 export const STANDING = { status: 'viewer' } as const
+
+/**
+ * `STANDING` as it is sent: with the void cards a mailbox comes with, for a phone whose check-ins
+ * do not open, which asks this and fetches nothing (review of #339).
+ */
+export type StandingSent = typeof STANDING & Pick<Mailbox, 'voidCards'>
 
 /** How the relay refuses a request: a status, and this body. */
 export interface Refused {
@@ -391,16 +397,22 @@ export const REFUSED = {
   ending: 'ended, but the ending is not signed by this device',
   /** 409 at a pairing, or making a card: one is in use, and is cancelled first (KV-332). */
   cardInUse: 'a recovery card is in use',
-  /** 409 at making a card, or cancelling one: it names another than is there (review of #333). */
+  /** 409 at making a card: the one it says it replaces is not the one there (review of #333). */
   cardChanged: 'another recovery card is there than the one this replaces',
   /** 409 at a pairing: there are `MAX_VIEWERS` already, all that a recovery card can end. */
   full: 'nobody more can be let in',
-  /** 422 at making a card, or cancelling one: this device did not sign for it. */
+  /** 422 at making a card: this device did not sign for it. */
   vouch: 'the card is not signed by this device',
+  /** 422 at making a card, or cancelling one: nor that the one it names is void (KV-336). */
+  voidCard: 'that the card is void is not signed by this device',
   /** 422 at a card's use: an ending in it is not the card's. */
   cardEnding: 'an ending is not signed by this card',
   /** 409 at a card's use: it did not sign for everyone who has access. Asked again, it can. */
   cardMissed: 'someone has access that the card did not sign for',
+  /** 422 at a card's use: that it was used is not signed by the card (review of #339). */
+  cardUse: 'the use is not signed by this card',
+  /** 409 at cancelling a card's use: another is in use than the one named (KV-336). */
+  cardOther: 'another recovery card is in use than the one named',
   /** 409 at cancelling a card's use: none is in use. A cancel sent again is told so too. */
   cardNotUsed: 'no recovery card is in use',
   /** 410 anywhere, to the check-in device whose shares a recovery card ended (review of #333). */

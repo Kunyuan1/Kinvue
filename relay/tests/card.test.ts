@@ -10,6 +10,7 @@ import {
   MAX_VOID_CARDS,
   cardBytes,
   cardEndingBytes,
+  cardUseBytes,
   cardVoidBytes,
   type CardProof,
   type CardStanding,
@@ -70,9 +71,12 @@ const proofFor = (who: Identity, at: number): CardProof => ({
   at,
   ending: signed(card, cardEndingBytes(who.key, at)),
 })
+/** The card's own word that it was used, for the check-in device. */
+const usedAt = (at: number, by = card) => signed(by, cardUseBytes(at))
 const use = (who = [ann, bill], at = clock) =>
   ask(card, 'POST', ROUTES.cardUse, {
     at,
+    signature: usedAt(at),
     endings: Object.fromEntries(who.map((v) => [v.key, proofFor(v, at).ending])),
   })
 /** The route that cancels a use, naming the card, with the device's signature that it is void. */
@@ -195,7 +199,7 @@ describe('what a card can do', () => {
   })
 
   it('is used by nobody else', async () => {
-    const body = { at: clock, endings: {} }
+    const body = { at: clock, signature: usedAt(clock), endings: {} }
     for (const who of [device, ann]) {
       expect((await ask(who, 'POST', ROUTES.cardUse, body)).status).toBe(403)
     }
@@ -247,8 +251,8 @@ describe('using it', () => {
       signed(card, endingBytes(bill.key)),
       good,
     ]) {
-      const endings = { [ann.key]: good, [bill.key]: bad }
-      expect(await ask(card, 'POST', ROUTES.cardUse, { at: clock, endings })).toEqual(wrong)
+      const body = { at: clock, signature: usedAt(clock), endings: { [ann.key]: good, [bill.key]: bad } }
+      expect(await ask(card, 'POST', ROUTES.cardUse, body)).toEqual(wrong)
     }
     expect((await standing()).use).toBeNull()
   })
@@ -268,7 +272,8 @@ describe('using it', () => {
     const many = Array.from({ length: 60 }, identity)
     for (const who of many) await store.enrolViewer(who.key, receiveKey(), clock)
     const all = [ann, bill, ...many]
-    const body = { at: clock, endings: Object.fromEntries(all.map((v) => [v.key, proofFor(v, clock).ending])) }
+    const endings = Object.fromEntries(all.map((v) => [v.key, proofFor(v, clock).ending]))
+    const body = { at: clock, signature: usedAt(clock), endings }
     expect(JSON.stringify(body).length).toBeGreaterThan(MAX_SMALL_BODY_BYTES)
     expect((await ask(device, 'POST', ROUTES.cardUse, body)).status).toBe(413)
     expect((await use(all)).status).toBe(200)
@@ -323,6 +328,7 @@ describe('a use and what the device does meanwhile (review of #333)', () => {
   })
   const useBody = () => ({
     at: clock,
+    signature: usedAt(clock),
     endings: Object.fromEntries([ann, bill].map((v) => [v.key, proofFor(v, clock).ending])),
   })
 
@@ -458,6 +464,9 @@ describe('a card replaced or cancelled is void, and every phone is told (KV-336)
     await cancel()
     const both = [voided(first.key), voided(card.key)]
     expect((await mailbox(bill)).json).toEqual({ envelopes: [], voidCards: both })
+    // And to one that does not fetch, its check-ins shut (review of #339).
+    const asked = await ask(bill, 'GET', ROUTES.standing)
+    expect(asked.json).toEqual({ ...STANDING, voidCards: both })
     // And by a relay started again, and to someone let in since.
     expect(await createRelayStore(path).voidCards()).toEqual(both)
     const cy = identity()
@@ -469,7 +478,7 @@ describe('a card replaced or cancelled is void, and every phone is told (KV-336)
     await setCard()
     const next = identity()
     const body = { card: next.key, vouch: signed(device, cardBytes(next.key)) }
-    const wrong = { status: 422, json: { error: REFUSED.vouch } }
+    const wrong = { status: 422, json: { error: REFUSED.voidCard } }
     for (const signature of [voided(card.key, next).signature, voided(next.key).signature]) {
       const replaces = { card: card.key, signature }
       expect(await ask(device, 'POST', ROUTES.card, { ...body, replaces })).toEqual(wrong)
@@ -481,13 +490,26 @@ describe('a card replaced or cancelled is void, and every phone is told (KV-336)
     expect(await told()).toBeUndefined()
   })
 
+  it('keeps the card’s own word that it was used, for the device, and takes no use without it', async () => {
+    await setCard()
+    const endings = Object.fromEntries([ann, bill].map((v) => [v.key, proofFor(v, clock).ending]))
+    const wrong = { status: 422, json: { error: REFUSED.cardUse } }
+    for (const signature of [usedAt(clock - 1), usedAt(clock, device), proofFor(ann, clock).ending]) {
+      expect(await ask(card, 'POST', ROUTES.cardUse, { at: clock, signature, endings })).toEqual(wrong)
+    }
+    expect((await standing(device)).use).toBeNull()
+    await use()
+    const signature = usedAt(clock)
+    expect((await standing(device)).use).toEqual({ at: clock, endsAt: clock + CARD_WAIT_MS, signature })
+  })
+
   it('cancels only the card it names', async () => {
     const first = card
     await setCard()
     card = identity()
     await setCard()
     await use()
-    expect(await cancel(first)).toEqual({ status: 409, json: { error: REFUSED.cardChanged } })
+    expect(await cancel(first)).toEqual({ status: 409, json: { error: REFUSED.cardOther } })
     expect((await standing()).use).not.toBeNull()
   })
 
@@ -511,15 +533,47 @@ describe('a card replaced or cancelled is void, and every phone is told (KV-336)
     expect(kept).toEqual(cards.slice(1, -1).map((each) => each.key))
   })
 
-  it('is nothing to the next check-in device’s viewers', async () => {
+  it('is handed on by a relay whose file holds more than it keeps, the newest', async () => {
+    const more = Array.from({ length: MAX_VOID_CARDS + 1 }, () => ({
+      ...voided(identity().key),
+      device: device.key,
+    }))
+    const { voidCards: _void, ...file } = await written()
+    await writeFile(path, JSON.stringify({ ...file, voidCards: more }), 'utf8')
+    store = createRelayStore(path)
+    expect((await store.voidCards()).map((each) => each.card)).toEqual(more.slice(1).map((each) => each.card))
+  })
+
+  it('is told to the viewers of the device that signed it, enrolled again too, and to no other’s', async () => {
+    const mine = { key: device.key, receiveKey: receiveKey() }
+    const first = card
+    /** A card used to the end, and then the device with `keys` enrolled. */
+    const startAgain = async (keys: { key: string; receiveKey: string }) => {
+      await use([])
+      clock += CARD_WAIT_MS
+      expect(await store.redeem(await store.issueToken(clock), keys, clock)).toBe('enrolled')
+    }
+    for (const who of [ann, bill]) await store.revoke(who.key, clock)
     await setCard()
     card = identity()
     await setCard()
-    await use()
-    clock += CARD_WAIT_MS
-    const next = identity()
-    await store.redeem(await store.issueToken(clock), { key: next.key, receiveKey: receiveKey() }, clock)
+    await startAgain(mine)
+    expect(await store.voidCards()).toEqual([voided(first.key)])
+
+    const was = device
+    device = identity()
+    const old = voided(first.key, was)
+    card = identity()
+    // Between the two, another device: its viewers' phones could not check the first's.
+    const between = identity()
+    await store.setCard(was.key, { card: card.key, vouch: signed(was, cardBytes(card.key)), replaces: null }, clock)
+    await startAgain({ key: between.key, receiveKey: receiveKey() })
     expect(await store.voidCards()).toEqual([])
+    device = between
+    card = identity()
+    await setCard()
+    await startAgain(mine)
+    expect(await store.voidCards()).toEqual([old])
   })
 })
 
@@ -540,7 +594,7 @@ describe('when its 72 hours are over', () => {
     }
     expect(await standing()).toEqual({
       card: card.key,
-      use: { at, endsAt: at + CARD_WAIT_MS },
+      use: { at, endsAt: at + CARD_WAIT_MS, signature: usedAt(at) },
       viewers: [],
     })
   })
@@ -690,7 +744,25 @@ describe('the relay’s file', () => {
     await writeFile(path, JSON.stringify({ ...older, version: 5 }), 'utf8')
     store = createRelayStore(path)
     expect(await store.voidCards()).toEqual([])
-    expect(await store.cardStanding(clock)).toMatchObject({ card: card.key })
+    expect(await store.cardStanding(clock)).toMatchObject({ card: card.key, use: null })
+  })
+
+  it('is read as a 5 with its card in use, which nothing shows was used', async () => {
+    await setCard()
+    await use()
+    const { voidCards: _void, card: kept, ...older } = await written()
+    const { use: used, ...unused } = kept as { use: Record<string, unknown> }
+    const { signature: _signature, ...before } = used
+    const file = { ...older, card: { ...unused, use: before }, version: 5 }
+    await writeFile(path, JSON.stringify(file), 'utf8')
+    store = createRelayStore(path)
+    const at = clock
+    expect((await store.cardStanding(at)).use).toEqual({ at, endsAt: at + CARD_WAIT_MS, signature: null })
+    // And ends everyone as it would have, written and read again.
+    clock += CARD_WAIT_MS
+    await store.expire(clock)
+    store = createRelayStore(path)
+    expect(await store.cardProofOf(ann.key)).toMatchObject({ at, card: card.key })
   })
 
   it('is refused with a card in it that is not one, or that would end someone unsigned', async () => {
@@ -705,6 +777,7 @@ describe('the relay’s file', () => {
       [{ retired: undefined }, 'retired'],
       [{ voidCards: undefined }, 'voidCards'],
       [{ voidCards: [{ card: card.key }] }, 'voidCards'],
+      [{ voidCards: [voided(card.key)] }, 'voidCards'],
       [{ retired: device.key }, 'retired'],
       [{ retired: ['x'] }, 'retired'],
       [{ card: { ...inFile, vouch: 'x' } }, 'signature'],
@@ -731,4 +804,5 @@ it('checks the vector’s two signatures, and names its routes in the log', () =
   expect(routeOf(ROUTES.cardUse)).toBe('/v1/card/use')
   const { card, signature } = CARD_USED.voidCard
   expect(signedBy(DEVICE.key, cardVoidBytes(card), signature)).toBe(true)
+  expect(signedBy(card, cardUseBytes(CARD_USED.proof.at), CARD_USED.useSignature)).toBe(true)
 })

@@ -28,6 +28,7 @@ describe('a card’s code, typed', () => {
     const card = await cardKeyOf(shown.toLowerCase())
     expect(card?.key).toBe(proof.card)
     expect(await card?.sign(cardEndingBytes(VIEWER.key, proof.at))).toBe(proof.ending)
+    expect(await card?.sign(CARD_USED.useLines.join('\n'))).toBe(CARD_USED.useSignature)
   })
 
   it('is no card’s with a character changed or two swapped, for the check catches it', async () => {
@@ -212,10 +213,53 @@ describe('against the relay', () => {
     await card.use()
     expect(await makeCard(device, await there())).toEqual({ outcome: 'in-use' })
     expect((await device.openPairing())?.status).toBe(409)
-    expect((await device.cancelCard((await there()) ?? ''))?.status).toBe(204)
+    const inUse = await store.cardStanding(clock)
+    expect(await device.cancelCard(inUse)).toEqual({ outcome: 'cancelled' })
+    // Again, for an answer that was lost, and then with nothing to cancel.
+    expect(await device.cancelCard(inUse)).toEqual({ outcome: 'not-used' })
+    expect(await device.cancelCard(await store.cardStanding(clock))).toEqual({ outcome: 'not-used' })
     expect(await card.standing()).toEqual({ outcome: 'not-known' })
     expect(await card.use()).toEqual({ outcome: 'not-known' })
     expect((await device.openPairing())?.status).toBe(201)
+  })
+
+  it('is made void only on its own word that it was used, never the relay’s (review of #339)', async () => {
+    const card = await inHand(await made())
+    const unused = await store.cardStanding(clock)
+    const said = { at: clock, endsAt: clock + CARD_WAIT_MS }
+    const asked: string[] = []
+    before = (route) => void asked.push(route)
+    const other = CARD_USED.useSignature
+    for (const signature of [null, other, 'x', await signVoidCard(secrets, unused.card ?? '')]) {
+      const standing = { ...unused, use: { ...said, signature } }
+      expect(await device.cancelCard(standing)).toEqual({ outcome: 'unproven' })
+    }
+    // Used, and said to have been at another time.
+    await card.use()
+    const { use, ...rest } = await store.cardStanding(clock)
+    if (use === null) throw new Error('not in use')
+    const later = { ...rest, use: { ...use, at: use.at + 1 } }
+    expect(await device.cancelCard(later)).toEqual({ outcome: 'unproven' })
+    expect(asked.filter((route) => route.startsWith('DELETE'))).toEqual([])
+    expect(await device.cancelCard({ ...rest, use })).toEqual({ outcome: 'cancelled' })
+  })
+
+  it('says how a cancel came out', async () => {
+    const first = await inHand(await made())
+    await first.use()
+    const old = await store.cardStanding(clock)
+    await device.cancelCard(old)
+    const second = await inHand(await made())
+    await second.use()
+    expect(await device.cancelCard(old)).toEqual({ outcome: 'changed' })
+    const now = await store.cardStanding(clock)
+    before = () => {
+      throw new TypeError('network')
+    }
+    expect(await device.cancelCard(now)).toEqual({ outcome: 'unreachable' })
+    before = () => undefined
+    clock += CARD_WAIT_MS
+    expect(await device.cancelCard(now)).toEqual({ outcome: 'refused', status: 410 })
   })
 
   it('says what else stood in the way, and gives no code for a card the relay may not have', async () => {

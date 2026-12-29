@@ -407,7 +407,7 @@ describe('sharing that has ended (T5, T12)', () => {
     expect(await client.receive(SHARE)).toEqual({ kind: 'ended' })
     expect(kept.files.kept.size).toBe(0)
     expect(kept.secrets.kept.get('shares')).toBe(
-      JSON.stringify({ version: 1, shares: [{ id: SHARE, ended: true, name: null }] }),
+      JSON.stringify({ version: 2, shares: [{ id: SHARE, ended: true, name: null }] }),
     )
     expect(await client.shares()).toEqual([{ id: SHARE, ended: true, name: null, pairedAt: null }])
     expect(await client.read(SHARE)).toEqual({ ended: true })

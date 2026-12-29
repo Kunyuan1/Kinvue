@@ -19,8 +19,8 @@ import {
   ROUTES,
   type SignedRequest,
 } from '@kinvue/core/sync/protocol'
-import type { SetCard } from '@kinvue/core/sync/card'
-import type { DeviceSigner } from './envelope-seal'
+import { type CardStanding, cardUseBytes, type SetCard } from '@kinvue/core/sync/card'
+import { type DeviceSigner, signatureHolds } from './envelope-seal'
 
 /**
  * The check-in device's client for the household's relay (KV-282): every request signed
@@ -172,13 +172,25 @@ export interface RelayClient {
   /** GET /v1/card: whether there is a card, and whether it is in use (`cardStandingOf`). */
   card(): Promise<RelayAnswer | null>
   /**
-   * DELETE /v1/card/use: every share goes on, and the card used, by its key, is good for nothing
-   * more, which this device signs for the phones (KV-336). 204 cancelled; 409 none was in use, as
-   * when it was cancelled by an ask whose answer was lost, or another is, so what stands is
-   * `card`'s to say.
+   * DELETE /v1/card/use: every share goes on, and the card in use in `standing`, as `card` gave
+   * it, is good for nothing more, which this device signs for the phones (KV-336). **Only once
+   * the card's own signature shows that it was used** (review of #339): the standing is the
+   * relay's word, and on that alone it could have the card in the person's hand made void.
    */
-  cancelCard(card: string): Promise<RelayAnswer | null>
+  cancelCard(standing: CardStanding): Promise<CancelledCard>
 }
+
+/** What cancelling a card's use comes to. Only `cancelled` says that every share goes on. */
+export type CancelledCard =
+  | { outcome: 'cancelled' }
+  /** None is in use, as when it was cancelled by an ask whose answer was lost: `card` says. */
+  | { outcome: 'not-used' }
+  /** Another is in use than the one the person was shown. */
+  | { outcome: 'changed' }
+  /** The relay says it is in use and cannot show that it is. Nothing was signed, or sent. */
+  | { outcome: 'unproven' }
+  | { outcome: 'unreachable' }
+  | { outcome: 'refused'; status: number }
 
 /** Whether `host`, as a URL gives it, is this computer, by number. */
 function isLoopback(host: string): boolean {
@@ -489,9 +501,20 @@ export function createRelayClient(transport: RelayTransport): RelayClient {
       return await transport.request('POST', ROUTES.card, body)
     },
     card: () => transport.request('GET', ROUTES.card),
-    cancelCard: async (card) => {
+    cancelCard: async ({ card, use }) => {
+      if (card === null || use === null) return { outcome: 'not-used' }
+      const used =
+        use.signature !== null && (await signatureHolds(card, cardUseBytes(use.at), use.signature))
+      if (!used) return { outcome: 'unproven' }
       const signature = await transport.signVoidCard(card)
-      return await transport.request('DELETE', `${ROUTES.cardUse}?card=${card}&signature=${signature}`)
+      const path = `${ROUTES.cardUse}?card=${card}&signature=${signature}`
+      const answer = await transport.request('DELETE', path)
+      if (answer === null || answer.status >= 500) return { outcome: 'unreachable' }
+      if (answer.status === 204) return { outcome: 'cancelled' }
+      const said = answer.status === 409 ? errorOf(answer.body) : null
+      if (said === REFUSED.cardNotUsed) return { outcome: 'not-used' }
+      if (said === REFUSED.cardOther) return { outcome: 'changed' }
+      return { outcome: 'refused', status: answer.status }
     },
 
     async enrol(typed) {

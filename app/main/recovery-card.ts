@@ -8,6 +8,7 @@ import {
   cardRandom,
   cardSeedInput,
   type CardStanding,
+  cardUseBytes,
   checkCardStanding,
   readCard,
   showCard,
@@ -178,7 +179,7 @@ export function createCardClient(options: {
         for (const { viewer } of found.standing.viewers) {
           endings[viewer] = await card.sign(cardEndingBytes(viewer, at))
         }
-        const body: UseCard = { at, endings }
+        const body: UseCard = { at, signature: await card.sign(cardUseBytes(at)), endings }
         const answer = await request('POST', ROUTES.cardUse, body)
         const missed = answer?.status === 409 && errorOf(answer.body) === REFUSED.cardMissed
         if (!missed || tries === USE_TRIES) return read(answer)
