@@ -53,6 +53,8 @@ it('deletes, on the next opening, what an app killed as sharing ended left behin
   const share: LiveShare = {
     id, ended: false, name: NAME, pairedAt: null, address: home.base, device: home.keys, secrets,
     filesKey: await random32(),
+    voidCards: [],
+    countdown: null,
   }
   await createShareStore(kept.secrets).add(share)
   await home.relay.enrolViewer(key, receiveKey, home.clock.at)

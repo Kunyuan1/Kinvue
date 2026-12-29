@@ -13,10 +13,21 @@ import { isKey, isObject, isSignature, MINUTE_MS } from './protocol'
  * **Two signatures make a card's ending**, and a phone checks both (`CardProof`):
  *
  * - the check-in device's, over the card's key (`cardBytes`): this card may end my shares. It
- *   travels with the ending, so a phone learns nothing of cards when it pairs, and a card
- *   made in the place of another needs no phone told;
+ *   travels with the ending, so a phone learns nothing of cards when it pairs, and takes
+ *   one made in the place of another without having heard of it;
  * - the card's, over a viewer's key and the time it was used (`cardEndingBytes`). Made for
  *   every viewer at once, when the card is used, because it may never be seen again.
+ *
+ * **And a third, that it was used** (`cardUseBytes`), is the card's to the check-in device, which
+ * makes no card void on the relay's word that one was (review of #339).
+ *
+ * **A fourth makes a card void** (`cardVoidBytes`, KV-336): the check-in device's, over the
+ * key of one it replaced or cancelled. The relay hands it to every phone, and a phone that has
+ * it takes nothing from that card again, whoever holds it and whoever runs the relay. Void by
+ * its key, and not by a number or a time that says which card is the latest: those would have to
+ * outlive a clock that moved and a relay restored from a backup, and wrong once, a phone would
+ * refuse the card in the person's hand. So a card a phone was never told of is taken, as it has
+ * to be: the device may have been lost as soon as it was made.
  *
  * **Never quietly.** Using it starts a wait of `CARD_WAIT_MS`, told to every viewer, which the
  * check-in device can cancel if it still exists: a card found and misused to cut the person
@@ -34,6 +45,10 @@ export const CARD_WAIT_MS = 72 * 60 * MINUTE_MS
 export const CARD = 'kinvue-card/1'
 /** The first line of what a card signs to end a viewer's sharing. */
 export const CARD_ENDING = 'kinvue-card-ending/1'
+/** The first line of what a card signs to say that it was used. */
+export const CARD_USE = 'kinvue-card-use/1'
+/** The first line of what the check-in device signs to say a card is void. */
+export const CARD_VOID = 'kinvue-card-void/1'
 /** The first line of what a card's signing seed is the SHA-256 of. */
 export const CARD_SEED = 'kinvue-card-seed/1'
 /** The first line of what a card's check characters are read from. */
@@ -98,6 +113,18 @@ export function cardBytes(card: string): string {
   return [CARD, card].join('\n')
 }
 
+/** The text the check-in device signs to say a card is void, as UTF-8. */
+export function cardVoidBytes(card: string): string {
+  if (!isKey(card)) throw new Error('card: not a key')
+  return [CARD_VOID, card].join('\n')
+}
+
+/** The text a card signs to say that it was used at `at`, for the check-in device, as UTF-8. */
+export function cardUseBytes(at: number): string {
+  if (!isTime(at)) throw new Error('card use: not a time')
+  return [CARD_USE, String(at)].join('\n')
+}
+
 /** The text a card signs to end `viewer`'s sharing, having been used at `at`, as UTF-8. */
 export function cardEndingBytes(viewer: string, at: number): string {
   if (!isKey(viewer)) throw new Error('card ending: not a key')
@@ -125,6 +152,24 @@ export const isCardProof = (value: unknown): value is CardProof =>
   isTime(value.at) &&
   isSignature(value.ending)
 
+/** A card that is good for nothing more, as a viewer's phone is told of it (KV-336). */
+export interface VoidCard {
+  /** The card's signing key. */
+  card: string
+  /** The check-in device's signature over `cardVoidBytes`. */
+  signature: string
+}
+
+/** Whether `value` has that shape. Whether the device signed it is whoever checks it to say. */
+export const isVoidCard = (value: unknown): value is VoidCard =>
+  isObject(value) && isKey(value.card) && isSignature(value.signature)
+
+/**
+ * The most void cards a relay keeps and hands on, the newest: far more than a household makes,
+ * and what bounds a mailbox. One dropped past it is still void to every phone that has asked since.
+ */
+export const MAX_VOID_CARDS = 100
+
 /** When a card used at `at` ends every share. */
 export const cardEndsAt = (at: number): number => at + CARD_WAIT_MS
 
@@ -133,16 +178,18 @@ export interface SetCard {
   card: string
   vouch: string
   /**
-   * The key of the card this takes the place of, or null for none: refused when that is not the
-   * one there. So an ask whose answer was lost, sent again after another card was made and
-   * printed, does not void it (review of #333).
+   * The card this takes the place of, with the device's signature that it is void (KV-336), or
+   * null for none: refused when that is not the one there. So an ask whose answer was lost, sent
+   * again after another card was made and printed, does not void it (review of #333).
    */
-  replaces: string | null
+  replaces: VoidCard | null
 }
 
 /** POST /v1/card/use, by the card. */
 export interface UseCard {
   at: number
+  /** The card's signature over `cardUseBytes`, for the check-in device to check (KV-336). */
+  signature: string
   /** The card's signature over `cardEndingBytes`, by viewer: every one there is. */
   endings: Record<string, string>
 }
@@ -159,8 +206,13 @@ export interface CardViewer {
 export interface CardStanding {
   /** The card's key, or null: none was made, or it was cancelled. Used up, it is still given. */
   card: string | null
-  /** While one is in use: since when, and when every share ends. */
-  use: { at: number; endsAt: number } | null
+  /**
+   * While one is in use: since when, and when every share ends. `signature` is the card's own that
+   * it was (`cardUseBytes`), without which the check-in device does not cancel it: a relay could
+   * say so of a card nobody used, and have the device make it void (review of #339). Null for one
+   * used before a card signed that.
+   */
+  use: { at: number; endsAt: number; signature: string | null } | null
   viewers: CardViewer[]
 }
 
@@ -181,7 +233,7 @@ export function checkSetCard(value: unknown): string | null {
   if (!isObject(value)) return 'card: not an object'
   if (!isKey(value.card)) return 'card: not a key'
   if (!isSignature(value.vouch)) return 'vouch: not a signature'
-  if (value.replaces !== null && !isKey(value.replaces)) return 'replaces: not a key or null'
+  if (value.replaces !== null && !isVoidCard(value.replaces)) return 'replaces: not a void card or null'
   return null
 }
 
@@ -189,6 +241,7 @@ export function checkSetCard(value: unknown): string | null {
 export function checkUseCard(value: unknown): string | null {
   if (!isObject(value)) return 'use: not an object'
   if (!isTime(value.at)) return 'at: not a time'
+  if (!isSignature(value.signature)) return 'signature: not a signature'
   if (!isObject(value.endings)) return 'endings: not an object'
   for (const [viewer, ending] of Object.entries(value.endings)) {
     if (!isKey(viewer) || !isSignature(ending)) return 'endings: not a key and a signature'
@@ -203,6 +256,9 @@ export function checkCardStanding(value: unknown): string | null {
   if (card !== null && !isKey(card)) return 'card: not a key'
   if (use !== null && !(isObject(use) && isTime(use.at) && use.endsAt === cardEndsAt(use.at))) {
     return 'use: not when it was used and when it ends'
+  }
+  if (use !== null && use.signature !== null && !isSignature(use.signature)) {
+    return 'use: not signed'
   }
   if (use !== null && card === null) return 'use: of no card'
   if (!Array.isArray(viewers)) return 'viewers: not a list'

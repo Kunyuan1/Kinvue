@@ -6,6 +6,8 @@ import {
   CARD_ENDING,
   CARD_RANDOM_CHARS,
   CARD_SEED,
+  CARD_USE,
+  CARD_VOID,
   CARD_WAIT_MS,
   cardBytes,
   cardCheckInput,
@@ -14,10 +16,13 @@ import {
   cardEndsAt,
   cardRandom,
   cardSeedInput,
+  cardUseBytes,
+  cardVoidBytes,
   checkCardStanding,
   checkSetCard,
   checkUseCard,
   isCardProof,
+  isVoidCard,
   MAX_CARD_BODY_BYTES,
   MAX_VIEWERS,
   readCard,
@@ -72,10 +77,13 @@ describe('what is signed for a card', () => {
   it('is the vector’s lines: the check-in device’s over its key, the card’s over a viewer and a time', () => {
     expect(cardBytes(proof.card)).toBe(CARD_USED.vouchLines.join('\n'))
     expect(cardEndingBytes(VIEWER.key, proof.at)).toBe(CARD_USED.endingLines.join('\n'))
+    expect(cardUseBytes(proof.at)).toBe(CARD_USED.useLines.join('\n'))
+    expect(() => cardUseBytes(1.5)).toThrow('not a time')
+    expect(cardVoidBytes(proof.card)).toBe(CARD_USED.voidLines.join('\n'))
   })
 
   it('opens as nothing else that is signed or hashed does', () => {
-    const first = [CARD, CARD_ENDING, CARD_SEED, CARD_CHECK, ENDING, ENVELOPE, CODE, COMMIT, PROTOCOL]
+    const first = [CARD, CARD_ENDING, CARD_USE, CARD_VOID, CARD_SEED, CARD_CHECK, ENDING, ENVELOPE, CODE, COMMIT, PROTOCOL]
     expect(new Set(first).size).toBe(first.length)
   })
 
@@ -103,10 +111,20 @@ describe('what is taken for a card’s', () => {
     expect(isCardProof(null)).toBe(false)
   })
 
+  it('is a void card: a key and a signature', () => {
+    const { voidCard } = CARD_USED
+    expect(isVoidCard(voidCard)).toBe(true)
+    for (const other of [null, 'x', { card: voidCard.card }, { ...voidCard, card: 'x' }]) {
+      expect(isVoidCard(other)).toBe(false)
+    }
+    expect(() => cardVoidBytes('card')).toThrow('not a key')
+  })
+
   it('is a card to make: a key, a signature, and the card it replaces or none', () => {
     const body = { card: proof.card, vouch: proof.vouch, replaces: null }
     expect(checkSetCard(body)).toBeNull()
-    expect(checkSetCard({ ...body, replaces: proof.card })).toBeNull()
+    expect(checkSetCard({ ...body, replaces: CARD_USED.voidCard })).toBeNull()
+    expect(checkSetCard({ ...body, replaces: proof.card })).toContain('replaces')
     expect(checkSetCard({ ...body, replaces: 'x' })).toContain('replaces')
     expect(checkSetCard({ card: proof.card, vouch: proof.vouch })).toContain('replaces')
     expect(checkSetCard({ ...body, card: 'x' })).toContain('card')
@@ -115,12 +133,14 @@ describe('what is taken for a card’s', () => {
   })
 
   it('is a use: a time, and a signature for each key, or for nobody', () => {
-    expect(checkUseCard({ at: 1, endings: { [VIEWER.key]: proof.ending } })).toBeNull()
-    expect(checkUseCard({ at: 1, endings: {} })).toBeNull()
-    expect(checkUseCard({ at: 1.5, endings: {} })).toContain('time')
-    expect(checkUseCard({ at: 1 })).toContain('endings')
-    expect(checkUseCard({ at: 1, endings: { ann: proof.ending } })).toContain('key')
-    expect(checkUseCard({ at: 1, endings: { [VIEWER.key]: 'x' } })).toContain('signature')
+    const signature = CARD_USED.useSignature
+    expect(checkUseCard({ at: 1, signature, endings: { [VIEWER.key]: proof.ending } })).toBeNull()
+    expect(checkUseCard({ at: 1, endings: {} })).toContain('signature')
+    expect(checkUseCard({ at: 1, signature, endings: {} })).toBeNull()
+    expect(checkUseCard({ at: 1.5, signature, endings: {} })).toContain('time')
+    expect(checkUseCard({ at: 1, signature })).toContain('endings')
+    expect(checkUseCard({ at: 1, signature, endings: { ann: proof.ending } })).toContain('key')
+    expect(checkUseCard({ at: 1, signature, endings: { [VIEWER.key]: 'x' } })).toContain('signature')
     expect(checkUseCard('use')).toContain('not an object')
   })
 
@@ -128,19 +148,23 @@ describe('what is taken for a card’s', () => {
     const endings = Object.fromEntries(
       Array.from({ length: MAX_VIEWERS }, (_, i) => [String(i).padStart(3, '0') + proof.card.slice(3), proof.ending]),
     )
-    const body: UseCard = { at: Number.MAX_SAFE_INTEGER, endings }
+    const signature = CARD_USED.useSignature
+    const body: UseCard = { at: Number.MAX_SAFE_INTEGER, signature, endings }
     expect(checkUseCard(body)).toBeNull()
     expect(JSON.stringify(body).length).toBeLessThanOrEqual(MAX_CARD_BODY_BYTES)
   })
 
   it('is a standing: who has access, and a use only of a card, ending when one does', () => {
     const viewer = { viewer: VIEWER.key, enrolledAt: 1, fetchedAt: null }
-    const standing = { card: proof.card, use: { at: 5, endsAt: 5 + CARD_WAIT_MS }, viewers: [viewer] }
+    const standing = { card: proof.card, use: { at: 5, endsAt: 5 + CARD_WAIT_MS, signature: null }, viewers: [viewer] }
     expect(checkCardStanding(standing)).toBeNull()
     expect(checkCardStanding({ card: null, use: null, viewers: [] })).toBeNull()
     expect(checkCardStanding({ ...standing, card: null })).toContain('no card')
     expect(checkCardStanding({ ...standing, card: 'x' })).toContain('key')
-    expect(checkCardStanding({ ...standing, use: { at: 5, endsAt: 6 } })).toContain('when it ends')
+    expect(checkCardStanding({ ...standing, use: { ...standing.use, endsAt: 6 } })).toContain('when it ends')
+    const signed = { ...standing.use, signature: CARD_USED.useSignature }
+    expect(checkCardStanding({ ...standing, use: signed })).toBeNull()
+    expect(checkCardStanding({ ...standing, use: { ...signed, signature: 'x' } })).toContain('not signed')
     expect(checkCardStanding({ ...standing, use: undefined })).toContain('use')
     expect(checkCardStanding({ ...standing, viewers: null })).toContain('list')
     for (const wrong of [{ viewer: 'ann' }, { enrolledAt: 'then' }, { fetchedAt: undefined }]) {

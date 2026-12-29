@@ -2,7 +2,7 @@ import { NAME_PROBLEM } from '@kinvue/core/session/people'
 import { createCheckInStore, type Shown, shownIn, type Trouble, whoseOf } from './check-ins'
 import { oneAtATime, type Phone } from './keeping'
 import { createViewerPairing, type ViewerPairing } from './pairing'
-import { type Received, receiveOnce } from './receive'
+import { countdownSaid, type Received, receiveOnce } from './receive'
 import { createViewerRelay } from './relay-client'
 import { createShareStore } from './shares'
 
@@ -50,6 +50,11 @@ export interface CaregiverClient {
   receive(share: string): Promise<Received>
   /** What is held for one share. Asks nobody. */
   read(share: string): Promise<ShareShown>
+  /**
+   * The caregiver has been told that a recovery card's countdown was called off (KV-336), so it
+   * is not said again. Asks nobody.
+   */
+  toldCalledOff(share: string): Promise<void>
   /** Takes an ended share off the list, once the caregiver has been told. */
   forget(share: string): Promise<void>
   /**
@@ -132,7 +137,13 @@ export function createCaregiverClient(options: {
             now,
             thisMachine: options.thisMachine,
           })
-          const received = await receiveOnce({ share, relay, store, now })
+          const received = await receiveOnce({
+            share,
+            relay,
+            store,
+            heardOfCards: (cards) => shares.heardOfCards(id, cards),
+            now,
+          })
           if (received.kind === 'ended-unconfirmed') unsigned.add(id)
           if (received.kind === 'received') unsigned.delete(id)
           if (received.kind !== 'ended') return received
@@ -152,6 +163,12 @@ export function createCaregiverClient(options: {
         }
         const held = await store.load(await whoseOf(share))
         return { ended: false, trouble: held.trouble, ...shownIn(held) }
+      }),
+    toldCalledOff: (id) =>
+      inTurn(id, async () => {
+        const share = await found(id)
+        if (share.ended || countdownSaid(share, now()).calledOff !== true) return
+        await shares.heardOfCards(id, { voidCards: share.voidCards, countdown: null })
       }),
     forget: (id) =>
       inTurn(id, async () => {

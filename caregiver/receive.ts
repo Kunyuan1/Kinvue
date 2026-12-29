@@ -8,8 +8,15 @@ import {
   withoutDeleted,
 } from './check-ins'
 import { openEnvelope, publicKeys, sha256Hex } from './crypto'
-import { endedBy, endingSoon, isRefusal, type ViewerRelay } from './relay-client'
-import type { LiveShare } from './shares'
+import {
+  endedBy,
+  endingSoon,
+  isRefusal,
+  newlyVoid,
+  type RelayAnswer,
+  type ViewerRelay,
+} from './relay-client'
+import type { Cards, LiveShare } from './shares'
 
 /**
  * One delivery (KV-315): what waits at the relay for this phone, opened, checked against
@@ -59,9 +66,15 @@ export type Received =
       ack: Acked
       /**
        * Every share from that computer ends then: a recovery card is in use (KV-332). Checked
-       * as an ending is. Left out when none is, as after it was cancelled.
+       * as an ending is. Said until then even if the relay stops saying it: only the check-in
+       * device can call it off (KV-336).
        */
       endsAt?: number
+      /**
+       * That was said here, and the check-in device has signed that it is called off (KV-336).
+       * Said each time until the caregiver has been told (`toldCalledOff`).
+       */
+      calledOff?: true
     }
 
 /** Whether the relay knows what this phone holds, so the check-in device can let it go. */
@@ -118,26 +131,65 @@ async function take(share: LiveShare, held: Held, waiting: Waiting[]): Promise<H
   return { envelopes, link, trouble: null }
 }
 
+/** What a mailbox, or a standing, adds to what `share` knows of the recovery cards. */
+async function cardsAfter(
+  answer: RelayAnswer,
+  share: LiveShare,
+  whose: { viewer: string; device: string },
+): Promise<Cards> {
+  const { countdown } = share
+  const fresh = await newlyVoid(answer, { ...whose, voidCards: share.voidCards })
+  const voidCards = [...share.voidCards, ...fresh]
+  // One in use stands until another is, the share ends, or the caregiver is told that it was
+  // called off. Another takes its place even before that: the day sharing ends now is what
+  // matters, and it was not called off for good (review of #339).
+  return { voidCards, countdown: (await endingSoon(answer, { ...whose, voidCards })) ?? countdown }
+}
+
+/** What there is to say of a countdown: when every share ends, or that it was called off. */
+export function countdownSaid(
+  { voidCards, countdown }: Cards,
+  now: number,
+): { endsAt?: number; calledOff?: true } {
+  if (countdown === null) return {}
+  if (voidCards.includes(countdown.card)) return { calledOff: true }
+  // Past it with the share still going, the relay is not ending it, and nothing signed says why.
+  return now < countdown.endsAt ? { endsAt: countdown.endsAt } : {}
+}
+
 export async function receiveOnce(steps: {
   share: LiveShare
   relay: ViewerRelay
   store: CheckInStore
+  /** Keeps what the share now knows of the recovery cards. */
+  heardOfCards: (cards: Cards) => Promise<void>
   /** This phone's clock, in milliseconds. */
   now: () => number
 }): Promise<Received> {
-  const { share, relay, store, now } = steps
+  const { share, relay, store, heardOfCards, now } = steps
   // First, so a file that will not open stops here with nothing fetched: fetched and not
   // kept, a delivery would be in the person's list of them and nowhere on this phone. But a
   // file nobody can read is still a copy, so it goes if sharing has ended (T12), which the
   // check-in device has to have signed here as anywhere. Said and not signed, that is what
   // this comes to, so the caregiver may let the file go (review of #324): that it would not
   // open is found again by whoever reads it.
-  const whose = await whoseOf(share)
+  const whose = { ...(await whoseOf(share)), voidCards: share.voidCards }
+  /** Keeps what `answer` tells of the cards, before anything is said of it or taken from one. */
+  const learnOfCards = async (answer: RelayAnswer): Promise<Cards> => {
+    const cards = await cardsAfter(answer, share, whose)
+    whose.voidCards = cards.voidCards
+    const { voidCards, countdown } = share
+    if (JSON.stringify(cards) !== JSON.stringify({ voidCards, countdown })) await heardOfCards(cards)
+    return cards
+  }
   let held: Held
   try {
     held = await store.load(whose)
   } catch (err) {
     const said = await relay.standing()
+    // Told of void cards here too, since the mailbox is not asked for while the file stays shut
+    // (review of #339).
+    if (said !== null) await learnOfCards(said)
     const over = said === null ? null : await endedBy(said, whose, now())
     if (over !== null) return { kind: over }
     throw err
@@ -151,8 +203,7 @@ export async function receiveOnce(steps: {
   if (isRefusal(answer, 401, 'clock')) return { kind: 'clock' }
   const waiting = answer.status === 200 ? mailboxOf(answer.body) : null
   if (waiting === null) return { kind: 'refused', status: answer.status }
-  const soon = await endingSoon(answer, whose)
-  const ending = soon === null ? {} : { endsAt: soon }
+  const ending = countdownSaid(await learnOfCards(answer), now())
   // Nothing waits, which says nothing about what stopped the last one.
   if (waiting.length === 0) {
     return { kind: 'received', added: 0, trouble: held.trouble, ack: 'done', ...ending }

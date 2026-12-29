@@ -61,7 +61,7 @@ beforeEach(async () => {
   meddle = () => undefined
   const secrets = await newSecrets()
   const filesKey = await random32()
-  share = { id: SHARE, ended: false, name: null, pairedAt: null, address: home.base, device: home.keys, secrets, filesKey }
+  share = { id: SHARE, ended: false, name: null, pairedAt: null, address: home.base, device: home.keys, secrets, filesKey, voidCards: [], countdown: null }
   me = await publicKeys(secrets)
   await createShareStore(kept.secrets).add(share)
   await home.relay.enrolViewer(me.key, me.receiveKey, home.clock.at)
@@ -407,7 +407,7 @@ describe('sharing that has ended (T5, T12)', () => {
     expect(await client.receive(SHARE)).toEqual({ kind: 'ended' })
     expect(kept.files.kept.size).toBe(0)
     expect(kept.secrets.kept.get('shares')).toBe(
-      JSON.stringify({ version: 1, shares: [{ id: SHARE, ended: true, name: null }] }),
+      JSON.stringify({ version: 2, shares: [{ id: SHARE, ended: true, name: null }] }),
     )
     expect(await client.shares()).toEqual([{ id: SHARE, ended: true, name: null, pairedAt: null }])
     expect(await client.read(SHARE)).toEqual({ ended: true })
