@@ -64,24 +64,24 @@ describe('an ending (KV-317)', () => {
   const whose = { viewer: VIEWER.key, device: DEVICE.key }
 
   it('is one with the vector’s signature, from this phone’s device and for this phone', async () => {
-    expect(await endedBy(said(VIEWER_ENDED.signature), whose)).toBe('ended')
+    expect(await endedBy(said(VIEWER_ENDED.signature), whose, 0)).toBe('ended')
     const elsewhere = [{ ...whose, viewer: DEVICE.key }, { ...whose, device: VIEWER.key }]
     for (const other of elsewhere) {
-      expect(await endedBy(said(VIEWER_ENDED.signature), other)).toBe('ended-unconfirmed')
+      expect(await endedBy(said(VIEWER_ENDED.signature), other, 0)).toBe('ended-unconfirmed')
     }
   })
 
   it.each([undefined, null, 7, '', 'x', ENVELOPES[0].signature, REQUEST.signature])(
     'is only the relay’s word with %j for a signature',
     async (ending) => {
-      expect(await endedBy(said(ending), whose)).toBe('ended-unconfirmed')
+      expect(await endedBy(said(ending), whose, 0)).toBe('ended-unconfirmed')
     },
   )
 
   it('is not said by an answer that does not say it, whatever is signed', async () => {
     const ending = VIEWER_ENDED.signature
-    expect(await endedBy({ status: 410, body: { ending } }, whose)).toBeNull()
-    expect(await endedBy({ status: 200, body: { status: 'ended', ending } }, whose)).toBeNull()
+    expect(await endedBy({ status: 410, body: { ending } }, whose, 0)).toBeNull()
+    expect(await endedBy({ status: 200, body: { status: 'ended', ending } }, whose, 0)).toBeNull()
   })
 })
 

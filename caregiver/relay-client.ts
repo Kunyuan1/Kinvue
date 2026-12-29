@@ -1,3 +1,10 @@
+import {
+  cardBytes,
+  cardEndingBytes,
+  cardEndsAt,
+  type CardProof,
+  isCardProof,
+} from '@kinvue/core/sync/card'
 import { endingBytes } from '@kinvue/core/sync/ending'
 import {
   type Ack,
@@ -11,6 +18,7 @@ import {
   MAX_SEALED_CHARS,
   MAX_WAITING_PER_VIEWER,
   REFUSED,
+  REQUEST_WINDOW_MS,
   type Reveal,
   ROUTES,
   STANDING,
@@ -135,17 +143,55 @@ const saysEnded = (answer: RelayAnswer): boolean =>
 /**
  * What `answer` says of whether sharing with `viewer` has ended, or null when it does not
  * say it has. `ended` only when the check-in device this phone paired with signed that it
- * did (KV-317, T13): on that the check-ins are deleted. Said without that signature it is
- * `ended-unconfirmed`, which whoever runs the relay can say of anyone.
+ * did (KV-317, T13), or a recovery card it vouched for did and its wait is over (KV-332): on
+ * either the check-ins are deleted. Said with neither it is `ended-unconfirmed`, which
+ * whoever runs the relay can say of anyone.
+ *
+ * `now` is this phone's clock. The relay ends a share by its own, and answers nobody whose
+ * clock is further from it than `REQUEST_WINDOW_MS`, so a phone that much behind takes it.
  */
 export async function endedBy(
   answer: RelayAnswer,
-  { viewer, device }: { viewer: string; device: string },
+  whose: Whose,
+  now: number,
 ): Promise<'ended' | 'ended-unconfirmed' | null> {
   if (!saysEnded(answer)) return null
-  const { ending } = answer.body as { ending?: unknown }
-  const signed = isSignature(ending) && (await signatureHolds(device, endingBytes(viewer), ending))
-  return signed ? 'ended' : 'ended-unconfirmed'
+  const { viewer, device } = whose
+  const { ending, card } = answer.body as { ending?: unknown; card?: unknown }
+  if (isSignature(ending) && (await signatureHolds(device, endingBytes(viewer), ending))) {
+    return 'ended'
+  }
+  const used = await cardUsedAt(card, whose)
+  const over = used !== null && now >= cardEndsAt(used) - REQUEST_WINDOW_MS
+  return over ? 'ended' : 'ended-unconfirmed'
+}
+
+/** A share, by this phone's key in it and the check-in device's. */
+interface Whose {
+  viewer: string
+  device: string
+}
+
+/**
+ * When a recovery card was used to end this share, or null when `proof` does not show that
+ * one was: its card is not vouched for by the check-in device this phone paired with, or did
+ * not sign for this phone. The relay cannot make either signature.
+ */
+async function cardUsedAt(proof: unknown, { viewer, device }: Whose): Promise<number | null> {
+  if (!isCardProof(proof)) return null
+  const { card, vouch, at, ending }: CardProof = proof
+  if (!(await signatureHolds(device, cardBytes(card), vouch))) return null
+  return (await signatureHolds(card, cardEndingBytes(viewer, at), ending)) ? at : null
+}
+
+/**
+ * When this share will end because a recovery card is in use, as a mailbox says it, or null
+ * when it does not, or cannot show it.
+ */
+export async function endingSoon(answer: RelayAnswer, whose: Whose): Promise<number | null> {
+  if (answer.status !== 200 || !isObject(answer.body)) return null
+  const at = await cardUsedAt(answer.body.card, whose)
+  return at === null ? null : cardEndsAt(at)
 }
 
 /** GET /v1/standing's answer, read. `ended` is the relay's word, unchecked: see `endedBy`. */

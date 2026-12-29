@@ -13,6 +13,7 @@ import {
   type DeviceSecrets,
   type DeviceSigner,
   publicKeys,
+  signCard,
   signEnding,
   signRequest,
 } from '../main/envelope-seal'
@@ -43,6 +44,7 @@ const signerOf = (keys: DeviceSecrets): DeviceSigner => ({
   keys: () => publicKeys(keys),
   sign: (request) => signRequest(keys, request),
   signEnding: (viewer) => signEnding(keys, viewer),
+  signCard: (c) => signCard(keys, c),
 })
 
 const TOKEN = 'abcdefghijklmnopqrstuv'
@@ -354,6 +356,8 @@ describe('the client', () => {
     expect(Object.keys(client).sort()).toEqual([
       'addPairingValue',
       'address',
+      'cancelCard',
+      'card',
       'closePairing',
       'confirmPairing',
       'deliveries',
@@ -364,6 +368,7 @@ describe('the client', () => {
       'openPairing',
       'pairing',
       'postEnvelopes',
+      'setCard',
     ])
   })
 

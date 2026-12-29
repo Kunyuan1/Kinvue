@@ -15,9 +15,12 @@
  * but the signing and the checking are done by whoever holds a crypto library — the
  * devices with libsodium, the relay with `node:crypto` (KV-231) — over the bytes
  * `requestBytes` gives. That keeps `@kinvue/core` free of dependencies. What an envelope
- * signs is in `envelope.ts`, what a pairing commits to and its code in `pairing.ts`, and
- * the vectors every app checks itself against in `vectors.ts`.
+ * signs is in `envelope.ts`, what a pairing commits to and its code in `pairing.ts`, what a
+ * recovery card signs in `card.ts`, and the vectors every app checks itself against in
+ * `vectors.ts`.
  */
+
+import type { CardProof } from './card'
 
 export const MINUTE_MS = 60 * 1000
 const DAY_MS = 24 * 60 * MINUTE_MS
@@ -91,6 +94,17 @@ export const ROUTES = {
    * code matched on both screens.
    */
   pairings: '/v1/pairings',
+  /**
+   * The recovery card (`card.ts`, KV-332). POST by the check-in device: a card made, in the
+   * place of any other. GET by the device or the card: who has access, and whether one is in
+   * use.
+   */
+  card: '/v1/card',
+  /**
+   * POST by the card: every share ends in `CARD_WAIT_MS`. DELETE by the check-in device: it
+   * does not, and that card is good for nothing more.
+   */
+  cardUse: '/v1/card/use',
 } as const
 
 /**
@@ -99,7 +113,7 @@ export const ROUTES = {
  * - **The check-in device** redeems a one-time token that the household — the relay's
  *   operator — makes on the relay itself. Anyone who can make one has the relay's shell,
  *   and so has everything else already. Once a device is enrolled, no token enrols
- *   another: replacing it is the recovery card's business (#45).
+ *   another until a recovery card has ended every share (KV-332).
  * - **A viewer** is enrolled only by a pairing the check-in device opened, joined by the
  *   viewer and then confirmed at the device (KV-31). The relay passes the keys between
  *   them; the code both screens show is derived from all four on the devices (#40), so a
@@ -300,6 +314,8 @@ export interface Waiting {
 /** GET /v1/envelopes: what waits for the viewer asking, lowest stream first. */
 export interface Mailbox {
   envelopes: Waiting[]
+  /** While a recovery card is in use: that every share ends when its wait is over (KV-332). */
+  card?: CardProof
 }
 
 /** POST /v1/ack: the viewer holds everything up to and including `through`. */
@@ -334,9 +350,10 @@ export interface Deliveries {
 export const ENDED = { status: 'ended' } as const
 /**
  * `ENDED` as it is sent: with the check-in device's signature that it ended, where the relay
- * was given one (KV-317). Without one it is the relay's word alone, and no phone deletes on it.
+ * was given one (KV-317), or what a recovery card signed (KV-332). With neither it is the
+ * relay's word alone, and no phone deletes on it.
  */
-export type Ended = typeof ENDED & { ending?: string }
+export type Ended = typeof ENDED & { ending?: string; card?: CardProof }
 
 /** GET /v1/standing's answer to a viewer. */
 export const STANDING = { status: 'viewer' } as const
@@ -368,6 +385,14 @@ export const REFUSED = {
   pairingClosed: 'that pairing has closed',
   /** 422 at a removal: the share has ended, and its `?ending=` was not kept (KV-317). */
   ending: 'ended, but the ending is not signed by this device',
+  /** 409 at opening a pairing, or making a card: one is in use, and is cancelled first (KV-332). */
+  cardInUse: 'a recovery card is in use',
+  /** 422 at making a card: this device did not sign for it. */
+  vouch: 'the card is not signed by this device',
+  /** 422 at a card's use: an ending in it is not the card's. */
+  cardEnding: 'an ending is not signed by this card',
+  /** 409 at a card's use: it did not sign for everyone who has access. Asked again, it can. */
+  cardMissed: 'someone has access that the card did not sign for',
 } as const
 
 /**

@@ -17,7 +17,9 @@ import {
   REFUSED,
   REQUEST_WINDOW_MS,
   ROUTES,
+  type SignedRequest,
 } from '@kinvue/core/sync/protocol'
+import type { SetCard } from '@kinvue/core/sync/card'
 import type { DeviceSigner } from './envelope-seal'
 
 /**
@@ -97,22 +99,28 @@ export type Enrolment =
   | { outcome: 'enrolled' }
   | { outcome: EnrolRefusal; status: number | null; words: string }
 
-/**
- * Signed requests to the relay, as the device. Signs whatever it is handed, so it is the
- * main process's alone: never handed past IPC, and never given to a screen.
- */
-export interface RelayTransport {
+/** What sends signed requests to one relay, whoever's key signs them (`createSignedRequests`). */
+export interface SignedRequests {
   /** The relay's address, as it was checked: an origin, with no path. */
   readonly address: string
-  /** The device's public keys, as the relay knows it. */
-  keys(): Promise<Keys>
   /**
    * One request, signed, to `path` (from `/`, query included). Null when no answer came:
    * nothing reached, no answer in time, or an answer too long to read.
    */
   request(method: Method, path: string, body?: unknown): Promise<RelayAnswer | null>
+}
+
+/**
+ * Signed requests to the relay, as the device. Signs whatever it is handed, so it is the
+ * main process's alone: never handed past IPC, and never given to a screen.
+ */
+export interface RelayTransport extends SignedRequests {
+  /** The device's public keys, as the relay knows it. */
+  keys(): Promise<Keys>
   /** That a viewer's sharing has ended, by their key, signed for their phone (KV-317). */
   signEnding(viewer: string): Promise<string>
+  /** That a recovery card may end this device's shares, by its key, signed (KV-332). */
+  signCard(card: string): Promise<string>
 }
 
 /**
@@ -152,6 +160,15 @@ export interface RelayClient {
    * with what was done (`Posted`); 422 a viewer the relay does not hold; 507 a mailbox full.
    */
   postEnvelopes(envelopes: readonly Envelope[]): Promise<RelayAnswer | null>
+  /**
+   * POST /v1/card: the recovery card with this public key, with this device's signature that
+   * it may end its shares (KV-332), in the place of any other. 204 kept; 409 one is in use.
+   */
+  setCard(card: string): Promise<RelayAnswer | null>
+  /** GET /v1/card: whether there is a card, and whether it is in use (`cardStandingOf`). */
+  card(): Promise<RelayAnswer | null>
+  /** DELETE /v1/card/use: every share goes on, and the card used is good for nothing more. */
+  cancelCard(): Promise<RelayAnswer | null>
 }
 
 /** Whether `host`, as a URL gives it, is this computer, by number. */
@@ -283,26 +300,25 @@ export function enrolWords(refusal: EnrolRefusal, address: string, status: numbe
   }
 }
 
-export function createRelayTransport(options: {
+/** Requests to the relay at `address`, each signed by `sign` as `key`: a device's, or a card's. */
+export function createSignedRequests(options: {
   address: string
-  signer: DeviceSigner
+  /** The public key the relay knows whoever is asking by. */
+  key: () => Promise<string>
+  sign: (request: SignedRequest) => Promise<string>
   fetch?: typeof fetch
   /** This computer's clock, in milliseconds. */
   now?: () => number
   timeoutMs?: number
   /** Waited on before each request is signed and sent: how often it may ask (`ask-limit.ts`). */
   turn?: () => Promise<void>
-}): RelayTransport {
+}): SignedRequests {
   const problem = addressProblem(options.address)
   if (problem !== null) throw new Error(problem)
   const address = new URL(options.address.trim()).origin
-  const { signer } = options
   const send = options.fetch ?? fetch
   const now = options.now ?? Date.now
   const timeoutMs = options.timeoutMs ?? ANSWER_WAIT_MS
-  let ownKeys: Promise<Keys> | null = null
-  const keys = (): Promise<Keys> => (ownKeys ??= signer.keys())
-
   const request = async (
     method: Method,
     path: string,
@@ -320,8 +336,8 @@ export function createRelayTransport(options: {
     await options.turn?.()
     const at = now()
     const nonce = randomBytes(16).toString('base64url')
-    const signature = await signer.sign({ method, path: target, at, nonce, bodyHash })
-    const { key } = await keys()
+    const signature = await options.sign({ method, path: target, at, nonce, bodyHash })
+    const key = await options.key()
     let res: Response
     try {
       res = await send(address + target, {
@@ -354,7 +370,31 @@ export function createRelayTransport(options: {
     return { status: res.status, body: parsed }
   }
 
-  return { address, keys, request, signEnding: (viewer) => signer.signEnding(viewer) }
+  return { address, request }
+}
+
+/** The check-in device's requests, signed through the key store's `signer`. */
+export function createRelayTransport(
+  options: { signer: DeviceSigner } & Omit<
+    Parameters<typeof createSignedRequests>[0],
+    'key' | 'sign'
+  >,
+): RelayTransport {
+  const { signer } = options
+  let ownKeys: Promise<Keys> | null = null
+  const keys = (): Promise<Keys> => (ownKeys ??= signer.keys())
+  const { address, request } = createSignedRequests({
+    ...options,
+    key: async () => (await keys()).key,
+    sign: (asked) => signer.sign(asked),
+  })
+  return {
+    address,
+    keys,
+    request,
+    signEnding: (viewer) => signer.signEnding(viewer),
+    signCard: (card) => signer.signCard(card),
+  }
 }
 
 /** A viewer's path; throws unless `key` is a public key, so no other route is reached. */
@@ -425,6 +465,12 @@ export function createRelayClient(transport: RelayTransport): RelayClient {
       const body: PostEnvelopes = { envelopes: [...envelopes] }
       return transport.request('POST', ROUTES.envelopes, body)
     },
+    setCard: async (card) => {
+      const body: SetCard = { card, vouch: await transport.signCard(card) }
+      return await transport.request('POST', ROUTES.card, body)
+    },
+    card: () => transport.request('GET', ROUTES.card),
+    cancelCard: () => transport.request('DELETE', ROUTES.cardUse),
 
     async enrol(typed) {
       const token = typed.trim()

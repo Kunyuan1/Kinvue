@@ -9,6 +9,15 @@ import {
 } from 'node:http'
 import { createServer as createTlsServer } from 'node:https'
 import { BlockList, isIP, type Socket } from 'node:net'
+import {
+  cardBytes,
+  cardEndingBytes,
+  checkSetCard,
+  checkUseCard,
+  MAX_CARD_BODY_BYTES,
+  type SetCard,
+  type UseCard,
+} from '@kinvue/core/sync/card'
 import { endingBytes } from '@kinvue/core/sync/ending'
 import {
   checkAck,
@@ -43,14 +52,15 @@ import {
   type Posted,
 } from '@kinvue/core/sync/protocol'
 import { hashOf, signedBy } from './keys'
-import type { RelayStore, Role } from './store'
+import { CardInUseError, type RelayStore, type Role } from './store'
 
 /**
- * The household's relay, as HTTP (KV-39). Five routes, each for one role:
+ * The household's relay, as HTTP (KV-39). Its routes, each for one role but one:
  *
- * - the check-in device posts envelopes, reads when each viewer fetched, and ends a
- *   viewer's sharing;
- * - a viewer fetches its own mailbox and acknowledges what it holds.
+ * - the check-in device posts envelopes, reads when each viewer fetched, ends a viewer's
+ *   sharing, lets one in, makes a recovery card, and cancels one in use;
+ * - a viewer fetches its own mailbox and acknowledges what it holds;
+ * - a recovery card is used, and with the device reads who has access (KV-332).
  *
  * **Every request is signed** by the key it names (`HEADERS`), over `requestBytes`: its
  * method, path, time, a nonce and its body's hash. A request outside `REQUEST_WINDOW_MS`
@@ -70,7 +80,8 @@ import type { RelayStore, Role } from './store'
  * see each other).
  *
  * **A viewer whose sharing ended is told so, and only so** (KV-31), on any route, once its
- * signature checks out. That answer is what makes their app delete its copy.
+ * signature checks out. That answer is what makes their app delete its copy. The exception is
+ * a recovery card, which is announced (KV-33): what it signed says when it was used.
  *
  * **Three routes take a key nobody enrolled yet**: the check-in device redeeming the
  * household's token, and a viewer joining a pairing and revealing its value (KV-39,
@@ -101,8 +112,8 @@ import type { RelayStore, Role } from './store'
  * checked before a byte of the body is read; the body, once read, has to hash to what was
  * signed. A forgery is refused on its headers, whoever's key it claims — the device's
  * included, which every viewer is given. Then, for a key that signed: `MAX_BODY_BYTES`,
- * about 4 MB, for the check-in device posting envelopes, and `MAX_SMALL_BODY_BYTES`, 4 KiB,
- * for everything else.
+ * about 4 MB, for the check-in device posting envelopes, `MAX_CARD_BODY_BYTES`, 64 KiB, for a
+ * recovery card being used, and `MAX_SMALL_BODY_BYTES`, 4 KiB, for everything else.
  *
  * Bad signatures are counted against an address only at the open routes, where a
  * stranger is guessing at a way in. Counted everywhere, a stranger behind the same reverse
@@ -408,6 +419,13 @@ interface Claim {
   clock: number
 }
 
+/** Who a route is for, as a refusal says it. */
+const FOR = {
+  device: 'for the check-in device',
+  viewer: 'for a viewer',
+  card: 'for a recovery card',
+} as const
+
 /** The one refusal before a key is proven that cost the relay work: counted at open routes. */
 const BAD_SIGNATURE = 'bad signature'
 
@@ -655,6 +673,8 @@ export function createRelayServer({
     const { key, at, nonce, signature, bodyHash } = claimed
     const bytes = requestBytes({ method: req.method ?? '', path: req.url ?? '', at, nonce, bodyHash })
     if (!signedBy(key, bytes, signature)) throw new Refusal(401, BAD_SIGNATURE)
+    // First, so a share the recovery card has ended is over from the next request (KV-332).
+    await store.endDue(claimed.clock)
     const role = await store.roleOf(key)
     if (role === null && !open) throw new Refusal(401, REFUSED.notEnrolled)
     return { key, role }
@@ -662,14 +682,15 @@ export function createRelayServer({
 
   /**
    * How much body a signed request may have (KV-226): `MAX_BODY_BYTES` for the check-in
-   * device posting envelopes, and `MAX_SMALL_BODY_BYTES` for everything else. Decided by
-   * the role a signature has proven, so nobody but the device can make the relay read more
-   * than 4 KiB.
+   * device posting envelopes, `MAX_CARD_BODY_BYTES` for the recovery card being used, and
+   * `MAX_SMALL_BODY_BYTES` for everything else. Decided by the role a signature has proven,
+   * so nobody but those two can make the relay read more than 4 KiB.
    */
-  const bodyLimit = (req: IncomingMessage, path: string, role: Role | null): number =>
-    req.method === 'POST' && path === ROUTES.envelopes && role === 'device'
-      ? MAX_BODY_BYTES
-      : MAX_SMALL_BODY_BYTES
+  const bodyLimit = (req: IncomingMessage, path: string, role: Role | null): number => {
+    if (req.method !== 'POST') return MAX_SMALL_BODY_BYTES
+    if (path === ROUTES.envelopes && role === 'device') return MAX_BODY_BYTES
+    return path === ROUTES.cardUse && role === 'card' ? MAX_CARD_BODY_BYTES : MAX_SMALL_BODY_BYTES
+  }
 
   /**
    * The body, read once the signature has checked out, and refused unless it is the body
@@ -688,9 +709,8 @@ export function createRelayServer({
     return { key, role, body }
   }
 
-  const only = (role: Role, wanted: Role): void => {
-    if (role === wanted) return
-    throw new Refusal(403, wanted === 'device' ? 'for the check-in device' : 'for a viewer')
+  const only = (role: Role, wanted: keyof typeof FOR): void => {
+    if (role !== wanted) throw new Refusal(403, FOR[wanted])
   }
 
   async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
@@ -791,10 +811,14 @@ export function createRelayServer({
     }
     if (role === null) throw new Refusal(401, REFUSED.notEnrolled)
     if (role === 'ended') {
-      // With the device's own signature that it did (KV-317): their phone deletes on that,
-      // and never on this relay's word.
-      const ending = await store.endingOf(key)
-      const ended: Ended = ending === null ? ENDED : { ...ENDED, ending }
+      // With the device's own signature that it did (KV-317), or a recovery card's (KV-332):
+      // their phone deletes on either, and never on this relay's word.
+      const [ending, card] = [await store.endingOf(key), await store.cardProofOf(key)]
+      const ended: Ended = {
+        ...ENDED,
+        ...(ending === null ? {} : { ending }),
+        ...(card === null ? {} : { card }),
+      }
       send(res, 410, ended)
       return
     }
@@ -814,7 +838,11 @@ export function createRelayServer({
     }
     if (path === ROUTES.envelopes && req.method === 'GET') {
       only(role, 'viewer')
-      const mailbox: Mailbox = { envelopes: await store.fetch(key, at) }
+      const card = await store.cardProofOf(key)
+      const mailbox: Mailbox = {
+        envelopes: await store.fetch(key, at),
+        ...(card === null ? {} : { card }),
+      }
       send(res, 200, mailbox)
       return
     }
@@ -840,7 +868,10 @@ export function createRelayServer({
     }
     if (path === ROUTES.pairings && req.method === 'POST') {
       only(role, 'device')
-      send(res, 201, await store.openPairing(at))
+      const opened = await store.openPairing(at).catch((err: unknown) => {
+        throw err instanceof CardInUseError ? new Refusal(409, REFUSED.cardInUse) : err
+      })
+      send(res, 201, opened)
       return
     }
     const pairing = /^\/v1\/pairings\/([^/]+)(\/confirm|\/device)?$/.exec(path)
@@ -879,6 +910,48 @@ export function createRelayServer({
         send(res, 204)
         return
       }
+    }
+    if (path === ROUTES.card && req.method === 'GET') {
+      if (role !== 'card') only(role, 'device')
+      send(res, 200, await store.cardStanding(at))
+      return
+    }
+    if (path === ROUTES.card && req.method === 'POST') {
+      only(role, 'device')
+      const value = parseJson(body)
+      const problem = checkSetCard(value)
+      if (problem !== null) throw new Refusal(400, problem)
+      const { card, vouch } = value as SetCard
+      // Refused, not kept: a phone would check it and delete nothing, and by the day that
+      // is found out the device that could have signed another is gone.
+      if (!signedBy(key, cardBytes(card), vouch)) throw new Refusal(422, REFUSED.vouch)
+      const result = await store.setCard({ card, vouch }, at)
+      if (result === 'in-use') throw new Refusal(409, REFUSED.cardInUse)
+      if (result === 'key-in-use') throw new Refusal(409, REFUSED.keyInUse)
+      send(res, 204)
+      return
+    }
+    if (path === ROUTES.cardUse && req.method === 'POST') {
+      only(role, 'card')
+      const value = parseJson(body)
+      const problem = checkUseCard(value)
+      if (problem !== null) throw new Refusal(400, problem)
+      const use = value as UseCard
+      // The wait runs from the time the card signed, so that has to be now.
+      if (Math.abs(at - use.at) > REQUEST_WINDOW_MS) throw new Refusal(401, REFUSED.clock)
+      const holds = Object.entries(use.endings).every(([viewer, ending]) =>
+        signedBy(key, cardEndingBytes(viewer, use.at), ending),
+      )
+      if (!holds) throw new Refusal(422, REFUSED.cardEnding)
+      if ((await store.useCard(use, at)) === 'missed') throw new Refusal(409, REFUSED.cardMissed)
+      send(res, 200, await store.cardStanding(at))
+      return
+    }
+    if (path === ROUTES.cardUse && req.method === 'DELETE') {
+      only(role, 'device')
+      await store.cancelCard(at)
+      send(res, 204)
+      return
     }
     if (path.startsWith(ROUTES.viewers) && req.method === 'DELETE') {
       only(role, 'device')

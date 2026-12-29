@@ -66,6 +66,7 @@ const fileOf = (fields: Record<string, unknown>): string =>
     device: null,
     deviceReceiveKey: null,
     viewers: {},
+    card: null,
     ended: {},
     tokens: {},
     pairings: {},
@@ -107,7 +108,7 @@ const viewerEntry = (receive: string) => ({
 const waiting = (stream: number) => ({ stream, sealed: sealed(`stream ${stream}`), postedAt: 0 })
 
 /** A viewer whose sharing ended, in a relay file. */
-const endedEntry = { at: 0, ending: null }
+const endedEntry = { at: 0, ending: null, card: null }
 const SIGNED = 'A'.repeat(86)
 
 /** A commitment in its shape. A file is read without opening it, so any will do there. */
@@ -457,6 +458,7 @@ describe('the file', () => {
     await store.post([{ viewer: ann, stream: 1, sealed: sealed('one') }], T0)
     const file = JSON.parse(await readFile(path, 'utf8')) as Record<string, unknown>
     expect(Object.keys(file).sort()).toEqual([
+      'card',
       'closedPairings',
       'device',
       'deviceReceiveKey',
@@ -598,8 +600,8 @@ describe('the file', () => {
     await expect(createRelayStore(path).roleOf(ann)).rejects.toThrow(/written by an older relay/)
   })
 
-  it('reads as version 4: who ended, with the device’s signature that they did (KV-317)', () => {
-    expect(RELAY_FILE_VERSION).toBe(4)
+  it('reads as version 5: who ended, with the device’s signature that they did (KV-317)', () => {
+    expect(RELAY_FILE_VERSION).toBe(5)
   })
 
   it('upgrades a version 3 file: whoever it says ended still has, with nothing signed (KV-317)', async () => {
@@ -619,7 +621,7 @@ describe('the file', () => {
     // Signed later, by a device that still had them as being removed: kept from then on.
     expect(await store.revoke(ann, T0 + 5, SIGNED)).toBe(true)
     const written = JSON.parse(await readFile(path, 'utf8')) as { version: number; ended: unknown }
-    expect(written).toMatchObject({ version: 4, ended: { [ann]: { at: T0, ending: SIGNED } } })
+    expect(written).toMatchObject({ version: 5, ended: { [ann]: { at: T0, ending: SIGNED } } })
   })
 
   it.each([
@@ -670,7 +672,7 @@ describe('the file', () => {
     expect(await readFile(path, 'utf8')).toBe(v2)
     await store.revoke(ann, T0)
     const written = JSON.parse(await readFile(path, 'utf8')) as Record<string, unknown>
-    expect(written).toMatchObject({ version: 4, pairings: {}, device: DEVICE_KEY })
+    expect(written).toMatchObject({ version: 5, pairings: {}, device: DEVICE_KEY })
   })
 
   it('remembers a version 2 file’s pairings as ended, so their viewer is not counted (review of #279)', async () => {

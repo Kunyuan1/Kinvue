@@ -9,6 +9,7 @@ import {
   type DeviceSecrets,
   publicKeys as devicePublicKeys,
   sealEnvelope,
+  signCard,
   signEnding,
   signRequest,
 } from '../../app/main/envelope-seal'
@@ -120,6 +121,7 @@ export async function household(): Promise<Household> {
         keys: () => devicePublicKeys(secrets),
         sign: (request) => signRequest(secrets, request),
         signEnding: (viewer) => signEnding(secrets, viewer),
+        signCard: (c) => signCard(secrets, c),
       },
       now: () => clock.at,
     }),

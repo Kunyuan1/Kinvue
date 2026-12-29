@@ -318,6 +318,6 @@ describe('the rows, held to the relay’s file', () => {
     await store.expire(T0 + 10 * DELIVERY_RETENTION_MS)
     expect(await store.roleOf(viewer)).toBe('ended')
     const kept = JSON.parse(await readFile(file, 'utf8')) as { ended: unknown }
-    expect(kept.ended).toEqual({ [viewer]: { at: T0 + 2, ending: null } })
+    expect(kept.ended).toEqual({ [viewer]: { at: T0 + 2, ending: null, card: null } })
   })
 })
