@@ -3,6 +3,7 @@ import { mkdir, readFile } from 'node:fs/promises'
 import { dirname } from 'node:path'
 import { OWN_USER_ONLY, replaceFile } from '@kinvue/core/session/replace'
 import {
+  CARD_WAIT_MS,
   cardEndsAt,
   checkUseCard,
   isCardProof,
@@ -73,12 +74,12 @@ import {
 /**
  * The file's shape. 5 since KV-332, which keeps the household's recovery card, its use, and
  * what it signed for each viewer it ended. 4 was KV-317's, which keeps the check-in device's
- * signature that a viewer's sharing ended beside when it did. 3 was KV-276's, whose pairings hold the viewer's commitment and both
- * sides' values; 2 was KV-39's second PR's, which added the device's receiving key,
- * enrolment tokens and pairings; 1 was the first PR's, which no relay ever ran (review of
- * #218). A file of another version is refused by name — a newer one as newer, an older one
- * as older — rather than as malformed, so whoever meets it looks for a version skew and
- * not for corruption.
+ * signature that a viewer's sharing ended beside when it did. 3 was KV-276's, whose pairings
+ * hold the viewer's commitment and both sides' values; 2 was KV-39's second PR's, which added
+ * the device's receiving key, enrolment tokens and pairings; 1 was the first PR's, which no
+ * relay ever ran (review of #218). A file of another version is refused by name — a newer one
+ * as newer, an older one as older — rather than as malformed, so whoever meets it looks for a
+ * version skew and not for corruption.
  *
  * **A 2 is read, and upgraded** (`upgraded`): its pairings were open ones without a
  * commitment, which this relay can no longer finish, so they are dropped and everything
@@ -177,6 +178,11 @@ interface RelayState {
   viewers: Record<string, ViewerEntry>
   /** The recovery card, or null: none made yet, or it was cancelled. */
   card: CardEntry | null
+  /**
+   * The last check-in device a recovery card ended the shares of, by key, or null: told so
+   * whenever it asks, another enrolled since or not, unless it is enrolled again itself.
+   */
+  retired: string | null
   /** Viewers whose sharing ended, by key. */
   ended: Record<string, EndedEntry>
   /**
@@ -195,7 +201,7 @@ interface RelayState {
   closedPairings: Record<string, number>
 }
 
-export type Role = 'device' | 'viewer' | 'ended' | 'card'
+export type Role = 'device' | 'viewer' | 'ended' | 'card' | 'retired'
 
 export type PostResult =
   | ({ kind: 'posted' } & Posted)
@@ -248,7 +254,11 @@ export type RevealResult =
 
 export type ConfirmResult = 'enrolled' | 'unknown' | 'not-revealed' | 'key-in-use'
 
-export type SetCardResult = 'set' | 'in-use' | 'key-in-use'
+/** `not-device`: whoever vouched for it is not the check-in device by its turn (review of #333). */
+export type SetCardResult = 'set' | 'in-use' | 'key-in-use' | 'not-device'
+
+/** `not-card`: another is in its place by its turn, or none (review of #333). */
+export type UseCardResult = 'used' | 'missed' | 'not-card'
 
 export interface RelayStore {
   /**
@@ -296,18 +306,21 @@ export interface RelayStore {
   issueToken(at: number): Promise<string>
   /** The check-in device enrolled by a token, once; asking again with its keys, answered again. */
   redeem(token: string, keys: Keys, at: number): Promise<RedeemResult>
-  /** The device's card, checked by whoever calls this, in the place of any other not in use. */
-  setCard(card: SetCard, at: number): Promise<SetCardResult>
+  /** The card `device` vouched for, checked by whoever calls this, in place of any not in use. */
+  setCard(device: string, card: SetCard, at: number): Promise<SetCardResult>
   /** Who has access, and the card's use, as the device and the card are told. */
   cardStanding(at: number): Promise<CardStanding>
   /**
-   * The card used: every share ends in `CARD_WAIT_MS`, and any open pairing now. `missed`
-   * when a viewer has no ending in it, and nothing is written; used already, it stands as it
-   * was. The signatures are checked by whoever calls this.
+   * The card with this `key` used: every share ends in `CARD_WAIT_MS`, and any open pairing
+   * now. `missed` when a viewer has no ending in it, and nothing is written; used already, it
+   * stands as it was. The signatures are checked by whoever calls this, against `key`.
    */
-  useCard(use: UseCard, at: number): Promise<'used' | 'missed'>
-  /** The card's use cancelled, and the card with it: whoever has it could use it again. */
-  cancelCard(at: number): Promise<void>
+  useCard(key: string, use: UseCard, at: number): Promise<UseCardResult>
+  /**
+   * The card's use cancelled, and the card with it: whoever has it could use it again. False
+   * when none was in use, so nobody is told a use was cancelled that is yet to come.
+   */
+  cancelCard(at: number): Promise<boolean>
   /** What a card signed for `viewer`: while it is in use, and once it has ended them. */
   cardProofOf(viewer: string): Promise<CardProof | null>
   /** A pairing opened by the device, closing any other. Throws `CardInUseError` while a card is. */
@@ -343,12 +356,12 @@ export class DeviceEnrolledError extends Error {
     super(
       'A check-in device is already enrolled on this relay, and a token cannot enrol ' +
         'another. One can be enrolled in its place once the recovery card has been used ' +
-        'and its 72 hours are over.',
+        `and its ${String(CARD_WAIT_MS / (60 * 60 * 1000))} hours are over.`,
     )
   }
 }
 
-/** A pairing was asked for with a recovery card in use: it signed for whoever was here (KV-332). */
+/** Someone was to be let in with a recovery card in use: it signed for whoever was here (KV-332). */
 export class CardInUseError extends Error {
   constructor() {
     super('A recovery card is in use, so nobody can be let in.')
@@ -364,6 +377,7 @@ const empty = (): RelayState => ({
   deviceReceiveKey: null,
   viewers: {},
   card: null,
+  retired: null,
   ended: {},
   tokens: {},
   pairings: {},
@@ -514,6 +528,7 @@ function problemWith(value: unknown): string | null {
     // would keep its access and never be told its sharing ended.
     if (Object.hasOwn(state.viewers, key)) return `${key}: both a viewer and ended`
   }
+  if (state.retired !== null && !isKey(state.retired)) return 'retired: not a key'
   const cardProblem = cardProblemOf(state.card, state.device, Object.keys(state.viewers))
   if (cardProblem !== null) return cardProblem
   if (typeof state.device === 'string') {
@@ -549,7 +564,7 @@ function problemWith(value: unknown): string | null {
  */
 function cardProblemOf(card: unknown, device: unknown, viewers: string[]): string | null {
   if (card === null) return null
-  if (typeof card !== 'object' || card === undefined) return 'card: not an object'
+  if (typeof card !== 'object') return 'card: not an object'
   const { key, vouch, use } = card as Partial<CardEntry>
   if (!isKey(key) || !isSignature(vouch)) return 'card: not a key and a signature'
   if (use === null) return device === null ? 'card: of no device, and never used' : null
@@ -609,16 +624,16 @@ function withCard(parsed: Record<string, unknown>): unknown {
     typeof entry === 'object' && entry !== null ? { ...entry, card: null } : entry,
   ])
   const was = Object.fromEntries(entries) as unknown
-  return { ...parsed, version: RELAY_FILE_VERSION, card: null, ended: was }
+  return { ...parsed, version: RELAY_FILE_VERSION, card: null, retired: null, ended: was }
 }
 
 /**
  * An older file as this version's: a 4 with no card (`withCard`), a 3 with nobody's ending
- * signed either (`withEndings`), and a version 2 file as version 3 first (KV-276): the same, without its open pairings. They were
- * joined without a commitment, so none could reach a code this relay would let the device
- * confirm; the device opens another. Each is remembered as ended, as one closed here would
- * be, so a viewer still asking at it is not counted as guessing. Anything else is returned
- * as it came, for `load` to read or refuse.
+ * signed either (`withEndings`), and a version 2 file as version 3 first (KV-276): the same,
+ * without its open pairings. They were joined without a commitment, so none could reach a
+ * code this relay would let the device confirm; the device opens another. Each is remembered
+ * as ended, as one closed here would be, so a viewer still asking at it is not counted as
+ * guessing. Anything else is returned as it came, for `load` to read or refuse.
  */
 function upgraded(parsed: unknown): unknown {
   if (typeof parsed !== 'object' || parsed === null) return parsed
@@ -785,6 +800,15 @@ function revealOf(
   return viewer.value === value ? 'revealed' : null
 }
 
+/**
+ * Throws while a recovery card is in use (KV-332). Asked wherever a viewer is written, and not
+ * left to there being no pairing open then: the file is refused with a viewer in it the card
+ * did not sign for, so one let in would be a relay that does not start (review of #333).
+ */
+function noCardInUse({ card }: RelayState): void {
+  if (card !== null && card.use !== null) throw new CardInUseError()
+}
+
 /** Whether a recovery card's wait is over at `at`, with something left for it to end (KV-332). */
 const cardDue = ({ card, device }: RelayState, at: number): boolean =>
   device !== null && card !== null && card.use !== null && at >= cardEndsAt(card.use.at)
@@ -793,6 +817,7 @@ const cardDue = ({ card, device }: RelayState, at: number): boolean =>
  * Every share ended by the recovery card (KV-332): each viewer's mailbox and enrolment gone,
  * as `revoke` does it, with what the card signed kept for their phone to check. And the
  * check-in device's enrolment, so another can take its place; it starts with nobody approved.
+ * The one it was is remembered, so it is told why if it still exists (review of #333).
  */
 function endByCard(state: RelayState): void {
   const { card } = state
@@ -804,6 +829,7 @@ function endByCard(state: RelayState): void {
     state.ended[viewer] = { at: cardEndsAt(at), ending: null, card: proof }
   }
   state.viewers = {}
+  state.retired = state.device
   state.device = null
   state.deviceReceiveKey = null
 }
@@ -934,6 +960,7 @@ export function createRelayStore(path: string): RelayStore {
       if (Object.hasOwn(now.viewers, key)) return 'viewer'
       if (Object.hasOwn(now.ended, key)) return 'ended'
       if (now.card?.key === key) return 'card'
+      if (now.retired === key) return 'retired'
       return null
     },
 
@@ -1071,6 +1098,7 @@ export function createRelayStore(path: string): RelayStore {
         if (takenBy(draft, { key, receiveKey })) {
           throw new Error('Those keys are already held here.')
         }
+        noCardInUse(draft)
         draft.viewers[key] = {
           receiveKey,
           enrolledAt: at,
@@ -1113,12 +1141,14 @@ export function createRelayStore(path: string): RelayStore {
         draft.deviceReceiveKey = keys.receiveKey
         // A card that ended the last device's shares is nothing to this one's (KV-332).
         draft.card = null
+        if (draft.retired === keys.key) draft.retired = null
         return { result: 'enrolled', then: 'write' }
       })
     },
 
-    setCard: ({ card, vouch }, at) =>
+    setCard: (device, { card, vouch }, at) =>
       change<SetCardResult>(at, (draft) => {
+        if (draft.device !== device) return { result: 'not-device', then: 'keep' }
         // Again, for an answer that was lost.
         if (draft.card?.key === card) return { result: 'set', then: 'keep' }
         if (draft.card !== null && draft.card.use !== null) return { result: 'in-use', then: 'keep' }
@@ -1138,10 +1168,13 @@ export function createRelayStore(path: string): RelayStore {
         })),
       })),
 
-    useCard: (use, at) =>
-      change<'used' | 'missed'>(at, (draft) => {
+    useCard: (key, use, at) =>
+      change<UseCardResult>(at, (draft) => {
         const { card } = draft
-        if (card === null) throw new Error('There is no card to use.')
+        // Asked in its turn, not when the request came: the device may have made another card
+        // or cancelled since, and a use kept under a card that did not sign it would end every
+        // share with nothing a phone could check (review of #333).
+        if (card?.key !== key) return { result: 'not-card', then: 'keep' }
         if (card.use !== null) return { result: 'used', then: 'keep' }
         const endings: Record<string, string> = {}
         for (const viewer of Object.keys(draft.viewers)) {
@@ -1157,9 +1190,9 @@ export function createRelayStore(path: string): RelayStore {
 
     cancelCard: (at) =>
       change(at, (draft) => {
-        if (draft.card === null || draft.card.use === null) return { result: undefined, then: 'keep' }
+        if (draft.card === null || draft.card.use === null) return { result: false, then: 'keep' }
         draft.card = null
-        return { result: undefined, then: 'write' }
+        return { result: true, then: 'write' }
       }),
 
     async cardProofOf(viewer) {
@@ -1173,7 +1206,7 @@ export function createRelayStore(path: string): RelayStore {
 
     openPairing: (at) =>
       change<Opened>(at, (draft) => {
-        if (draft.card?.use != null) throw new CardInUseError()
+        noCardInUse(draft)
         const pairing = pairingId()
         const expiresAt = at + PAIRING_TTL_MS
         for (const id of Object.keys(draft.pairings)) endPairing(draft, id, at)
@@ -1248,6 +1281,7 @@ export function createRelayStore(path: string): RelayStore {
         if (viewer === null || viewer.value === null) {
           return { result: 'not-revealed', then: 'keep' }
         }
+        noCardInUse(draft)
         endPairing(draft, id, at)
         // Checked again here, on its own terms (review of #218): `join` checked when they
         // joined, but enrolling over a viewer already there would reset their stream and

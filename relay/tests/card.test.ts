@@ -279,6 +279,68 @@ describe('using it', () => {
   })
 })
 
+describe('a use and what the device does meanwhile (review of #333)', () => {
+  const vouched = (which: Identity) => ({ card: which.key, vouch: signed(device, cardBytes(which.key)) })
+  const useBody = () => ({
+    at: clock,
+    endings: Object.fromEntries([ann, bill].map((v) => [v.key, proofFor(v, clock).ending])),
+  })
+
+  it('is not kept under a card made while it waited its turn', async () => {
+    await setCard()
+    const other = identity()
+    const [set, used] = await Promise.all([
+      store.setCard(device.key, vouched(other), clock),
+      store.useCard(card.key, useBody(), clock),
+    ])
+    expect([set, used]).toEqual(['set', 'not-card'])
+    expect(await store.cardStanding(clock)).toMatchObject({ card: other.key, use: null })
+    expect(await store.cardProofOf(ann.key)).toBeNull()
+  })
+
+  it.each<[string, () => Promise<unknown>]>([
+    ['replaced', () => store.setCard(device.key, vouched(identity()), clock)],
+    ['cancelled', async () => {
+      await store.useCard(card.key, useBody(), clock)
+      await store.cancelCard(clock)
+    }],
+  ])('is told the card is not known when it was %s before its turn, over HTTP', async (_, meanwhile) => {
+    await setCard()
+    // Between the relay's knowing who asked and the use's turn: as late as it can be.
+    const { useCard } = store
+    store.useCard = async (...args) => {
+      store.useCard = useCard
+      await meanwhile()
+      return useCard(...args)
+    }
+    expect(await use()).toEqual({ status: 401, json: { error: REFUSED.notEnrolled } })
+    clock += CARD_WAIT_MS
+    expect((await mailbox(ann)).status).toBe(200)
+  })
+
+  it('takes no card from a device that is not this relay’s by its turn', async () => {
+    expect(await store.setCard(identity().key, vouched(card), clock)).toBe('not-device')
+    expect((await store.cardStanding(clock)).card).toBeNull()
+  })
+
+  it('writes no viewer in while one is in use, by any way in', async () => {
+    await setCard()
+    await use()
+    await expect(store.enrolViewer(identity().key, receiveKey(), clock)).rejects.toThrow('in use')
+    // A pairing cannot be open then; were one, it would let nobody in.
+    const cy = identity()
+    const [id, value] = ['ABCDEFGHJK', pairingValue()]
+    const keys = { key: cy.key, receiveKey: receiveKey() }
+    const viewer = { ...keys, commitment: commitmentOf(id, keys, value), value }
+    const pairings = { [id]: { expiresAt: clock + 60_000, viewer, deviceValue: pairingValue() } }
+    await writeFile(path, JSON.stringify({ ...(await written()), pairings }), 'utf8')
+    const again = createRelayStore(path)
+    await expect(again.confirm(id, clock)).rejects.toThrow('in use')
+    expect(await again.roleOf(cy.key)).toBeNull()
+    expect(await createRelayStore(path).roleOf(ann.key)).toBe('viewer')
+  })
+})
+
 describe('cancelling it', () => {
   beforeEach(async () => {
     await setCard()
@@ -292,15 +354,23 @@ describe('cancelling it', () => {
     clock += CARD_WAIT_MS
     expect((await mailbox(ann)).status).toBe(200)
     expect((await ask(device, 'POST', ROUTES.pairings)).status).toBe(201)
-    // Again, for a lost answer.
-    expect((await ask(device, 'DELETE', ROUTES.cardUse)).status).toBe(204)
+  })
+
+  it('says so when there was nothing to cancel, so a use still to come is not taken for one', async () => {
+    const none = { status: 409, json: { error: REFUSED.cardNotUsed } }
+    await ask(device, 'DELETE', ROUTES.cardUse)
+    expect(await ask(device, 'DELETE', ROUTES.cardUse)).toEqual(none)
+    card = identity()
+    await setCard()
+    expect(await ask(device, 'DELETE', ROUTES.cardUse)).toEqual(none)
+    expect((await use()).status).toBe(200)
   })
 
   it('leaves a card that is not in use as it is', async () => {
     await ask(device, 'DELETE', ROUTES.cardUse)
     card = identity()
     await setCard()
-    expect((await ask(device, 'DELETE', ROUTES.cardUse)).status).toBe(204)
+    expect((await ask(device, 'DELETE', ROUTES.cardUse)).status).toBe(409)
     expect((await standing()).card).toBe(card.key)
   })
 })
@@ -338,8 +408,28 @@ describe('when its 72 hours are over', () => {
   it('takes nothing more from the check-in device, a cancel included', async () => {
     clock = at + CARD_WAIT_MS
     const cancel = await ask(device, 'DELETE', ROUTES.cardUse)
-    expect(cancel).toEqual({ status: 401, json: { error: REFUSED.notEnrolled } })
+    expect(cancel).toEqual({ status: 410, json: { error: REFUSED.retired } })
     expect((await mailbox(ann)).status).toBe(410)
+  })
+
+  it('tells that device why whenever it asks, another in its place or not', async () => {
+    clock = at + CARD_WAIT_MS
+    const told = { status: 410, json: { error: REFUSED.retired } }
+    expect(await ask(device, 'GET', ROUTES.deliveries)).toEqual(told)
+    const next = identity()
+    await store.redeem(await store.issueToken(clock), { key: next.key, receiveKey: receiveKey() }, clock)
+    expect(await ask(device, 'GET', ROUTES.deliveries)).toEqual(told)
+    expect((await ask(next, 'GET', ROUTES.deliveries)).status).toBe(200)
+    expect(await createRelayStore(path).roleOf(device.key)).toBe('retired')
+  })
+
+  it('takes that device back with a new token, if it is the one that carries on', async () => {
+    clock = at + CARD_WAIT_MS
+    const token = await store.issueToken(clock)
+    const enrol = await ask(device, 'POST', ROUTES.enrol, { token, receiveKey: receiveKey() })
+    expect(enrol.status).toBe(204)
+    expect(await ask(device, 'GET', ROUTES.deliveries)).toEqual({ status: 200, json: { viewers: [] } })
+    expect((await written()).retired).toBeNull()
   })
 
   it('takes another check-in device, with nobody approved and no card, and not before', async () => {
@@ -362,7 +452,7 @@ describe('the relay’s file', () => {
     await store.revoke(ann.key, clock, signed(device, endingBytes(ann.key)))
     const file = await written()
     expect(file.version).toBe(5)
-    const { card: _card, ...older } = file
+    const { card: _card, retired: _retired, ...older } = file
     const ended = (file.ended as Record<string, { at: number; ending: string }>)[ann.key]!
     const v4 = { ...older, version: 4, ended: { [ann.key]: { at: ended.at, ending: ended.ending } } }
     await writeFile(path, JSON.stringify(v4), 'utf8')
@@ -382,6 +472,8 @@ describe('the relay’s file', () => {
     const broken: [Record<string, unknown>, string][] = [
       [{ card: undefined }, 'card'],
       [{ card: 'x' }, 'card'],
+      [{ retired: undefined }, 'retired'],
+      [{ retired: 'x' }, 'retired'],
       [{ card: { ...inFile, vouch: 'x' } }, 'signature'],
       [{ card: { ...inFile, use: { ...inFile.use, at: 'then' } } }, 'card.use'],
       [{ card: { ...inFile, use: { ...inFile.use, endings: others } } }, 'did not sign for'],

@@ -167,7 +167,11 @@ export interface RelayClient {
   setCard(card: string): Promise<RelayAnswer | null>
   /** GET /v1/card: whether there is a card, and whether it is in use (`cardStandingOf`). */
   card(): Promise<RelayAnswer | null>
-  /** DELETE /v1/card/use: every share goes on, and the card used is good for nothing more. */
+  /**
+   * DELETE /v1/card/use: every share goes on, and the card used is good for nothing more. 204
+   * cancelled; 409 none was in use, as when it was cancelled by an ask whose answer was lost,
+   * so what stands is `card`'s to say.
+   */
   cancelCard(): Promise<RelayAnswer | null>
 }
 
@@ -411,13 +415,15 @@ function pairingPath(id: string, rest = ''): string {
 
 /**
  * Whether the relay knows this device, from its answer to GET /v1/deliveries: the viewers
- * for a device it knows, "not enrolled" for one it does not, and null for any other answer
- * or none. One reading, so a caller that also wants the viewers asks once (review of #291).
+ * for a device it knows, "not enrolled" for one it does not, or that a recovery card retired
+ * (KV-332), and null for any other answer or none. One reading, so a caller that also wants
+ * the viewers asks once (review of #291).
  */
 export function enrolledBy(answer: RelayAnswer | null): boolean | null {
   if (answer === null) return null
   if (answer.status === 200) return true
   if (answer.status === 401 && errorOf(answer.body) === REFUSED.notEnrolled) return false
+  if (answer.status === 410 && errorOf(answer.body) === REFUSED.retired) return false
   return null
 }
 

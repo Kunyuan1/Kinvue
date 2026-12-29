@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { CARD_WAIT_MS, cardBytes, cardEndingBytes, readCard } from '@kinvue/core/sync/card'
-import { REQUEST_WINDOW_MS, ROUTES } from '@kinvue/core/sync/protocol'
+import { REFUSED, REQUEST_WINDOW_MS, ROUTES } from '@kinvue/core/sync/protocol'
 import { CARD_USED, DEVICE, VIEWER } from '@kinvue/core/sync/vectors'
 import { signedBy } from '../../relay/keys'
 import { createRelayServer } from '../../relay/server'
@@ -57,10 +57,13 @@ describe('against the relay', () => {
   let ana: { key: string; receiveKey: string }
   /** Run before a request goes, by its route: a throw is an answer that never came. */
   let before: (route: string) => Promise<void> | void
+  /** What comes back in place of the relay's answer, to a request it did take. */
+  let instead: (() => Response | Promise<never>) | null
 
   const asked: typeof fetch = async (input, init) => {
     await before(`${init?.method ?? ''} ${new URL(String(input)).pathname}`)
-    return fetch(input, init)
+    const answer = await fetch(input, init)
+    return instead === null ? answer : instead()
   }
 
   beforeEach(async () => {
@@ -68,6 +71,7 @@ describe('against the relay', () => {
     store = createRelayStore(join(dir, 'relay.json'))
     clock = Date.now()
     before = () => undefined
+    instead = null
     server = createRelayServer({ store, now: () => clock })
     address = await listening(server)
     secrets = fresh()
@@ -114,6 +118,27 @@ describe('against the relay', () => {
     expect(await made()).not.toBe(code)
   })
 
+  it.each<[string, () => Response | Promise<never>]>([
+    ['never came', () => Promise.reject(new TypeError('network'))],
+    ['was a proxy’s, that lost the relay’s', () => new Response(null, { status: 502 })],
+  ])('gives the code of the card the relay took when its answer %s, once asked again', async (_, lost) => {
+    const first = await made()
+    instead = lost
+    const card = await makeCard(device)
+    if (card.outcome !== 'unreachable') throw new Error(card.outcome)
+    // The relay took it: the card before is void, and this one's code is not shown yet.
+    expect(await store.roleOf((await cardKeyOf(first))?.key ?? '')).toBeNull()
+    const taken = (await store.cardStanding(clock)).card
+    expect(taken).not.toBeNull()
+    const still = await card.again()
+    expect(still.outcome).toBe('unreachable')
+    instead = null
+    const again = await card.again()
+    if (again.outcome !== 'made') throw new Error(again.outcome)
+    expect((await cardKeyOf(again.code))?.key).toBe(taken)
+    expect((await store.cardStanding(clock)).card).toBe(taken)
+  })
+
   it('shows who has access, and changes nothing by it', async () => {
     const card = await inHand(await made())
     const answer = await card.standing()
@@ -136,6 +161,7 @@ describe('against the relay', () => {
     clock = use.endsAt
     expect(await card.standing()).toMatchObject({ outcome: 'standing', standing: { use, viewers: [] } })
     expect(await device.enrolled()).toBe(false)
+    expect(await device.card()).toEqual({ status: 410, body: { error: REFUSED.retired } })
     const given = await store.cardProofOf(ana.key)
     if (given === null) throw new Error('nothing signed')
     const { key } = await publicKeys(secrets)
@@ -175,7 +201,7 @@ describe('against the relay', () => {
       throw new TypeError('network')
     }
     expect(await (await inHand(code)).use()).toEqual({ outcome: 'unreachable' })
-    expect(await makeCard(device)).toEqual({ outcome: 'unreachable' })
+    expect(await makeCard(device)).toMatchObject({ outcome: 'unreachable' })
     before = () => undefined
     expect(await makeCard(createRelayClient(createRelayTransport({
       address,

@@ -151,7 +151,7 @@ export interface CardViewer {
 
 /** GET /v1/card, by the check-in device or the card. */
 export interface CardStanding {
-  /** The card's key, or null: none was made, or it was used up or cancelled. */
+  /** The card's key, or null: none was made, or it was cancelled. Used up, it is still given. */
   card: string | null
   /** While one is in use: since when, and when every share ends. */
   use: { at: number; endsAt: number } | null
@@ -160,7 +160,8 @@ export interface CardStanding {
 
 /**
  * The largest POST /v1/card/use the relay reads: room for some 450 viewers. Only from the card,
- * as the check-in device's larger body is only its own (KV-226).
+ * as the check-in device's larger body is only its own (KV-226). Pairing has no such limit, so
+ * past it a card is refused (413); no household comes near.
  */
 export const MAX_CARD_BODY_BYTES = 64 * 1024
 

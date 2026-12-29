@@ -102,7 +102,7 @@ export const ROUTES = {
   card: '/v1/card',
   /**
    * POST by the card: every share ends in `CARD_WAIT_MS`. DELETE by the check-in device: it
-   * does not, and that card is good for nothing more.
+   * does not, and that card is good for nothing more; 409 when none is in use.
    */
   cardUse: '/v1/card/use',
 } as const
@@ -385,7 +385,7 @@ export const REFUSED = {
   pairingClosed: 'that pairing has closed',
   /** 422 at a removal: the share has ended, and its `?ending=` was not kept (KV-317). */
   ending: 'ended, but the ending is not signed by this device',
-  /** 409 at opening a pairing, or making a card: one is in use, and is cancelled first (KV-332). */
+  /** 409 at a pairing, or making a card: one is in use, and is cancelled first (KV-332). */
   cardInUse: 'a recovery card is in use',
   /** 422 at making a card: this device did not sign for it. */
   vouch: 'the card is not signed by this device',
@@ -393,6 +393,10 @@ export const REFUSED = {
   cardEnding: 'an ending is not signed by this card',
   /** 409 at a card's use: it did not sign for everyone who has access. Asked again, it can. */
   cardMissed: 'someone has access that the card did not sign for',
+  /** 409 at cancelling a card's use: none is in use. A cancel sent again is told so too. */
+  cardNotUsed: 'no recovery card is in use',
+  /** 410 anywhere, to the check-in device whose shares a recovery card ended (review of #333). */
+  retired: 'a recovery card ended every share here',
 } as const
 
 /**

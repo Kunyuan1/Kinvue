@@ -17,8 +17,9 @@ import { createShareStore } from './shares'
  * next time the share is asked about, by a screen reading it included.
  *
  * **It has ended when the check-in device signed that it did** (KV-317), or a recovery card it
- * vouched for did (KV-332), never because the relay says so. Said without that signature, everything stays, and whether to go on holding
- * it is the caregiver's to say (`stopFollowing`).
+ * vouched for did (KV-332), never because the relay says so. Said without that signature,
+ * everything stays, and whether to go on holding it is the caregiver's to say
+ * (`stopFollowing`).
  */
 
 /** A share, as a screen lists it. */

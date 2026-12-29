@@ -74,21 +74,29 @@ export type MadeCard =
   | { outcome: 'made'; code: string }
   /** One is in use: it is cancelled first. */
   | { outcome: 'in-use' }
-  /** No answer. The relay may have it all the same, and any card before it be void. */
-  | { outcome: 'unreachable' }
+  /**
+   * No answer, or none of the relay's own. It may have this card all the same, and any card
+   * before it be void, so `again` asks with this same one, which the relay answers as it did
+   * the first time: making another instead would lose a card nobody has the code of (review
+   * of #333). Kept only here, so it goes with the app.
+   */
+  | { outcome: 'unreachable'; again: () => Promise<MadeCard> }
   | { outcome: 'refused'; status: number }
 
 /** A new card, vouched for by the check-in device and given to the relay (`setCard`). */
 export async function makeCard(relay: RelayClient): Promise<MadeCard> {
   const random = cardRandom(randomBytes(CARD_RANDOM_CHARS))
   const { key } = await keyOf(random)
-  const answer = await relay.setCard(key)
-  if (answer === null) return { outcome: 'unreachable' }
-  if (answer.status === 204) {
-    return { outcome: 'made', code: showCard(random, cardCheckOf(sha256(cardCheckInput(random)))) }
+  const code = showCard(random, cardCheckOf(sha256(cardCheckInput(random))))
+  const give = async (): Promise<MadeCard> => {
+    const answer = await relay.setCard(key)
+    // A 5xx is as good as none: a proxy gives one for an answer that was lost behind it.
+    if (answer === null || answer.status >= 500) return { outcome: 'unreachable', again: give }
+    if (answer.status === 204) return { outcome: 'made', code }
+    const inUse = answer.status === 409 && errorOf(answer.body) === REFUSED.cardInUse
+    return inUse ? { outcome: 'in-use' } : { outcome: 'refused', status: answer.status }
   }
-  if (answer.status === 409 && errorOf(answer.body) === REFUSED.cardInUse) return { outcome: 'in-use' }
-  return { outcome: 'refused', status: answer.status }
+  return give()
 }
 
 /** GET /v1/card's answer, read; null when it is not one. */
