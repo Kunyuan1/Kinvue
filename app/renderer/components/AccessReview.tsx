@@ -16,6 +16,9 @@ type Known = Extract<AccessNow, { known: true }>
  *   drawn; what cannot be told is said in the sharing section, and is due still.
  * - **Worded to the person whose check-ins they are**, and sized for them (KV-20): whether
  *   to go on sharing is their own decision, made at this computer, as approving was.
+ * - **Shown still while the relay says a recovery card ended sharing** (review of #343), as who
+ *   could see them, until the list is cleared: its word alone stops nothing here. There is
+ *   nothing to remove then, and the sharing section is where the list is cleared.
  * - **Only their own viewers**, never another person's here.
  * - **Closing it counts as shown**, since the app cannot tell who is at the computer; the
  *   sharing section keeps the day in view. Left open, it is shown again next time.
@@ -54,7 +57,10 @@ export default function AccessReview({
       live = false
     }
   }, [personId, changes])
-  const asked = useFetched(access)
+  const over = access?.over === true && access.viewers.length > 0
+  const asked = useFetched(over ? null : access)
+  const who = over ? 'who could see your check-ins' : 'who can see your check-ins'
+  const Who = `W${who.slice(1)}`
 
   const remove = async (shareId: string, viewer: string): Promise<void> => {
     if (busy) return
@@ -88,7 +94,7 @@ export default function AccessReview({
     <>
       {/* Always here, so what arrives in it is said: this comes a moment after the dashboard. */}
       <p role="status" className="sr-only">
-        {access !== null && 'Who can see your check-ins is shown here, before the check-ins.'}
+        {access !== null && `${Who} is shown here, before the check-ins.`}
       </p>
       {access !== null && (
         <section
@@ -101,46 +107,56 @@ export default function AccessReview({
             tabIndex={-1}
             className="text-xl font-semibold"
           >
-            {name === null ? 'Who can see your check-ins' : `${name}, who can see your check-ins`}
+            {name === null ? Who : `${name}, ${who}`}
           </h2>
           <p className={`mt-2 ${PERSON_NOTE}`}>
             {access.viewers.length === 0
               ? 'Nobody can see new check-ins of yours now.'
-              : 'You said yes to sharing your check-ins with the people here. You can stop at any ' +
-                'time. Nothing changes unless you remove someone.'}
+              : over
+                ? 'The relay says a recovery card was used and sharing has ended, so nothing new ' +
+                  'is sent to the people here. This list is cleared under Sharing check-ins, ' +
+                  'further down this page.'
+                : 'You said yes to sharing your check-ins with the people here. You can stop at any ' +
+                  'time. Nothing changes unless you remove someone.'}
           </p>
           <ul className="mt-4 space-y-4">
             {access.viewers.map((v) => (
               <li key={v.shareId} className="space-y-2">
                 <p>
-                  {v.ending
+                  {over
+                    ? `${v.name}, from ${dayOf({ capturedAt: v.approvedAt })}.`
+                    : v.ending
                     ? `${v.name} is being removed. Nothing is sent to them; the relay has not ` +
                       'ended their share yet.'
                     : `${v.name}, since ${dayOf({ capturedAt: v.approvedAt })}, ` +
                       `${v.painNote ? 'with' : 'without'} your pain note.`}
                 </p>
-                {/* Pressed to open, so as tall as any control on this path (KV-20). */}
-                <FetchedBy
-                  name={v.name}
-                  shareId={v.shareId}
-                  fetched={asked.fetched}
-                  opener="min-h-12 py-2"
-                />
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => void remove(v.shareId, v.name)}
-                  className={PERSON_BUTTON}
-                >
-                  {v.ending ? `Finish removing ${v.name}` : `Remove ${v.name}…`}
-                </button>
+                {!over && (
+                  <>
+                    {/* Pressed to open, so as tall as any control on this path (KV-20). */}
+                    <FetchedBy
+                      name={v.name}
+                      shareId={v.shareId}
+                      fetched={asked.fetched}
+                      opener="min-h-12 py-2"
+                    />
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void remove(v.shareId, v.name)}
+                      className={PERSON_BUTTON}
+                    >
+                      {v.ending ? `Finish removing ${v.name}` : `Remove ${v.name}…`}
+                    </button>
+                  </>
+                )}
               </li>
             ))}
           </ul>
           <p aria-live="polite" className="mt-3 min-h-7">
             {said}
           </p>
-          {access.viewers.length > 0 && (
+          {access.viewers.length > 0 && !over && (
             <FetchedNote asked={asked} button={PERSON_BUTTON} />
           )}
           <p className={`mt-4 ${PERSON_NOTE}`}>

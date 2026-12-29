@@ -382,6 +382,27 @@ describe('removing a viewer: kept as being removed until the relay has ended it 
     expect((await again.add(approval(), YES)).ok).toBe(true)
   })
 
+  it('clears the list, whoever is on it and however far, and only one that opens (KV-342)', async () => {
+    const path = await listPath()
+    const store = createViewerStore(path, cipher('ours'), { isPerson })
+    await store.clear()
+    await expect(readFile(path, 'utf8')).rejects.toThrow('ENOENT')
+    const ana = await admit(store, approval())
+    await store.end(ana.shareId)
+    const added = await store.add(approval({ viewer: phone(9), name: 'Cleo' }), YES)
+    if (!added.ok) throw new Error('not added')
+    await store.clear()
+    expect(store.list()).toEqual([])
+    expect(store.pending()).toEqual([])
+    const again = createViewerStore(path, cipher('ours'), { isPerson })
+    expect(await again.load()).toBe('ready')
+    expect(again.list()).toEqual([])
+    await writeFile(path, 'not json')
+    const shut = createViewerStore(path, cipher('ours'), { isPerson })
+    await expect(shut.clear()).rejects.toThrow('kept as it is')
+    expect(await readFile(path, 'utf8')).toBe('not json')
+  })
+
   it('removes nothing over a list that will not open', async () => {
     const path = await listPath()
     await writeFile(path, 'not json')

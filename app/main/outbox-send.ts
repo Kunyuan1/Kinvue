@@ -20,7 +20,7 @@ import {
   type OutboxStore,
   type Stream,
 } from './outbox'
-import type { RelayAnswer, RelayClient } from './relay-client'
+import { endedByCard, type RelayAnswer, type RelayClient } from './relay-client'
 
 /**
  * Sending the outbox (KV-304, #41's second half): each viewer's entries sealed to them and
@@ -56,9 +56,10 @@ export interface SendSteps {
   /**
    * Fills the outbox (`outbox-fill.ts`), run at the start of each of `createOutboxSender`'s
    * passes and inside them, so a fill — and the check-ins it takes out — never runs while a
-   * pass seals or posts (review of #305). `sendOnce` alone does not fill.
+   * pass seals or posts (review of #305). `sendOnce` alone does not fill. `ended` is whether
+   * the relay last said a recovery card ended every share, when nothing new is given.
    */
-  fill?(): Promise<unknown>
+  fill?(ended: boolean): Promise<unknown>
   viewers: Pick<ViewerStore, 'load' | 'list'>
   outbox: OutboxStore
   /**
@@ -91,6 +92,8 @@ export type Sent =
    * (review of #305). A viewer this device failed to seal for is said, not listed.
    */
   | { kind: 'sent'; posted: number; waiting: number; stuck: { shareId: string; why: StuckWhy }[] }
+  /** The relay says a recovery card ended every share (KV-342): it takes nothing, for any of `shareIds`. */
+  | { kind: 'ended'; shareIds: string[] }
 
 /** Where one viewer's stream stands at the relay, as `GET /v1/deliveries` says. */
 export interface Standing {
@@ -171,7 +174,7 @@ const stuckOn = (v: ApprovedViewer, why: string): Error =>
   new Error(`Check-ins for ${v.name} were not sent: ${why}`)
 
 /** What the log says of each reason; the dashboard says it in the caregiver's words (`deliveryLines`). */
-const LOGGED: Record<Exclude<StuckWhy, 'refused'>, string> = {
+const LOGGED: Record<Exclude<StuckWhy, 'refused' | 'ended'>, string> = {
   'not-held': 'the relay does not hold them as a viewer.',
   full: 'their mailbox at the relay is full.',
   behind: 'the relay says they hold less than it said before, as a relay restored from an older backup would.',
@@ -181,8 +184,11 @@ const LOGGED: Record<Exclude<StuckWhy, 'refused'>, string> = {
 /**
  * One pass. A viewer whose entries cannot be posted is told to `failed`, and the rest are
  * still posted; the relay not answering ends the pass, since it would not answer the rest.
+ *
+ * `ended` is whether the relay last said that a recovery card ended every share: it is asked
+ * again then even with nothing waiting, as nothing is given while it says so (`fillOnce`).
  */
-export async function sendOnce(steps: SendSteps): Promise<Sent> {
+export async function sendOnce(steps: SendSteps, ended = false): Promise<Sent> {
   const listed = await steps.viewers.load()
   const list = steps.viewers.list()
   if (list === null) return { kind: 'skipped', why: 'list', later: notYet(listed) }
@@ -195,7 +201,7 @@ export async function sendOnce(steps: SendSteps): Promise<Sent> {
     const stream = streamOf(v)
     return stream !== undefined && stream.entries.length > 0 ? [{ v, before: stream }] : []
   })
-  if (toSend.length === 0) return { kind: 'idle' }
+  if (toSend.length === 0 && !(ended && sentTo.length > 0)) return { kind: 'idle' }
 
   const client = await steps.relay()
   if (client === null || client === 'later') return { kind: 'skipped', why: 'relay', later: client === 'later' }
@@ -204,6 +210,7 @@ export async function sendOnce(steps: SendSteps): Promise<Sent> {
 
   const answer = await client.deliveries()
   if (answer === null) return { kind: 'unreachable' }
+  if (endedByCard(answer)) return { kind: 'ended', shareIds: sentTo.map((v) => v.shareId) }
   const standings = standingsIn(answer)
   if (standings === null) {
     steps.failed(new Error(`The relay's answer about deliveries was not read (status ${String(answer.status)}).`))
@@ -314,6 +321,10 @@ const later: Later = (ms, run) => {
  * by how the last went: soon and then less often while the relay does not answer, every few
  * minutes while anything waits to be acknowledged, and not at all while nothing does — a
  * check-in, a restore or a change to who is sent to asks again (`send`).
+ *
+ * Nor once the relay says a recovery card ended every share (review of #343): it takes nothing
+ * however often it is asked, so it is asked only as those ask, and what is new is kept out of
+ * the outbox. Should it say otherwise, the same pass gives what was kept out, and sends it.
  */
 export function createOutboxSender(
   steps: SendSteps,
@@ -323,6 +334,7 @@ export function createOutboxSender(
   let waiting: Promise<void> | null = null
   let cancel: (() => void) | null = null
   let backoff = RETRY_FIRST_MS
+  let ended = false
   const state: SendingNow = { lastAt: null, unreachableSince: null, stuck: {} }
 
   const schedule = (ms: number): void => {
@@ -338,8 +350,13 @@ export function createOutboxSender(
     cancel = null
     let sent: Sent | null
     try {
-      await steps.fill?.()
-      sent = await sendOnce(steps)
+      await steps.fill?.(ended)
+      sent = await sendOnce(steps, ended)
+      if (ended && (sent.kind === 'sent' || sent.kind === 'idle')) {
+        ended = false
+        await steps.fill?.(ended)
+        sent = await sendOnce(steps)
+      }
     } catch (err) {
       // Not the relay's doing (the outbox, say): tried again, but not said as unreachable.
       steps.failed(err)
@@ -358,6 +375,13 @@ export function createOutboxSender(
     // (review of #305), so the dashboard does not say it is tried again, and who it would
     // not take is what this pass found.
     state.unreachableSince = null
+    if (sent.kind === 'ended') {
+      // Said once, not at every pass that finds it so.
+      if (!ended) steps.failed(new Error('Check-ins are not sent: the relay says a recovery card ended every share.'))
+      ended = true
+      state.stuck = Object.fromEntries(sent.shareIds.map((id) => [id, 'ended']))
+      return
+    }
     state.stuck = sent.kind === 'sent' ? Object.fromEntries(sent.stuck.map((x) => [x.shareId, x.why])) : {}
     if (sent.kind === 'sent' && sent.waiting > 0) schedule(ASK_AGAIN_MS)
   }

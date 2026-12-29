@@ -214,6 +214,16 @@ const api = {
   makeRecoveryCard: (): Promise<CardResult> => ipcRenderer.invoke('sharing:makeCard'),
   /** Cancels a recovery card that was used, once the person says so to main. */
   cancelRecoveryCard: (): Promise<CardResult> => ipcRenderer.invoke('sharing:cancelCard'),
+  /**
+   * Opens the window a recovery card is typed into and used from (KV-342), which is main's own:
+   * nothing typed there comes back here.
+   */
+  useRecoveryCard: (): Promise<void> => ipcRenderer.invoke('sharing:useCard'),
+  /**
+   * Clears the list of who had access, once a recovery card has ended every share (KV-342): main
+   * asks the relay, then the person, in a window of its own.
+   */
+  clearEnded: (): Promise<ForgetResult> => ipcRenderer.invoke('sharing:clearEnded'),
 
   /**
    * Whether a check-in reached each viewer it is sent to (KV-304): their names and states,

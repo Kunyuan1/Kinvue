@@ -66,6 +66,7 @@ import {
   type Confirm,
 } from "./confirmation";
 import { openCard } from "./card-window";
+import { openUseCard } from "./use-card-window";
 import { type Asker, createSharing, type Sharing, type OpenCard } from "./sharing";
 import { settleOnce } from "./seal-loop";
 import type { KeyStatus, SetKeyResult } from "../shared/api-key";
@@ -155,6 +156,11 @@ const { page, problem: pageProblem } = resolvedPage;
 
 // Whatever web contents exist, created now or later: the window stays on
 // Kinvue's own page (`keepToPage`), opens nothing new, and embeds nothing.
+//
+// NOTHING HERE, OR ON ANY WINDOW'S CONTENTS, MAY LOG OR KEEP A NAVIGATION'S URL
+// (review of #343). A recovery card typed in reaches main as one, code and all
+// (`use-card-window.ts`), so a line that logged it would write the code down.
+// `security.test.ts` lists every navigation listener and checks what is logged.
 app.on("web-contents-created", (_event, contents) => {
   keepToPage(contents, page);
   contents.setWindowOpenHandler(() => ({ action: "deny" }));
@@ -875,6 +881,18 @@ function registerIpc(
     "sharing:cancelCard",
     (event): Promise<CardResult> => sharing.cancelCard(confirmIn(event)),
   );
+  // KV-342. Using one, from any computer: typed into a window of main's own, over this one, so
+  // the page never has the code. It asks nothing of sharing here, which may not be set up.
+  handle("sharing:useCard", async (event): Promise<void> => {
+    const window = BrowserWindow.fromWebContents(event.sender);
+    if (window === null) throw new Error("There is no window to open it over.");
+    await openUseCard(window);
+  });
+  // And once one ended every share, clearing the list of who had access is confirmed too.
+  handle(
+    "sharing:clearEnded",
+    (event): Promise<ForgetResult> => sharing.clearEnded(confirmIn(event)),
+  );
 
   // KV-304. Whether a check-in reached each viewer it is sent to, for the line under it on
   // the dashboard: names and states, from the list and the outbox, asking the relay nothing.
@@ -1035,7 +1053,7 @@ app.whenReady().then(async () => {
   // One queue for both (review of #305): a fill, which takes out deleted check-ins, never
   // runs while a pass is sealing or posting.
   const sender = createOutboxSender({
-    fill: () => filler.fill(),
+    fill: (ended) => filler.fill(ended),
     viewers: listed,
     outbox,
     relay: () => sharing.relayToSend(),

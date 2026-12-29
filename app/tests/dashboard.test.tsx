@@ -235,7 +235,7 @@ beforeEach(() => {
       sharingStatus,
       recoveryCard,
       // Read whatever the step since KV-300's review: someone can be removed in any.
-      sharingAccess: () => Promise.resolve({ known: true, viewers: [], offers: [] }),
+      sharingAccess: () => Promise.resolve({ known: true, over: false, viewers: [], offers: [] }),
       sharingFetched: () => Promise.resolve({ known: true, readAt: 0, viewers: [] }),
       checkInDelivery,
       deletedThere,
@@ -2487,6 +2487,19 @@ describe('whose check-ins: the person, named, and the demo apart (KV-18)', () =>
     expect(await screen.findByRole('heading', { level: 1, name: 'Before the first reading' })).toBeTruthy()
   })
 
+  // KV-342: the card is for the day the computer that was set up is gone.
+  it('offers to use a recovery card on a computer never set up', async () => {
+    listPeople.mockResolvedValue({ people: [], demo: false, checkedIn: false })
+    listSessions.mockResolvedValue([])
+    const useRecoveryCard = vi.fn(() => Promise.resolve())
+    Object.assign(window.kinvue, { addPerson: vi.fn(), renamePerson: vi.fn(), useRecoveryCard })
+    render(<App />)
+    await screen.findByRole('heading', { level: 1, name: 'Before the first reading' })
+    screen.getByRole('heading', { level: 2, name: 'Use a recovery card' })
+    fireEvent.click(screen.getByRole('button', { name: 'Use a recovery card…' }))
+    await vi.waitFor(() => expect(useRecoveryCard).toHaveBeenCalledTimes(1))
+  })
+
   it('adds the first person on a computer with nobody yet', async () => {
     listPeople.mockResolvedValue({ people: [], demo: false, checkedIn: false })
     listSessions.mockResolvedValue([])
@@ -3355,7 +3368,7 @@ describe('who can see the check-ins, shown after one without anyone asking (KV-3
       Promise.resolve(history(3).map((r) => ({ ...r, id: `${id}-${r.id}`, personId: id }))),
     )
     sharingAccess = vi.fn<() => Promise<AccessNow>>(() =>
-      Promise.resolve({ known: true, viewers: [viewer(PAT.id, 'Ana')], offers: [offer(PAT.id, true)] }),
+      Promise.resolve({ known: true, over: false, viewers: [viewer(PAT.id, 'Ana')], offers: [offer(PAT.id, true)] }),
     )
     accessShown = vi.fn<(personId: string) => Promise<void>>(() => Promise.resolve())
     submit = vi.fn<() => Promise<unknown>>(() => Promise.resolve({}))
@@ -3484,7 +3497,7 @@ describe('who can see the check-ins, shown after one without anyone asking (KV-3
     set()
     sharingStatus.mockResolvedValue({ step: 'ready', address: 'https://relay.example' })
     const removeViewer = vi.fn(() => {
-      sharingAccess.mockResolvedValue({ known: true, viewers: [], offers: [] })
+      sharingAccess.mockResolvedValue({ known: true, over: false, viewers: [], offers: [] })
       return Promise.resolve({ ok: true, ended: true })
     })
     Object.assign(window.kinvue, { removeViewer, pairing: () => Promise.resolve({ step: 'none' }) })
@@ -3506,7 +3519,7 @@ describe('who can see the check-ins, shown after one without anyone asking (KV-3
     set()
     sharingStatus.mockResolvedValue({ step: 'ready', address: 'https://relay.example' })
     const removeViewer = vi.fn(() => {
-      sharingAccess.mockResolvedValue({ known: true, viewers: [], offers: [] })
+      sharingAccess.mockResolvedValue({ known: true, over: false, viewers: [], offers: [] })
       return Promise.resolve({ ok: true, ended: true })
     })
     Object.assign(window.kinvue, { removeViewer, pairing: () => Promise.resolve({ step: 'none' }) })

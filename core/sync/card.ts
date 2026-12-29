@@ -104,8 +104,12 @@ export function readCard(typed: string): { random: string; check: string } | nul
   return { random: code.slice(0, CARD_RANDOM_CHARS), check: code.slice(CARD_RANDOM_CHARS) }
 }
 
+/** The last time a `Date` can hold, less a card's wait, so that when one ends is a date too. */
+const LAST_TIME = 8.64e15 - CARD_WAIT_MS
+
+/** A time a screen can say: past the last, a `Date` is none and throws as it is written. */
 const isTime = (value: unknown): value is number =>
-  typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
+  typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= LAST_TIME
 
 /** The text the check-in device signs to vouch for a card, as UTF-8. */
 export function cardBytes(card: string): string {

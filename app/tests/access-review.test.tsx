@@ -31,7 +31,7 @@ const viewer = (name: string, more: Partial<ViewerShown> = {}): ViewerShown => (
   ...more,
 })
 const access = (viewers: ViewerShown[], show = true, of = PAT, due = show): AccessNow => ({
-  known: true,
+  known: true, over: false,
   viewers,
   offers: [{ personId: of, last: null, next: '2026-11-29T10:00:00.000Z', due, show }],
 })
@@ -132,6 +132,23 @@ describe('what it says', () => {
   })
 })
 
+describe('while the relay says a recovery card ended sharing (review of #343)', () => {
+  it('is shown still, as who could see them, with nobody to remove and nothing asked of the relay', async () => {
+    api.sharingAccess.mockResolvedValue({ ...access([viewer('Ana'), viewer('Ben', { ending: true })]), over: true } as AccessNow)
+    render(review())
+    const it = await region()
+    expect(screen.getByRole('heading').textContent).toBe('Pat, who could see your check-ins')
+    expect(it.textContent).toMatch(/The relay says a recovery card was used/)
+    expect(it.textContent).toContain('Ana, from ')
+    expect(it.textContent).toContain('Ben, from ')
+    expect(it.textContent).not.toMatch(/who can see|You can stop|being removed|, since/i)
+    expect(screen.getAllByRole('button').map((b) => b.textContent)).toEqual(['Close this list'])
+    expect(api.sharingFetched).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button'))
+    expect(api.accessShown).toHaveBeenCalledWith(PAT)
+  })
+})
+
 describe('removing someone from it', () => {
   it('asks main, says what it came to, and stays, with nobody on it, until it is closed', async () => {
     const { rerender } = render(review())
@@ -143,7 +160,7 @@ describe('removing someone from it', () => {
     expect(document.activeElement).toBe(screen.getByRole('heading'))
 
     // Read again as the page counts the change: nobody is listed, so nothing is due either.
-    api.sharingAccess.mockResolvedValue({ known: true, viewers: [], offers: [] })
+    api.sharingAccess.mockResolvedValue({ known: true, over: false, viewers: [], offers: [] })
     rerender(review(1))
     expect(await screen.findByText('Nobody can see new check-ins of yours now.')).toBeTruthy()
     expect(screen.getByText('Ana no longer has access.')).toBeTruthy()

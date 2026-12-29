@@ -74,6 +74,8 @@ function relay() {
     asks: [] as string[],
     /** Held until this settles, as a slow relay would be; null to answer at once. */
     slow: null as Promise<void> | null,
+    /** A recovery card ended every share: deliveries and the card are answered so (KV-342). */
+    over: false,
     /**
      * How DELETE /v1/viewers/:key is answered (KV-300): 'ended' takes the viewer out of
      * `holds` and answers 204, as the relay does; a status answers that, null not at all.
@@ -95,6 +97,7 @@ function relay() {
   const deliveries = async (): Promise<RelayAnswer | null> => {
     r.deliveriesAsked += 1
     if (r.slow !== null) await r.slow
+    if (r.over) return Promise.resolve({ status: 410, body: { error: REFUSED.retired } })
     if (r.enrolled === false) {
       return Promise.resolve({ status: 401, body: { error: REFUSED.notEnrolled } })
     }
@@ -108,7 +111,10 @@ function relay() {
     enrolled: async () => enrolledBy(await deliveries()),
     enrol: () => {
       r.asks.push(`${asker} enrol`)
-      if (r.enrolment.outcome === 'enrolled') r.enrolled = true
+      if (r.enrolment.outcome === 'enrolled') {
+        r.enrolled = true
+        r.over = false
+      }
       return Promise.resolve(r.enrolment)
     },
     deliveries: () => {
@@ -293,6 +299,7 @@ async function setUp(
         )
       }),
     cancelCard: (c: Confirm = confirm) => made.cancelCard(c),
+    clearEnded: (c: Confirm = confirm) => made.clearEnded(c),
   }
   return { window, sharing, keys, viewers, address, r, p, paths, os, counted, asked, answer, clock }
 }
@@ -999,6 +1006,7 @@ describe('a pairing, and the viewer it keeps (KV-286’s order)', () => {
     expect(said).not.toContain(phone(1).receiveKey)
     expect(access).toEqual({
       known: true,
+      over: false,
       viewers: [
         {
           shareId: expect.any(String),
@@ -1124,7 +1132,7 @@ describe('calls that wait on the relay (review of #291)', () => {
       t.sharing.access(),
       new Promise((r) => setTimeout(() => r('waited'), 200)),
     ])
-    expect(now).toEqual({ known: true, viewers: [], offers: [] })
+    expect(now).toEqual({ known: true, over: false, viewers: [], offers: [] })
     expect(t.sharing.pairing()).toEqual({ step: 'none' })
     relay.release()
     await waiting
@@ -1209,7 +1217,7 @@ describe('removing a viewer (KV-300, #45)', () => {
     expect(t.asked.at(-1)).toEqual({ kind: 'removal', person: 'Pat', viewer: 'Ana' })
     expect(t.r.ended).toEqual([phone(1).key])
     expect(t.r.holds).toEqual([])
-    expect(await t.sharing.access()).toEqual({ known: true, viewers: [], offers: [] })
+    expect(await t.sharing.access()).toEqual({ known: true, over: false, viewers: [], offers: [] })
   })
 
   it('keeps them as being removed, never sent to, when the relay does not answer, and finishes at the next status', async () => {
@@ -1225,7 +1233,7 @@ describe('removing a viewer (KV-300, #45)', () => {
     t.r.ends = 'ended'
     expect(await t.sharing.status()).toEqual({ step: 'ready', address: RELAY })
     expect(t.r.ended).toEqual([phone(1).key, phone(1).key])
-    expect(await t.sharing.access()).toEqual({ known: true, viewers: [], offers: [] })
+    expect(await t.sharing.access()).toEqual({ known: true, over: false, viewers: [], offers: [] })
   })
 
   it('takes one being removed off the list once the relay no longer holds them, and has the signature that they were (review of #324)', async () => {
@@ -2083,5 +2091,99 @@ describe('the recovery card (KV-340)', () => {
     })
     opens = false
     expect(await u.sharing.makeCard()).toMatchObject({ ok: true })
+  })
+})
+
+describe('once a recovery card has ended every share (KV-342)', () => {
+  /** Ana let in, Ben never confirmed, and then the relay says a card ended it all. */
+  async function over() {
+    const t = await enrolled()
+    const ana = await t.viewers.add({ personId: PERSON, viewer: phone(1), name: 'Ana', painNote: false }, YES)
+    if (!ana.ok) throw new Error('not added')
+    await t.viewers.confirm(ana.viewer.shareId)
+    await t.viewers.add({ personId: PERSON, viewer: phone(2), name: 'Ben', painNote: false }, YES)
+    t.r.over = true
+    return t
+  }
+  const names = (t: Awaited<ReturnType<typeof setUp>>) => t.viewers.list()?.map((v) => v.name)
+
+  it('says so, and takes nobody off the list on the relay’s word', async () => {
+    const t = await over()
+    expect(await t.sharing.status()).toEqual({ step: 'ended', address: RELAY })
+    expect(names(t)).toEqual(['Ana'])
+    // Nor are the offers to show the person that list stopped by it (review of #343).
+    const offers = [{ personId: PERSON }]
+    expect(await t.sharing.access()).toMatchObject({ known: true, over: true, offers, viewers: [{ name: 'Ana' }] })
+    t.r.over = false
+    await t.sharing.status()
+    expect(await t.sharing.access()).toMatchObject({ over: false, offers })
+  })
+
+  it('goes on offering the list while the relay does not answer, having last said it was not over', async () => {
+    const t = await over()
+    t.r.over = false
+    t.r.enrolled = null
+    expect(await t.sharing.status()).toMatchObject({ step: 'unreachable' })
+    expect(await t.sharing.access()).toMatchObject({ over: false, offers: [{ personId: PERSON }] })
+  })
+
+  it('enrols nobody while anyone from before is listed, then starts with nobody', async () => {
+    const t = await over()
+    await t.sharing.status()
+    expect(await t.sharing.enrol('token')).toEqual({ ok: false, words: expect.stringMatching(/Clear the list/) })
+    expect(t.r.asks).not.toContain('page enrol')
+    expect(await t.sharing.clearEnded()).toEqual({ ok: true })
+    expect(t.asked.at(-1)).toEqual({ kind: 'clear', viewers: ['Ana'], address: RELAY })
+    expect(await t.sharing.access()).toMatchObject({ known: true, viewers: [] })
+    expect(await t.sharing.enrol('token')).toEqual({ ok: true, status: { step: 'ready', address: RELAY } })
+  })
+
+  it('asks the relay itself before enrolling over a list, whatever was last asked (review of #343)', async () => {
+    const t = await over()
+    // Nothing has asked where sharing stands since the card ended it.
+    expect(await t.sharing.enrol('token')).toEqual({ ok: false, words: expect.stringMatching(/Clear the list/) })
+    t.r.over = false
+    t.r.enrolled = null
+    expect(await t.sharing.enrol('token')).toEqual({ ok: false, words: expect.stringMatching(/did not answer/) })
+    expect(t.r.asks).not.toContain('page enrol')
+    // Not enrolled, and no card ended it: as before.
+    t.r.enrolled = false
+    expect(await t.sharing.enrol('token')).toMatchObject({ ok: true })
+  })
+
+  // The screen lists only those confirmed: held to anyone else, nothing on it would let go.
+  it('is not held up by someone never confirmed, who is on no list to clear', async () => {
+    const t = await enrolled()
+    await t.viewers.add({ personId: PERSON, viewer: phone(2), name: 'Ben', painNote: false }, YES)
+    t.r.over = true
+    await t.sharing.status()
+    expect(await t.sharing.enrol('token')).toMatchObject({ ok: true })
+    expect(t.viewers.pending()).toEqual([])
+  })
+
+  it.each(['no', 'timed-out', 'not-shown'] as const)('clears nothing on %s', async (says) => {
+    const t = await over()
+    t.answer.says = says
+    expect(await t.sharing.clearEnded()).toEqual({ ok: false, words: notConfirmed('clear', says) })
+    expect(names(t)).toEqual(['Ana'])
+  })
+
+  it('clears nothing, and asks nobody, unless the relay says it again now', async () => {
+    const t = await over()
+    await t.sharing.status()
+    const asked = t.asked.length
+    t.r.over = false
+    for (const enrolledNow of [true, false]) {
+      t.r.enrolled = enrolledNow
+      expect(await t.sharing.clearEnded()).toEqual({ ok: false, words: expect.stringMatching(/does not say now/) })
+    }
+    // Silence is said as that, with the way there is if it never answers again (review of #343).
+    t.r.enrolled = null
+    expect(await t.sharing.clearEnded()).toEqual({
+      ok: false,
+      words: expect.stringMatching(/^The relay did not answer, .+ Try again\. .+ gone for good, remove people one at a time/),
+    })
+    expect(t.asked).toHaveLength(asked)
+    expect(names(t)).toEqual(['Ana'])
   })
 })

@@ -315,6 +315,34 @@ describe('fillOnce: who is given what (KV-302)', () => {
   })
 })
 
+describe('while the relay says sharing has ended (review of #343)', () => {
+  it('gives no check-in, and still takes out the deleted and tells phones of them', async () => {
+    const box = await outbox()
+    const history = { 'test-person': twenty() }
+    const gone: Record<string, string[]> = {}
+    const s = steps(box, [viewer(1)], history, gone)
+    await fillOnce(s)
+    const first = box.streams()![0]!.entries[0]!
+    await box.keepSealed('share-1', [{ stream: 1, previous: first.previous, record: first.record!, sealed: 'AAAA' }])
+    await box.offering('share-1', [1], 1000)
+    const [offered, unsent] = [box.streams()![0]!.given[0]!, box.streams()![0]!.given[1]!]
+    history['test-person'] = [...history['test-person'], on(20)].filter((r) => r.id !== offered && r.id !== unsent)
+    gone['test-person'] = [offered, unsent]
+    expect(await fillOnce(s, true)).toEqual({ given: 0, withdrawn: 1, deleted: 1 })
+    expect(box.streams()![0]!.given).not.toContain('d-20')
+    expect(await fillOnce(s)).toMatchObject({ given: 1 })
+  })
+
+  it('gives if any fill that shares the pass would', async () => {
+    const box = await outbox()
+    const filler = createOutboxFiller(steps(box, [viewer(1)], { 'test-person': twenty() }))
+    await filler.fill(true)
+    expect(box.streams()).toEqual([])
+    await Promise.all([filler.fill(true), filler.fill(), filler.fill(true)])
+    expect(box.streams()![0]!.given).toHaveLength(15)
+  })
+})
+
 describe('createOutboxFiller: never waited on, and never one pass too few', () => {
   it('runs a pass after one already running, for a check-in saved while it ran', async () => {
     const box = await outbox()
@@ -363,6 +391,7 @@ describe('tellingOnChange: the outbox hears of every change to who is sent to', 
     drop: vi.fn(() => Promise.resolve()),
     end: vi.fn(() => Promise.resolve(viewer(1))),
     forget: vi.fn(() => Promise.reject(new Error('not being removed'))),
+    clear: vi.fn(() => Promise.resolve()),
   })
 
   it('after a confirmation or a removal, once made, and not for a change refused', async () => {
@@ -372,15 +401,17 @@ describe('tellingOnChange: the outbox hears of every change to who is sent to', 
     expect(changed).toHaveBeenCalledTimes(1)
     await told.end('share-1')
     expect(changed).toHaveBeenCalledTimes(2)
+    await told.clear()
+    expect(changed).toHaveBeenCalledTimes(3)
     await expect(told.forget('share-1')).rejects.toThrow('not being removed')
-    expect(changed).toHaveBeenCalledTimes(2)
+    expect(changed).toHaveBeenCalledTimes(3)
   })
 
   it('wraps every method of the store that changes who is sent to, and a new method fails until it is sorted (review of #303)', async () => {
     // Every method `createViewerStore` returns, each said to change who is sent to or what
     // they get, or not. A method added later — a pain-note toggle, say — is in neither list,
     // and fails here until someone decides whether the outbox must hear of it.
-    const CHANGES = ['confirm', 'end', 'forget']
+    const CHANGES = ['confirm', 'end', 'forget', 'clear']
     const NOT = ['load', 'status', 'list', 'pending', 'add', 'drop']
     const dir = await mkdtemp(join(tmpdir(), 'kinvue-outbox-fill-'))
     dirs.push(dir)
@@ -463,7 +494,7 @@ describe('main fills and sends the outbox wherever what is sent may have changed
     const changed = declared('changed').initializer
     expect(changed !== undefined && text(changed).replace(/\s+/g, ' ')).toBe('(): void => { void sender.send(); }')
     const [made] = calls(source, 'createOutboxSender')
-    expect(made !== undefined && /fill: \(\) => filler\.fill\(\)/.test(text(made))).toBe(true)
+    expect(made !== undefined && /fill: \(ended\) => filler\.fill\(ended\)/.test(text(made))).toBe(true)
     // Nothing else fills: a fill outside the queue could run while a pass posts.
     expect(calls(source, 'filler.fill')).toHaveLength(1)
     const awaited = nodes.filter(
