@@ -3,6 +3,7 @@ import { useFocusWhenShown } from '@kinvue/ui/focus'
 import { JOIN_POLL_MS } from '@kinvue/core/sync/protocol'
 import type { PairingState } from '../pairing'
 import type { CaregiverClient } from '../phone'
+import BackButton from './BackButton'
 import NameForm from './NameForm'
 import { BUTTON, FIELD, PRIMARY } from './sizes'
 
@@ -15,6 +16,9 @@ const asks = (step: PairingState['step']): boolean =>
  * everything: this draws the step it is on and passes on what the caregiver says. While one
  * is open the relay is asked every `JOIN_POLL_MS`, and no slower: the check-in computer
  * closes a pairing that stalls (KV-283).
+ *
+ * One that is open has no way back drawn, only Stop pairing, so the phone's Back locks the app and
+ * leaves, and it is all still here after the unlock. Chosen, not left over (ARCHITECTURE.md).
  *
  * The code step says to compare by voice. Read out over the same relay — in a message this
  * phone was handed — a code proves nothing, since whoever is between could change that too.
@@ -157,9 +161,7 @@ export default function Pair({
                 Start again
               </button>
             )}
-            <button type="button" onClick={onDone} className={BUTTON}>
-              Back
-            </button>
+            <BackButton onClick={onDone} />
           </div>
         </div>
       )}
@@ -261,9 +263,7 @@ function Start({
           Start pairing
         </button>
         {/* Not while one is starting: it would open behind the list, with nobody asking it. */}
-        <button type="button" disabled={busy} onClick={onBack} className={BUTTON}>
-          Back
-        </button>
+        <BackButton disabled={busy} onClick={onBack} />
       </div>
     </form>
   )

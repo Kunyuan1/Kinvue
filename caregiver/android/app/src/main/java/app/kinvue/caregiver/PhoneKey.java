@@ -20,17 +20,22 @@ import javax.crypto.SecretKey;
 final class PhoneKey implements Sealed.Keys {
 
     private static final String KEYSTORE = "AndroidKeyStore";
-    private static final String ALIAS = "kinvue.secrets";
+    private final String alias;
+
+    /** {@code alias}: the key's name in the Keystore, which the whole app shares. */
+    PhoneKey(String alias) {
+        this.alias = alias;
+    }
 
     @Override
     public synchronized SecretKey key(boolean make) throws GeneralSecurityException, IOException {
         KeyStore store = KeyStore.getInstance(KEYSTORE);
         store.load(null);
-        if (store.getKey(ALIAS, null) instanceof SecretKey kept) return kept;
+        if (store.getKey(alias, null) instanceof SecretKey kept) return kept;
         if (!make) throw new KeyStoreException("the key this was sealed under is gone");
         KeyGenerator maker = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE);
         maker.init(
-            new KeyGenParameterSpec.Builder(ALIAS, KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT)
+            new KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT)
                 .setKeySize(256)
                 .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
                 .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)

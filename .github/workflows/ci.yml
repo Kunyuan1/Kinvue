@@ -91,6 +91,59 @@ jobs:
           aapt2="$(ls -d "$ANDROID_HOME"/build-tools/*/ | sort -V | tail -1)aapt2"
           node caregiver/tests/merged.ts "$aapt2" caregiver/android/app/build/outputs/apk/release/app-release-unsigned.apk
 
+  # Whether the emulators below have anything to say about a PR (review of #331). Google moves their
+  # images when it likes and they cannot be pinned, so a PR that never touched the app is not to go
+  # red for it. On main they always run.
+  android-changed:
+    name: Whether the caregiver app changed
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      run: ${{ github.event_name != 'pull_request' || steps.gate.outputs.run }}
+    steps:
+      # A PR is checked out merged into its base, which is then the first parent.
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+      - id: gate
+        if: github.event_name == 'pull_request'
+        # Named, for its pipefail: a script that failed would pass for one with nothing to run.
+        shell: bash
+        run: caregiver/android/changed.sh HEAD^1 | tee /dev/stderr | tail -1 >> "$GITHUB_OUTPUT"
+
+  # The same app's Java where it has to work: on Android, at the oldest version the app takes and
+  # the one it is built for (KV-329). A debug build, and the tests are an app of their own.
+  android-emulator:
+    needs: android-changed
+    if: needs.android-changed.outputs.run == 'true'
+    name: Caregiver app on an emulator (Android ${{ matrix.api }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        api: ['30', '37.0']
+    env:
+      ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 21
+          cache: gradle
+      - run: npm ci
+      - run: npm run build -w caregiver
+      - run: ./gradlew --no-daemon assembleDebug assembleDebugAndroidTest
+        working-directory: caregiver/android
+      # The runner has the hardware for it, and leaves it to root.
+      - run: sudo chmod 666 /dev/kvm
+      - run: caregiver/android/emulator.sh ${{ matrix.api }}
+
   # Every other job skips the Electron binary, so a green check on an Electron or
   # SDK bump proved nothing about the app starting (KV-127). This one boots the
   # real binary and loads the SDK's native runtime in it, only when the lockfile

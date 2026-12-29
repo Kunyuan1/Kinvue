@@ -9,6 +9,7 @@ import android.os.SystemClock;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowManager;
+import android.webkit.WebView;
 import android.widget.TextView;
 import androidx.activity.OnBackPressedCallback;
 import com.getcapacitor.BridgeActivity;
@@ -20,6 +21,11 @@ public class MainActivity extends BridgeActivity {
     private AppLock lock;
     private final Question question = new Question();
     private View cover;
+
+    /** False when the page had somewhere of its own to go back to, and went (`screens/back.ts`). */
+    private static final String BACK = "window.dispatchEvent(new Event('kinvue:back', { cancelable: true }))";
+    /** Longer than a page with nothing else to do takes, and too short to hand a phone over in. */
+    private static final long BACK_WAIT_MS = 500;
 
     @Override
     protected void onCreate(Bundle state) {
@@ -40,7 +46,9 @@ public class MainActivity extends BridgeActivity {
         // Opened from the start, and not drawn anew by Android, which hands back what it had: the
         // last screen was closed, though the app may have gone on running.
         if (state == null) lock.lock();
-        lock.watch(this, this::draw);
+        lock.watch(this, this::changed);
+        // The page's own way back first, from a person's history to the list. A page that is locked
+        // is not asked, and one that shows neither, as an old webview's, takes nothing.
         // Left to Android, Back puts the app behind the others and closes nothing, so it would come
         // back open for a minute, to whoever was handed the phone (review of #328).
         getOnBackPressedDispatcher().addCallback(
@@ -48,11 +56,31 @@ public class MainActivity extends BridgeActivity {
             new OnBackPressedCallback(true) {
                 @Override
                 public void handleOnBackPressed() {
-                    lock.lock();
-                    moveTaskToBack(true);
+                    if (!lock.isOpen() || bridge == null) {
+                        leave();
+                        return;
+                    }
+                    Asked asked = new Asked(MainActivity.this::leave);
+                    bridge.getWebView().evaluateJavascript(BACK, asked::answered);
+                    cover.postDelayed(asked::waitedLongEnough, BACK_WAIT_MS);
                 }
             }
         );
+    }
+
+    /**
+     * It locked or opened. Once locked it is asked about afresh, and not only when Android says the
+     * screen was left, which it may not: opened again quickly, the app was never put away, and would
+     * stay covered with nothing asked (KV-329).
+     */
+    private void changed() {
+        if (!lock.isOpen()) question.left();
+        draw();
+    }
+
+    private void leave() {
+        lock.lock();
+        moveTaskToBack(true);
     }
 
     @Override
@@ -83,15 +111,20 @@ public class MainActivity extends BridgeActivity {
 
     /**
      * The page is taken out of sight, not only covered, so a screen reader does not find it under
-     * the lock and it knows it is hidden, and asks the relay for nothing. It is not loaded afresh:
-     * the key to what is kept is not tied to the unlock, so whoever could read this page's memory
-     * could open the files too, and somebody typing would lose it to a dark screen for nothing
-     * (review of #328).
+     * the lock and it knows it is hidden, and asks the relay for nothing. Pausing it is what tells
+     * it: one only taken out of sight took itself to be seen, and went on asking (KV-329). That
+     * stops nothing under way. It is not loaded afresh: the key to what is kept is not tied to the
+     * unlock, so whoever could read this page's memory could open the files too, and somebody
+     * typing would lose it to a dark screen for nothing (review of #328).
      */
     private void draw() {
         boolean open = lock.isOpen();
         cover.setVisibility(open ? View.GONE : View.VISIBLE);
-        if (bridge != null) bridge.getWebView().setVisibility(open ? View.VISIBLE : View.INVISIBLE);
+        if (bridge == null) return;
+        WebView page = bridge.getWebView();
+        page.setVisibility(open ? View.VISIBLE : View.INVISIBLE);
+        if (open) page.onResume();
+        else page.onPause();
     }
 
     private void ask() {

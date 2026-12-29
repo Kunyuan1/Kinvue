@@ -22,7 +22,7 @@ public final class CaregiverApp extends Application {
         super.onCreate();
         // Left out of every backup by Android itself, and out of reach of the page's own requests:
         // Capacitor serves it the ordinary folders at an address, whether or not this is locked.
-        places = new Places(getNoBackupFilesDir(), new PhoneKey(), new PhoneDisk());
+        places = new Places(getNoBackupFilesDir(), new PhoneKey("kinvue.secrets"), new PhoneDisk());
         // Sent by Android alone. The screen held dark against an ear, in a call, is not this.
         registerReceiver(
             new BroadcastReceiver() {

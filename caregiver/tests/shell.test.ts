@@ -4,6 +4,7 @@ import { resolve } from 'node:path'
 import { build, type Rollup } from 'vite'
 import { beforeAll, describe, expect, it } from 'vitest'
 import { relayAddress } from '../relay-client'
+import { BACK } from '../screens/back'
 import type { Native } from '../shell/native'
 
 /**
@@ -97,6 +98,10 @@ describe('the page is the one in the app (KV-34, KV-327)', () => {
     expect(code(`${ANDROID}/app/src/main/AndroidManifest.xml`)).toContain('android:name=".CaregiverApp"')
   })
 
+  it('asks the page about Back by the name it listens for (KV-329)', () => {
+    expect(all(code(`${JAVA}/MainActivity.java`), /new Event\('([^']+)', \{ cancelable: true \}\)/g)).toEqual([BACK])
+  })
+
   it('follows nothing out of the app', () => {
     expect(code(`${JAVA}/PhonePlugin.java`)).toMatch(/shouldOverrideLoad\(Uri url\) \{[^}]*"localhost"\.equals\(url\.getAuthority\(\)\);\s+return ours \? null : Boolean\.TRUE;/)
   })
@@ -110,6 +115,12 @@ describe('the native half is ours, Capacitor’s and Google’s (KV-327)', () =>
       "project(':capacitor-android')",
       '"androidx.appcompat:appcompat:${rootProject.ext.androidxAppCompatVersion}"',
       '"junit:junit:${rootProject.ext.junitVersion}"',
+      "'androidx.test:runner:1.7.0'",
+      '"junit:junit:${rootProject.ext.junitVersion}"',
+    ])
+    // Its tests' alone, which are an app of their own (KV-329).
+    expect(all(gradle, /androidTestImplementation (.+)/g)).toEqual([
+      "'androidx.test:runner:1.7.0'", '"junit:junit:${rootProject.ext.junitVersion}"',
     ])
     expect(all(code(`${ANDROID}/settings.gradle`), /include '([^']+)'/g)).toEqual([':app', ':capacitor-android'])
     const root = code(`${ANDROID}/build.gradle`)

@@ -12,6 +12,9 @@ android {
         targetSdkVersion rootProject.ext.targetSdkVersion
         versionCode 1
         versionName '0.1.0'
+        testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
+        // It needs two runs, which `emulator.sh` does and Gradle does not.
+        testInstrumentationRunnerArguments notClass: 'app.kinvue.caregiver.RestartTest'
     }
     buildFeatures {
         buildConfig = true
@@ -21,6 +24,12 @@ android {
             minifyEnabled = true
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt')
         }
+    }
+    // What needs no Android runs on a computer and on a phone both (KV-329): the phone's own HTTP
+    // and files are not the ones a computer has.
+    sourceSets {
+        test.java.srcDir 'src/bothTest/java'
+        androidTest.java.srcDir 'src/bothTest/java'
     }
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_21
@@ -32,6 +41,11 @@ dependencies {
     implementation project(':capacitor-android')
     implementation "androidx.appcompat:appcompat:${rootProject.ext.androidxAppCompatVersion}"
     testImplementation "junit:junit:${rootProject.ext.junitVersion}"
+    // In an app of its own beside this one, on an emulator, and never in this one (KV-329).
+    // Nothing moves this version but a person: Dependabot does not edit these files, and Capacitor
+    // does not use it, so its bump does not bring one. Looked at with each of those (README).
+    androidTestImplementation 'androidx.test:runner:1.7.0'
+    androidTestImplementation "junit:junit:${rootProject.ext.junitVersion}"
 }
 
 // The page has to be in the app and nowhere else (KV-34). `caregiver/tests/shell.test.ts` holds
