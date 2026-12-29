@@ -9,6 +9,7 @@ import {
   type DeviceSigner,
   publicKeys,
   signCard,
+  signVoidCard,
   signEnding,
   sealEnvelope,
   signRequest,
@@ -318,6 +319,7 @@ export function createDeviceKeyStore(path: string, cipher: TrustCipher): DeviceK
         sign: (request) => signRequest(held(), request),
         signEnding: (viewer) => signEnding(held(), viewer),
         signCard: (card) => signCard(held(), card),
+        signVoidCard: (card) => signVoidCard(held(), card),
       }
     },
 

@@ -61,7 +61,7 @@ describe('the phone against the test vectors', () => {
 
 describe('an ending (KV-317)', () => {
   const said = (ending?: unknown) => ({ status: 410, body: { status: 'ended', ending } })
-  const whose = { viewer: VIEWER.key, device: DEVICE.key }
+  const whose = { viewer: VIEWER.key, device: DEVICE.key, voidCards: [] }
 
   it('is one with the vector’s signature, from this phone’s device and for this phone', async () => {
     expect(await endedBy(said(VIEWER_ENDED.signature), whose, 0)).toBe('ended')

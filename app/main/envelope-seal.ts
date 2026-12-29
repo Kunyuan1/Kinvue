@@ -1,4 +1,4 @@
-import { cardBytes } from '@kinvue/core/sync/card'
+import { cardBytes, cardVoidBytes } from '@kinvue/core/sync/card'
 import { endingBytes } from '@kinvue/core/sync/ending'
 import { createHash } from 'node:crypto'
 import sodium from 'libsodium-wrappers'
@@ -161,9 +161,9 @@ async function signText(secrets: DeviceSecrets, text: string): Promise<string> {
 /**
  * A request's signature, base64url as `HEADERS.signature` carries it (KV-282): the
  * device's Ed25519 key over `requestBytes`. Takes the request, not its text, so the
- * device's key signs only four things, each naming itself on its first line: a request, an
- * envelope (`sealEnvelope`), an ending (`signEnding`) and a recovery card (`signCard`). None
- * can be read as another.
+ * device's key signs only five things, each naming itself on its first line: a request, an
+ * envelope (`sealEnvelope`), an ending (`signEnding`), a recovery card (`signCard`) and that
+ * one is void (`signVoidCard`). None can be read as another.
  */
 export const signRequest = (secrets: DeviceSecrets, request: SignedRequest): Promise<string> =>
   signText(secrets, requestBytes(request))
@@ -182,11 +182,15 @@ export const signEnding = async (secrets: DeviceSecrets, viewer: string): Promis
 export const signCard = async (secrets: DeviceSecrets, card: string): Promise<string> =>
   signText(secrets, cardBytes(card))
 
+/** That the recovery card with this key is good for nothing more, for the same phones (KV-336). */
+export const signVoidCard = async (secrets: DeviceSecrets, card: string): Promise<string> =>
+  signText(secrets, cardVoidBytes(card))
+
 /**
  * What signs the check-in device's requests to the relay: its public keys, a request's
- * signature (KV-282), a viewer's ending (KV-317), and its recovery card (KV-332). The key
- * store hands one out over the secrets it holds (`DeviceKeyStore.signer`), so the relay
- * client signs without holding a secret of its own (review of #284).
+ * signature (KV-282), a viewer's ending (KV-317), its recovery card (KV-332) and a void one
+ * (KV-336). The key store hands one out over the secrets it holds (`DeviceKeyStore.signer`),
+ * so the relay client signs without holding a secret of its own (review of #284).
  */
 export interface DeviceSigner {
   keys(): Promise<Keys>
@@ -195,6 +199,8 @@ export interface DeviceSigner {
   signEnding(viewer: string): Promise<string>
   /** That a recovery card may end this device's shares, by its key. */
   signCard(card: string): Promise<string>
+  /** That one no longer may, by its key. */
+  signVoidCard(card: string): Promise<string>
 }
 
 /**

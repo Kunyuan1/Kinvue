@@ -107,6 +107,8 @@ const live = async (id = ID): Promise<LiveShare> => ({
   device: (await deviceKeys()).keys,
   secrets: await newSecrets(),
   filesKey: await random32(),
+  voidCards: [],
+  countdown: null,
 })
 
 describe('the list of shares', () => {
@@ -184,6 +186,8 @@ describe('the list of shares', () => {
     ['a device key that is not one', (s) => ({ ...s, device: { ...s.device, key: 'x' } })],
     ['no key for its check-ins', (s) => ({ ...s, filesKey: undefined })],
     ['a secret that is not one', (s) => ({ ...s, secrets: { ...s.secrets, signSeed: 'x' } })],
+    ['a void card that is not a card', (s) => ({ ...s, voidCards: ['x'] })],
+    ['a card in use that is not one', (s) => ({ ...s, countdown: { card: 'x', endsAt: 1 } })],
   ])('is refused whole over an entry with %s, and never written over', async (_what, change) => {
     const secrets = memory()
     const text = JSON.stringify({ version: 1, shares: [await live(ID.replace('1', '3')), change(await live())] })
@@ -192,6 +196,23 @@ describe('the list of shares', () => {
     await expect(store.list()).rejects.toThrow(UnreadableKeptError)
     await expect(store.add(await live(ID.replace('1', '4')))).rejects.toThrow(UnreadableKeptError)
     expect(secrets.kept.get('shares')).toBe(text)
+  })
+
+  it('reads an entry from before there were cards as knowing of none (KV-336)', async () => {
+    const secrets = memory()
+    const { voidCards: _void, countdown: _countdown, ...before } = await live()
+    secrets.kept.set('shares', JSON.stringify({ version: 1, shares: [before] }))
+    const store = createShareStore(secrets)
+    expect(await store.list()).toEqual([{ ...before, voidCards: [], countdown: null }])
+    const cards = { voidCards: [before.device.key], countdown: { card: before.device.key, endsAt: 1 } }
+    await store.heardOfCards(ID, cards)
+    expect(await createShareStore(secrets).get(ID)).toEqual({ ...before, ...cards })
+    await store.end(ID)
+    const ended = secrets.kept.get('shares')
+    await store.heardOfCards(ID, cards)
+    // As it was in storage too, where what is read back would not show it.
+    expect(secrets.kept.get('shares')).toBe(ended)
+    expect(await store.get(ID)).toEqual({ id: ID, ended: true, name: before.name })
   })
 
   it('is refused naming one share twice', async () => {

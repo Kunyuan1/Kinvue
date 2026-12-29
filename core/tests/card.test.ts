@@ -6,6 +6,7 @@ import {
   CARD_ENDING,
   CARD_RANDOM_CHARS,
   CARD_SEED,
+  CARD_VOID,
   CARD_WAIT_MS,
   cardBytes,
   cardCheckInput,
@@ -14,10 +15,12 @@ import {
   cardEndsAt,
   cardRandom,
   cardSeedInput,
+  cardVoidBytes,
   checkCardStanding,
   checkSetCard,
   checkUseCard,
   isCardProof,
+  isVoidCard,
   MAX_CARD_BODY_BYTES,
   MAX_VIEWERS,
   readCard,
@@ -72,10 +75,11 @@ describe('what is signed for a card', () => {
   it('is the vector’s lines: the check-in device’s over its key, the card’s over a viewer and a time', () => {
     expect(cardBytes(proof.card)).toBe(CARD_USED.vouchLines.join('\n'))
     expect(cardEndingBytes(VIEWER.key, proof.at)).toBe(CARD_USED.endingLines.join('\n'))
+    expect(cardVoidBytes(proof.card)).toBe(CARD_USED.voidLines.join('\n'))
   })
 
   it('opens as nothing else that is signed or hashed does', () => {
-    const first = [CARD, CARD_ENDING, CARD_SEED, CARD_CHECK, ENDING, ENVELOPE, CODE, COMMIT, PROTOCOL]
+    const first = [CARD, CARD_ENDING, CARD_VOID, CARD_SEED, CARD_CHECK, ENDING, ENVELOPE, CODE, COMMIT, PROTOCOL]
     expect(new Set(first).size).toBe(first.length)
   })
 
@@ -103,10 +107,20 @@ describe('what is taken for a card’s', () => {
     expect(isCardProof(null)).toBe(false)
   })
 
+  it('is a void card: a key and a signature', () => {
+    const { voidCard } = CARD_USED
+    expect(isVoidCard(voidCard)).toBe(true)
+    for (const other of [null, 'x', { card: voidCard.card }, { ...voidCard, card: 'x' }]) {
+      expect(isVoidCard(other)).toBe(false)
+    }
+    expect(() => cardVoidBytes('card')).toThrow('not a key')
+  })
+
   it('is a card to make: a key, a signature, and the card it replaces or none', () => {
     const body = { card: proof.card, vouch: proof.vouch, replaces: null }
     expect(checkSetCard(body)).toBeNull()
-    expect(checkSetCard({ ...body, replaces: proof.card })).toBeNull()
+    expect(checkSetCard({ ...body, replaces: CARD_USED.voidCard })).toBeNull()
+    expect(checkSetCard({ ...body, replaces: proof.card })).toContain('replaces')
     expect(checkSetCard({ ...body, replaces: 'x' })).toContain('replaces')
     expect(checkSetCard({ card: proof.card, vouch: proof.vouch })).toContain('replaces')
     expect(checkSetCard({ ...body, card: 'x' })).toContain('card')

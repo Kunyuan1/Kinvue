@@ -2,7 +2,7 @@ import { checkName, type NameProblem } from '@kinvue/core/session/people'
 import { isKey, isObject, isPairingValue, type Keys } from '@kinvue/core/sync/protocol'
 import type { Secrets } from './crypto'
 import { type Keeping, oneAtATime, readKept, UnreadableKeptError } from './keeping'
-import { relayAddress } from './relay-client'
+import { type CardInUse, relayAddress } from './relay-client'
 
 /**
  * Who this phone receives check-ins from (KV-315): one share for each person who approved
@@ -42,7 +42,20 @@ export interface LiveShare {
    * here and nowhere else, so ending the share is what makes them unreadable.
    */
   filesKey: string
+  /**
+   * The recovery cards the check-in device has signed as void, by key (KV-336). Kept with the
+   * keys, so nothing one signed is taken again even when the check-ins do not open.
+   */
+  voidCards: string[]
+  /**
+   * The last recovery card this phone was shown in use, and when it was to end the share
+   * (KV-332), or null. Kept so that its being called off can be said, after a restart too.
+   */
+  countdown: CardInUse | null
 }
+
+/** What a share knows of the household's recovery cards. */
+export type Cards = Pick<LiveShare, 'voidCards' | 'countdown'>
 
 /**
  * A share that has ended: that it did, and the name this caregiver had given, to say whose —
@@ -67,6 +80,8 @@ export interface ShareStore {
    * "Mum". One that has ended does not hold its name: that person may be paired with again.
    */
   rename(id: string, typed: string): Promise<NameProblem | null>
+  /** Keeps what a share now knows of the recovery cards. Nothing, for one that has ended. */
+  heardOfCards(id: string, cards: Cards): Promise<void>
   /** Ends a share: its keys go in the same write that says so. */
   end(id: string): Promise<void>
   /** Takes an ended share off the list, once the caregiver has been told. */
@@ -101,6 +116,9 @@ const isName = (value: unknown): value is string | null =>
 const isInstant = (value: unknown): value is string =>
   typeof value === 'string' && !Number.isNaN(Date.parse(value))
 
+const isCountdown = (value: unknown): value is CardInUse =>
+  isObject(value) && isKey(value.card) && Number.isSafeInteger(value.endsAt)
+
 function shareOf(value: unknown): Share {
   const unreadable = (why: string): Error => new UnreadableKeptError(WHAT, why)
   if (!isObject(value) || !isShareId(value.id)) throw unreadable('an entry has no id')
@@ -117,7 +135,15 @@ function shareOf(value: unknown): Share {
   if (!isKeys(device) || !isSecrets(secrets) || !isPairingValue(filesKey)) {
     throw unreadable('an entry has no keys')
   }
-  return { id, ended, name, pairedAt, address, device, secrets, filesKey }
+  // An entry from before there were any (KV-336) says nothing of cards.
+  const [voidCards, countdown] = [value.voidCards ?? [], orNull(value.countdown)]
+  if (!Array.isArray(voidCards) || !voidCards.every(isKey)) {
+    throw unreadable('an entry has void cards that are not cards')
+  }
+  if (countdown !== null && !isCountdown(countdown)) {
+    throw unreadable('an entry has a card in use that is not one')
+  }
+  return { id, ended, name, pairedAt, address, device, secrets, filesKey, voidCards, countdown }
 }
 
 export function createShareStore(secrets: Keeping): ShareStore {
@@ -154,6 +180,13 @@ export function createShareStore(secrets: Keeping): ShareStore {
         if (!held.ok) return held.problem
         await save(shares.map((s) => (s.id === id ? { ...s, name: held.name } : s)))
         return null
+      }),
+    heardOfCards: (id, { voidCards, countdown }) =>
+      exclusive(async () => {
+        const shares = await load()
+        await save(
+          shares.map((s) => (s.id === id && !s.ended ? { ...s, voidCards, countdown } : s)),
+        )
       }),
     end: (id) =>
       exclusive(async () => {

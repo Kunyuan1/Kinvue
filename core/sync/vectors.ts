@@ -143,6 +143,13 @@ export const CARD_USED = {
     at: 1764580440000,
     ending: 'vAi2cuC8la3q0VEAy4JcFRyb-Xqe0TKPWTQ8_IzXa559TVIrx2jNkc8TPhTJ1Z4oxFKZWf_Ou4RFaR6JhO9QDA',
   },
+  voidLines: ['kinvue-card-void/1', '1tWpbItxxHOpQSJT9Kxb-lw13ZYDGEG5pjF0NN1ilKA'],
+  /** What the relay hands `VIEWER` once `DEVICE` has replaced or cancelled it (KV-336). */
+  voidCard: {
+    card: '1tWpbItxxHOpQSJT9Kxb-lw13ZYDGEG5pjF0NN1ilKA',
+    signature:
+      'XObRnDCr7Z9NTie52r2UOX-JI0qCNUvF_v16PFCqkJ2Y8qLPsBF8X-xfEzbctMSiytKom0gQSlhamXM78GUYCQ',
+  },
 }
 
 /**

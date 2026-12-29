@@ -20,7 +20,7 @@
  * `vectors.ts`.
  */
 
-import type { CardProof } from './card'
+import type { CardProof, VoidCard } from './card'
 
 export const MINUTE_MS = 60 * 1000
 const DAY_MS = 24 * 60 * MINUTE_MS
@@ -102,7 +102,9 @@ export const ROUTES = {
   card: '/v1/card',
   /**
    * POST by the card: every share ends in `CARD_WAIT_MS`. DELETE by the check-in device: it
-   * does not, and that card is good for nothing more; 409 when none is in use.
+   * does not, and that card is good for nothing more; 409 when none is in use, or another than
+   * the one named. `?card=` is its key and `?signature=` the device's that it is void (KV-336),
+   * for each viewer's phone to check.
    */
   cardUse: '/v1/card/use',
 } as const
@@ -316,6 +318,8 @@ export interface Mailbox {
   envelopes: Waiting[]
   /** While a recovery card is in use: that every share ends when its wait is over (KV-332). */
   card?: CardProof
+  /** The cards the check-in device replaced or cancelled, with its signature for each (KV-336). */
+  voidCards?: VoidCard[]
 }
 
 /** POST /v1/ack: the viewer holds everything up to and including `through`. */
@@ -387,11 +391,11 @@ export const REFUSED = {
   ending: 'ended, but the ending is not signed by this device',
   /** 409 at a pairing, or making a card: one is in use, and is cancelled first (KV-332). */
   cardInUse: 'a recovery card is in use',
-  /** 409 at making a card: the one it says it replaces is not the one there (review of #333). */
+  /** 409 at making a card, or cancelling one: it names another than is there (review of #333). */
   cardChanged: 'another recovery card is there than the one this replaces',
   /** 409 at a pairing: there are `MAX_VIEWERS` already, all that a recovery card can end. */
   full: 'nobody more can be let in',
-  /** 422 at making a card: this device did not sign for it. */
+  /** 422 at making a card, or cancelling one: this device did not sign for it. */
   vouch: 'the card is not signed by this device',
   /** 422 at a card's use: an ending in it is not the card's. */
   cardEnding: 'an ending is not signed by this card',

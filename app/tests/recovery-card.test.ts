@@ -11,7 +11,7 @@ import { signedBy } from '../../relay/keys'
 import { createRelayServer } from '../../relay/server'
 import { createRelayStore, type RelayStore } from '../../relay/store'
 import { listening } from '../../relay/tests/helpers'
-import { type DeviceSecrets, publicKeys, signCard, signEnding, signRequest } from '../main/envelope-seal'
+import { type DeviceSecrets, publicKeys, signCard, signEnding, signRequest, signVoidCard } from '../main/envelope-seal'
 import { cardKeyOf, cardStandingOf, createCardClient, makeCard } from '../main/recovery-card'
 import { createRelayClient, createRelayTransport, type RelayClient } from '../main/relay-client'
 
@@ -43,6 +43,8 @@ describe('a card’s code, typed', () => {
     }
     expect(await signCard(secrets, proof.card)).toBe(proof.vouch)
     await expect(signCard(secrets, 'card')).rejects.toThrow('not a key')
+    expect(await signVoidCard(secrets, proof.card)).toBe(CARD_USED.voidCard.signature)
+    await expect(signVoidCard(secrets, 'card')).rejects.toThrow('not a key')
   })
 })
 
@@ -83,6 +85,7 @@ describe('against the relay', () => {
           sign: (request) => signRequest(secrets, request),
           signEnding: (viewer) => signEnding(secrets, viewer),
           signCard: (card) => signCard(secrets, card),
+          signVoidCard: (card) => signVoidCard(secrets, card),
         },
         now: () => clock,
         fetch: asked,
@@ -209,7 +212,7 @@ describe('against the relay', () => {
     await card.use()
     expect(await makeCard(device, await there())).toEqual({ outcome: 'in-use' })
     expect((await device.openPairing())?.status).toBe(409)
-    expect((await device.cancelCard())?.status).toBe(204)
+    expect((await device.cancelCard((await there()) ?? ''))?.status).toBe(204)
     expect(await card.standing()).toEqual({ outcome: 'not-known' })
     expect(await card.use()).toEqual({ outcome: 'not-known' })
     expect((await device.openPairing())?.status).toBe(201)
@@ -232,6 +235,7 @@ describe('against the relay', () => {
         sign: (request) => signRequest(secrets, request),
         signEnding: (viewer) => signEnding(secrets, viewer),
         signCard: (card) => signCard(fresh(), card),
+        signVoidCard: (card) => signVoidCard(secrets, card),
       },
       now: () => clock,
     })), await there())).toEqual({ outcome: 'refused', status: 422 })

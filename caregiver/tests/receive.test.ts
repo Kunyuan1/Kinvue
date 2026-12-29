@@ -61,7 +61,7 @@ beforeEach(async () => {
   meddle = () => undefined
   const secrets = await newSecrets()
   const filesKey = await random32()
-  share = { id: SHARE, ended: false, name: null, pairedAt: null, address: home.base, device: home.keys, secrets, filesKey }
+  share = { id: SHARE, ended: false, name: null, pairedAt: null, address: home.base, device: home.keys, secrets, filesKey, voidCards: [], countdown: null }
   me = await publicKeys(secrets)
   await createShareStore(kept.secrets).add(share)
   await home.relay.enrolViewer(me.key, me.receiveKey, home.clock.at)

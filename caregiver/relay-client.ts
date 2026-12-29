@@ -3,7 +3,10 @@ import {
   cardEndingBytes,
   cardEndsAt,
   type CardProof,
+  cardVoidBytes,
   isCardProof,
+  isVoidCard,
+  MAX_VOID_CARDS,
 } from '@kinvue/core/sync/card'
 import { endingBytes } from '@kinvue/core/sync/ending'
 import {
@@ -69,8 +72,9 @@ export interface ViewerRelay {
   standing(): Promise<RelayAnswer | null>
 }
 
-/** A mailbox at its fullest (`protocol.ts`), with room for each envelope's JSON. */
-export const MAX_MAILBOX_BYTES = MAX_WAITING_PER_VIEWER * (MAX_SEALED_CHARS + 256) + 256
+/** A mailbox at its fullest (`protocol.ts`), with room for the JSON of each envelope and void card. */
+export const MAX_MAILBOX_BYTES =
+  MAX_WAITING_PER_VIEWER * (MAX_SEALED_CHARS + 256) + MAX_VOID_CARDS * 256 + 1024
 
 /** Every other answer is a few hundred bytes. */
 export const MAX_SMALL_ANSWER_BYTES = 16 * 1024
@@ -161,37 +165,65 @@ export async function endedBy(
   if (isSignature(ending) && (await signatureHolds(device, endingBytes(viewer), ending))) {
     return 'ended'
   }
-  const used = await cardUsedAt(card, whose)
-  const over = used !== null && now >= cardEndsAt(used) - REQUEST_WINDOW_MS
+  const used = await cardUse(card, whose)
+  const over = used !== null && now >= used.endsAt - REQUEST_WINDOW_MS
   return over ? 'ended' : 'ended-unconfirmed'
 }
 
-/** A share, by this phone's key in it and the check-in device's. */
+/** A share, by this phone's key in it and the check-in device's, and what it knows of its cards. */
 interface Whose {
   viewer: string
   device: string
+  /** The cards that device has signed as void, by key (KV-336): nothing is taken from one. */
+  voidCards: readonly string[]
+}
+
+/** A recovery card in use: whose key, and when every share ends by it. */
+export interface CardInUse {
+  card: string
+  endsAt: number
 }
 
 /**
- * When a recovery card was used to end this share, or null when `proof` does not show that
- * one was: its card is not vouched for by the check-in device this phone paired with, or did
- * not sign for this phone. The relay cannot make either signature.
+ * The recovery card used to end this share, or null when `proof` does not show that one was: it
+ * is not vouched for by the check-in device this phone paired with, did not sign for this
+ * phone, or is void. The relay cannot make either signature.
  */
-async function cardUsedAt(proof: unknown, { viewer, device }: Whose): Promise<number | null> {
+async function cardUse(proof: unknown, whose: Whose): Promise<CardInUse | null> {
   if (!isCardProof(proof)) return null
   const { card, vouch, at, ending }: CardProof = proof
-  if (!(await signatureHolds(device, cardBytes(card), vouch))) return null
-  return (await signatureHolds(card, cardEndingBytes(viewer, at), ending)) ? at : null
+  if (whose.voidCards.includes(card)) return null
+  if (!(await signatureHolds(whose.device, cardBytes(card), vouch))) return null
+  const signed = await signatureHolds(card, cardEndingBytes(whose.viewer, at), ending)
+  return signed ? { card, endsAt: cardEndsAt(at) } : null
 }
 
 /**
- * When this share will end because a recovery card is in use, as a mailbox says it, or null
- * when it does not, or cannot show it.
+ * The recovery card in use that will end this share, as a mailbox says it, or null when it does
+ * not, or cannot show it.
  */
-export async function endingSoon(answer: RelayAnswer, whose: Whose): Promise<number | null> {
+export async function endingSoon(answer: RelayAnswer, whose: Whose): Promise<CardInUse | null> {
   if (answer.status !== 200 || !isObject(answer.body)) return null
-  const at = await cardUsedAt(answer.body.card, whose)
-  return at === null ? null : cardEndsAt(at)
+  return cardUse(answer.body.card, whose)
+}
+
+/**
+ * The cards a mailbox shows to be void that `whose` does not know of yet, by key (KV-336). One
+ * the check-in device did not sign for is passed over, as an announcement that does not check
+ * is: the relay could otherwise void the card in the person's hand.
+ */
+export async function newlyVoid(answer: RelayAnswer, whose: Whose): Promise<string[]> {
+  if (answer.status !== 200 || !isObject(answer.body)) return []
+  const { voidCards } = answer.body
+  if (!Array.isArray(voidCards)) return []
+  const found = new Set<string>()
+  for (const given of (voidCards as unknown[]).slice(0, MAX_VOID_CARDS)) {
+    if (!isVoidCard(given) || whose.voidCards.includes(given.card)) continue
+    if (await signatureHolds(whose.device, cardVoidBytes(given.card), given.signature)) {
+      found.add(given.card)
+    }
+  }
+  return [...found]
 }
 
 /** GET /v1/standing's answer, read. `ended` is the relay's word, unchecked: see `endedBy`. */

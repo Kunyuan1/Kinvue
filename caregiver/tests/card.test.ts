@@ -1,11 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { CARD_WAIT_MS, cardEndsAt, type CardProof } from '@kinvue/core/sync/card'
-import { REQUEST_WINDOW_MS } from '@kinvue/core/sync/protocol'
+import { CARD_WAIT_MS, cardEndingBytes, cardEndsAt, type CardProof } from '@kinvue/core/sync/card'
+import { REQUEST_WINDOW_MS, ROUTES } from '@kinvue/core/sync/protocol'
 import { CARD_USED, DEVICE, VIEWER, VIEWER_ENDED } from '@kinvue/core/sync/vectors'
 import { cardKeyOf, createCardClient, makeCard } from '../../app/main/recovery-card'
+import { signCard } from '../../app/main/envelope-seal'
 import { newSecrets, publicKeys, random32 } from '../crypto'
 import { type CaregiverClient, createCaregiverClient } from '../phone'
-import { endedBy, endingSoon } from '../relay-client'
+import { endedBy, endingSoon, newlyVoid } from '../relay-client'
 import { createShareStore, type LiveShare } from '../shares'
 import { deviceKeys, type Household, household, phone, sealAll } from './helpers'
 
@@ -15,7 +16,7 @@ import { deviceKeys, type Household, household, phone, sealAll } from './helpers
  */
 
 describe('what a card signed, checked by a phone', () => {
-  const whose = { viewer: VIEWER.key, device: DEVICE.key }
+  const whose = { viewer: VIEWER.key, device: DEVICE.key, voidCards: [] }
   const { proof } = CARD_USED
   const over = cardEndsAt(proof.at)
   const ended = (card: unknown) => ({ status: 410, body: { status: 'ended', card } })
@@ -31,7 +32,7 @@ describe('what a card signed, checked by a phone', () => {
   })
 
   it('says when it will, while it is in use', async () => {
-    expect(await endingSoon(mailbox(proof), whose)).toBe(over)
+    expect(await endingSoon(mailbox(proof), whose)).toEqual({ card: proof.card, endsAt: over })
     expect(await endingSoon(mailbox(undefined), whose)).toBeNull()
     expect(await endingSoon({ ...mailbox(proof), status: 500 }, whose)).toBeNull()
   })
@@ -53,6 +54,39 @@ describe('what a card signed, checked by a phone', () => {
       expect(await endedBy(ended(proof), other, over)).toBe('ended-unconfirmed')
       expect(await endingSoon(mailbox(proof), other)).toBeNull()
     }
+  })
+})
+
+describe('a card the check-in device has signed as void (KV-336)', () => {
+  const whose = { viewer: VIEWER.key, device: DEVICE.key, voidCards: [] }
+  const { proof, voidCard } = CARD_USED
+  const mailbox = (voidCards: unknown) => ({ status: 200, body: { envelopes: [], voidCards } })
+
+  it('is one with the vector’s signature, once, and nothing it signed is taken again', async () => {
+    expect(await newlyVoid(mailbox([voidCard, voidCard]), whose)).toEqual([proof.card])
+    const knowing = { ...whose, voidCards: [proof.card] }
+    expect(await newlyVoid(mailbox([voidCard]), knowing)).toEqual([])
+    const ended = { status: 410, body: { status: 'ended', card: proof } }
+    expect(await endedBy(ended, knowing, cardEndsAt(proof.at))).toBe('ended-unconfirmed')
+    expect(await endingSoon({ status: 200, body: { envelopes: [], card: proof } }, knowing)).toBeNull()
+    // The check-in device's own ending is no card's, and stands.
+    const own = { status: 410, body: { status: 'ended', ending: VIEWER_ENDED.signature } }
+    expect(await endedBy(own, knowing, 0)).toBe('ended')
+  })
+
+  it.each<[string, unknown]>([
+    ['none', undefined],
+    ['what is no list', voidCard],
+    ['what is no card', [null, 'x', { card: voidCard.card }]],
+    ['the device’s signature for the card', [{ ...voidCard, signature: proof.vouch }]],
+    ['its signature for another', [{ ...voidCard, card: VIEWER.key }]],
+  ])('is not one by %s, so a relay cannot void the card in the person’s hand', async (_, given) => {
+    expect(await newlyVoid(mailbox(given), whose)).toEqual([])
+  })
+
+  it('is not one by another device’s word, or in an answer that is no mailbox', async () => {
+    expect(await newlyVoid(mailbox([voidCard]), { ...whose, device: VIEWER.key })).toEqual([])
+    expect(await newlyVoid({ ...mailbox([voidCard]), status: 500 }, whose)).toEqual([])
   })
 })
 
@@ -95,6 +129,8 @@ describe('the whole way, over the relay', () => {
       device: home.keys,
       secrets,
       filesKey: await random32(),
+      voidCards: [],
+      countdown: null,
     }
     me = await publicKeys(secrets)
     await createShareStore(kept.secrets).add(share)
@@ -135,15 +171,93 @@ describe('the whole way, over the relay', () => {
     expect(kept.files.kept.size).toBe(0)
   })
 
-  it('goes on as before once the check-in device cancels it', async () => {
+  const cancel = async () => {
+    const there = (await home.relay.cardStanding(home.clock.at)).card
+    expect((await home.client.cancelCard(there ?? ''))?.status).toBe(204)
+  }
+  /** The app started again, over what it kept, and over a relay that `answers` in its place. */
+  const again = (answers?: (path: string) => Response | null) =>
+    createCaregiverClient({
+      phone: kept,
+      thisMachine: true,
+      now: () => home.clock.at,
+      fetch: async (input, init) =>
+        answers?.(new URL(String(input)).pathname) ?? fetch(input, init),
+    })
+  const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status })
+
+  it('says it was called off once the check-in device cancels it, until the caregiver is told', async () => {
     const used = await card()
     await used.use()
     expect(await client.receive(SHARE)).toEqual(received(2, { endsAt: home.clock.at + CARD_WAIT_MS }))
-    await home.client.cancelCard()
-    expect(await client.receive(SHARE)).toEqual(received(0))
+    await cancel()
+    expect(await client.receive(SHARE)).toEqual(received(0, { calledOff: true }))
+    // Not lost with the app, nor by the day it was to end.
     home.clock.at += CARD_WAIT_MS
+    client = again()
+    expect(await client.receive(SHARE)).toEqual(received(0, { calledOff: true }))
+    await client.toldCalledOff(SHARE)
     expect(await client.receive(SHARE)).toEqual(received(0))
     expect(kept.files.kept.size).toBe(1)
+  })
+
+  it('says nothing was called off to a phone that was never told it would end', async () => {
+    const used = await card()
+    await used.use()
+    await cancel()
+    expect(await client.receive(SHARE)).toEqual(received(2))
+  })
+
+  it('goes on saying when it ends if the relay only stops saying so', async () => {
+    const used = await card()
+    const endsAt = home.clock.at + CARD_WAIT_MS
+    await used.use()
+    await client.receive(SHARE)
+    const silent = again((path) => (path === ROUTES.envelopes ? json(200, { envelopes: [] }) : null))
+    expect(await silent.receive(SHARE)).toEqual(received(0, { endsAt }))
+    await silent.toldCalledOff(SHARE)
+    expect(await silent.receive(SHARE)).toEqual(received(0, { endsAt }))
+    // The day has come and it has not ended: nothing signed says why, so nothing is said.
+    home.clock.at = endsAt
+    expect(await silent.receive(SHARE)).toEqual(received(0))
+  })
+
+  it('keeps everything from a relay that kept a cancelled card’s signatures', async () => {
+    const used = await card()
+    await used.use()
+    const proof = await home.relay.cardProofOf(me.key)
+    await cancel()
+    await client.receive(SHARE)
+    home.clock.at += 2 * CARD_WAIT_MS
+    const lying = again(() => json(410, { status: 'ended', card: proof }))
+    expect(await lying.receive(SHARE)).toEqual({ kind: 'ended-unconfirmed' })
+    expect(kept.files.kept.size).toBe(1)
+    // Nor when the check-ins do not open, which is read before the relay is asked.
+    kept.files.kept.set(`check-ins-${SHARE}`, '{}')
+    expect(await lying.receive(SHARE)).toEqual({ kind: 'ended-unconfirmed' })
+    expect(kept.files.kept.size).toBe(1)
+  })
+
+  it('takes nothing from a replaced card, and everything from the one in its place', async () => {
+    const old = await makeCard(home.client, null)
+    if (old.outcome !== 'made') throw new Error(old.outcome)
+    const oldKey = await cardKeyOf(old.code)
+    if (oldKey === null) throw new Error('not a card')
+    const vouch = await signCard(home.secrets, oldKey.key)
+    const next = await makeCard(home.client, oldKey.key)
+    if (next.outcome !== 'made') throw new Error(next.outcome)
+    await client.receive(SHARE)
+    // Whoever has the old card and the relay signs any time they like.
+    const at = home.clock.at - CARD_WAIT_MS
+    const ending = await oldKey.sign(cardEndingBytes(me.key, at))
+    const lying = again(() => json(410, { status: 'ended', card: { card: oldKey.key, vouch, at, ending } }))
+    expect(await lying.receive(SHARE)).toEqual({ kind: 'ended-unconfirmed' })
+    expect(kept.files.kept.size).toBe(1)
+
+    await (await inHand(next.code)).use()
+    home.clock.at += CARD_WAIT_MS
+    expect(await client.receive(SHARE)).toEqual({ kind: 'ended' })
+    expect(kept.files.kept.size).toBe(0)
   })
 
   it('works for someone paired after the card was made, whose phone was never told of it', async () => {
@@ -155,7 +269,7 @@ describe('the whole way, over the relay', () => {
     await used.use()
     const proof = (await home.relay.cardProofOf(ben.key)) as CardProof
     const answer = { status: 410, body: { status: 'ended', card: proof } }
-    const whose = { viewer: ben.key, device: home.keys.key }
+    const whose = { viewer: ben.key, device: home.keys.key, voidCards: [] }
     expect(await endedBy(answer, whose, cardEndsAt(proof.at))).toBe('ended')
   })
 })

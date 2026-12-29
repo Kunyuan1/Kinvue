@@ -121,6 +121,8 @@ export interface RelayTransport extends SignedRequests {
   signEnding(viewer: string): Promise<string>
   /** That a recovery card may end this device's shares, by its key, signed (KV-332). */
   signCard(card: string): Promise<string>
+  /** That one no longer may, by its key, signed for the phones (KV-336). */
+  signVoidCard(card: string): Promise<string>
 }
 
 /**
@@ -162,18 +164,20 @@ export interface RelayClient {
   postEnvelopes(envelopes: readonly Envelope[]): Promise<RelayAnswer | null>
   /**
    * POST /v1/card: the recovery card with this public key, with this device's signature that
-   * it may end its shares (KV-332), in the place of the one named, or of none. 204 kept; 409 one
-   * is in use, or another is there than the one named.
+   * it may end its shares (KV-332), in the place of the one named, or of none. The one named goes
+   * with its signature that it is void, for the phones (KV-336). 204 kept; 409 one is in use, or
+   * another is there than the one named.
    */
   setCard(card: string, replaces: string | null): Promise<RelayAnswer | null>
   /** GET /v1/card: whether there is a card, and whether it is in use (`cardStandingOf`). */
   card(): Promise<RelayAnswer | null>
   /**
-   * DELETE /v1/card/use: every share goes on, and the card used is good for nothing more. 204
-   * cancelled; 409 none was in use, as when it was cancelled by an ask whose answer was lost,
-   * so what stands is `card`'s to say.
+   * DELETE /v1/card/use: every share goes on, and the card used, by its key, is good for nothing
+   * more, which this device signs for the phones (KV-336). 204 cancelled; 409 none was in use, as
+   * when it was cancelled by an ask whose answer was lost, or another is, so what stands is
+   * `card`'s to say.
    */
-  cancelCard(): Promise<RelayAnswer | null>
+  cancelCard(card: string): Promise<RelayAnswer | null>
 }
 
 /** Whether `host`, as a URL gives it, is this computer, by number. */
@@ -399,6 +403,7 @@ export function createRelayTransport(
     request,
     signEnding: (viewer) => signer.signEnding(viewer),
     signCard: (card) => signer.signCard(card),
+    signVoidCard: (card) => signer.signVoidCard(card),
   }
 }
 
@@ -473,11 +478,21 @@ export function createRelayClient(transport: RelayTransport): RelayClient {
       return transport.request('POST', ROUTES.envelopes, body)
     },
     setCard: async (card, replaces) => {
-      const body: SetCard = { card, vouch: await transport.signCard(card), replaces }
+      const body: SetCard = {
+        card,
+        vouch: await transport.signCard(card),
+        replaces:
+          replaces === null
+            ? null
+            : { card: replaces, signature: await transport.signVoidCard(replaces) },
+      }
       return await transport.request('POST', ROUTES.card, body)
     },
     card: () => transport.request('GET', ROUTES.card),
-    cancelCard: () => transport.request('DELETE', ROUTES.cardUse),
+    cancelCard: async (card) => {
+      const signature = await transport.signVoidCard(card)
+      return await transport.request('DELETE', `${ROUTES.cardUse}?card=${card}&signature=${signature}`)
+    },
 
     async enrol(typed) {
       const token = typed.trim()

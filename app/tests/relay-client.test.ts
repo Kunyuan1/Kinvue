@@ -14,6 +14,7 @@ import {
   type DeviceSigner,
   publicKeys,
   signCard,
+  signVoidCard,
   signEnding,
   signRequest,
 } from '../main/envelope-seal'
@@ -45,6 +46,7 @@ const signerOf = (keys: DeviceSecrets): DeviceSigner => ({
   sign: (request) => signRequest(keys, request),
   signEnding: (viewer) => signEnding(keys, viewer),
   signCard: (c) => signCard(keys, c),
+  signVoidCard: (c) => signVoidCard(keys, c),
 })
 
 const TOKEN = 'abcdefghijklmnopqrstuv'
