@@ -116,16 +116,13 @@ jobs:
   android-emulator:
     needs: android-changed
     if: needs.android-changed.outputs.run == 'true'
-    name: Caregiver app on an emulator (Android ${{ matrix.api }}) ${{ matrix.try }}
+    name: Caregiver app on an emulator (Android ${{ matrix.api }})
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        api: ['37.0']
-        try: ['1', '2', '3', '4', '5', '6', '7', '8', '9', '10', '11', '12', '13', '14', 'wide-1', 'wide-2', 'wide-3', 'wide-old-1', 'wide-old-2']
-        include:
-          - { api: '30', try: '1' }
+        api: ['30', '37.0']
     env:
       ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
     steps:
@@ -141,18 +138,6 @@ jobs:
           cache: gradle
       - run: npm ci
       - run: npm run build -w caregiver
-      # TEMPORARY (KV-334), not to be merged: the moment between locking and leaving made 400 ms,
-      # with the test as it is now and as it was.
-      - if: startsWith(matrix.try, 'wide')
-        working-directory: caregiver/android/app/src
-        run: |
-          sed -i 's/^        moveTaskToBack(true);$/        SystemClock.sleep(400);\n&/' main/java/app/kinvue/caregiver/MainActivity.java
-          grep -A1 'SystemClock.sleep(400)' main/java/app/kinvue/caregiver/MainActivity.java
-      - if: startsWith(matrix.try, 'wide-old')
-        working-directory: caregiver/android/app/src/androidTest/java/app/kinvue/caregiver
-        run: |
-          sed -i '/It locks a moment before it leaves/,/the app is behind/d' PageTest.java
-          sed -n '/leavesOnBackThough/,/^    }/p' PageTest.java
       - run: ./gradlew --no-daemon assembleDebug assembleDebugAndroidTest
         working-directory: caregiver/android
       # The runner has the hardware for it, and leaves it to root.
