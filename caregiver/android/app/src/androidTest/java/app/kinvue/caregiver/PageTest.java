@@ -82,9 +82,29 @@ public class PageTest {
         untilThePageTakesItselfToBe("hidden");
     }
 
+    @Test
+    public void staysHiddenWhenUnlockedBehindAnotherAppUntilItIsComeBackTo() throws Exception {
+        Phone.unlock();
+        untilThePageTakesItselfToBe("visible");
+        Phone.press("KEYCODE_HOME");
+        Phone.until("the app is put away", () -> Phone.putAway);
+        // As a prompt left behind over the home screen would, answered there (KV-334).
+        Phone.onScreen(() -> {
+            Phone.app().lock.lock();
+            Phone.app().lock.opened();
+            return null;
+        });
+        SystemClock.sleep(1000);
+        untilThePageTakesItselfToBe("hidden");
+        Phone.openTheApp();
+        untilThePageTakesItselfToBe("visible");
+        isOpenInFront();
+    }
+
+    /** What went on is asked of the phone only to say why not, which takes it a moment. */
     private static void isOpenInFront() throws Exception {
-        assertTrue("locked; " + Phone.went(), Phone.app().lock.isOpen());
-        assertTrue("behind; " + Phone.went(), Phone.inFront);
+        if (!Phone.app().lock.isOpen()) throw new AssertionError("locked; " + Phone.went());
+        if (!Phone.inFront) throw new AssertionError("behind; " + Phone.went());
     }
 
     @Test

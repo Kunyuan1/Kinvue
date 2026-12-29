@@ -20,7 +20,11 @@ public class MainActivity extends BridgeActivity {
     /** The app's, not this screen's: turning the phone or coming back can draw another screen. */
     private AppLock lock;
     private final Question question = new Question();
+    /** Takes down the unlock last put up. */
+    private CancellationSignal prompt = new CancellationSignal();
     private View cover;
+    /** Between onStart and onStop. The lifecycle's own word for it comes only after onStart. */
+    private boolean inSight = false;
 
     /** False when the page had somewhere of its own to go back to, and went (`screens/back.ts`). */
     private static final String BACK = "window.dispatchEvent(new Event('kinvue:back', { cancelable: true }))";
@@ -74,18 +78,31 @@ public class MainActivity extends BridgeActivity {
      * stay covered with nothing asked (KV-329).
      */
     private void changed() {
-        if (!lock.isOpen()) question.left();
+        if (!lock.isOpen()) left();
         draw();
     }
 
     private void leave() {
         lock.lock();
+        question.sentAway();
         moveTaskToBack(true);
+    }
+
+    /**
+     * Opened again as Back sends it away, it asks for the unlock and is then put behind, with the
+     * question left over the home screen: whoever answered it there could not see what for.
+     */
+    private void left() {
+        if (!question.left()) return;
+        prompt.cancel();
+        // Not left to be heard back from Android, which can be after it is come back to.
+        question.takenDown(true);
     }
 
     @Override
     public void onStart() {
         super.onStart();
+        inSight = true;
         lock.returned(SystemClock.elapsedRealtime());
         draw();
     }
@@ -99,8 +116,9 @@ public class MainActivity extends BridgeActivity {
     @Override
     public void onStop() {
         super.onStop();
+        inSight = false;
         lock.left(SystemClock.elapsedRealtime());
-        question.left();
+        left();
     }
 
     @Override
@@ -115,7 +133,8 @@ public class MainActivity extends BridgeActivity {
      * it: one only taken out of sight took itself to be seen, and went on asking (KV-329). That
      * stops nothing under way. It is not loaded afresh: the key to what is kept is not tied to the
      * unlock, so whoever could read this page's memory could open the files too, and somebody
-     * typing would lose it to a dark screen for nothing (review of #328).
+     * typing would lose it to a dark screen for nothing (review of #328). Unlocked behind another
+     * app it stays paused until it is come back to: it is not seen there either (KV-334).
      */
     private void draw() {
         boolean open = lock.isOpen();
@@ -123,7 +142,7 @@ public class MainActivity extends BridgeActivity {
         if (bridge == null) return;
         WebView page = bridge.getWebView();
         page.setVisibility(open ? View.VISIBLE : View.INVISIBLE);
-        if (open) page.onResume();
+        if (open && inSight) page.onResume();
         else page.onPause();
     }
 
@@ -135,6 +154,8 @@ public class MainActivity extends BridgeActivity {
         }
         say(R.string.locked_why);
         question.putUp();
+        CancellationSignal down = new CancellationSignal();
+        prompt = down;
         new BiometricPrompt.Builder(this)
             .setTitle(getString(R.string.locked_title))
             .setSubtitle(getString(R.string.locked_why))
@@ -142,15 +163,17 @@ public class MainActivity extends BridgeActivity {
             // better is asked for its PIN.
             .setAllowedAuthenticators(Authenticators.BIOMETRIC_STRONG | Authenticators.DEVICE_CREDENTIAL)
             .build()
-            .authenticate(new CancellationSignal(), getMainExecutor(), new BiometricPrompt.AuthenticationCallback() {
+            .authenticate(down, getMainExecutor(), new BiometricPrompt.AuthenticationCallback() {
                 @Override
                 public void onAuthenticationSucceeded(BiometricPrompt.AuthenticationResult result) {
+                    if (down.isCanceled()) return;
                     question.takenDown(false);
-                    lock.opened(SystemClock.elapsedRealtime());
+                    lock.opened();
                 }
 
                 @Override
                 public void onAuthenticationError(int code, CharSequence why) {
+                    if (down.isCanceled()) return;
                     boolean byThePhone = code == BiometricPrompt.BIOMETRIC_ERROR_CANCELED;
                     question.takenDown(byThePhone);
                     boolean theirs = code == BiometricPrompt.BIOMETRIC_ERROR_USER_CANCELED;

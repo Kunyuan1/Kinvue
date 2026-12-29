@@ -3165,11 +3165,11 @@ client and its screens, in `caregiver/shell/` (the page) and `caregiver/android/
   (review of #328). It locks when the app starts and on coming back after more than a minute in
   another app, because a pairing's code is read out over a call on this same phone. It locks at
   once when the screen goes dark, when Back leaves the app, and when the app is opened from the
-  start though it had gone on running (reviews of #328). An unlock given while the app is behind
-  another counts as leaving then, and has the same minute (KV-334). While it is locked the page is
-  covered and out of sight, so a screen reader does not find it, and paused, which is how it knows
-  it is hidden and asks the relay for nothing (KV-329), and **what it asks to read from the phone
-  waits**.
+  start though it had gone on running (reviews of #328). The minute is counted from when the app was
+  left, and an unlock given while it is behind another neither ends that nor starts it again
+  (KV-334). While it is locked the page is covered and out of sight, so a screen reader does not
+  find it, and paused, which is how it knows it is hidden and asks the relay for nothing (KV-329),
+  and stays so until the app is come back to; and **what it asks to read from the phone waits**.
   Writes, removals and requests do not, so a change to what is kept that had read it before the lock
   closed is finished, and one that had not waits. On a phone with no screen lock the app does not
   open, and says to set one.
@@ -3240,7 +3240,12 @@ page nothing; pausing it does, and stops nothing under way. And the app opened a
 Back stayed covered and did not ask for the unlock, since Android had not yet put it away. **An app
 could be unlocked behind another, and then stay open with no limit** (KV-334). Android takes the PIN
 prompt down when the app is left, but one put up in the same moment stayed, over the home screen, and
-took the PIN there; the lock had taken any unlock to mean that nobody had left.
+took the PIN there; the lock had taken any unlock to mean that nobody had left. The app now takes its
+own prompt down once it is behind, when it was Back that sent it there. Not whenever it is put away:
+at 11 and 17 the prompt never puts it away, in some sixty unlocks here, but on a phone whose maker
+asks for the PIN on a screen of its own that would take the question from under whoever was answering
+it, every time, and the app would never open. Left another way, a prompt that stays has only what is
+left of the minute (review of #335).
 
 *Not seen:* a phone, rather than an emulator; a fingerprint or a face, since only the PIN is given;
 a screen reader; the **release** build opening, since only that one is shrunk, and the tests run

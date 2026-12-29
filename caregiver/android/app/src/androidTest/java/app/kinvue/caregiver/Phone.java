@@ -63,10 +63,14 @@ final class Phone {
                 return new String(all.toByteArray(), StandardCharsets.UTF_8);
             }
         });
-        new Thread(read).start();
+        Thread reader = new Thread(read, "shell: " + command);
+        reader.setDaemon(true);
+        reader.start();
         try {
             return read.get(60, TimeUnit.SECONDS);
         } catch (TimeoutException e) {
+            read.cancel(true);
+            said.close();
             throw new AssertionError("never ended: " + command + "; at " + SystemClock.elapsedRealtime() + WENT);
         }
     }
@@ -134,10 +138,15 @@ final class Phone {
     /**
      * Asked once, as its screen came on, a busy phone did not: the PIN went to the lock screen, where
      * Enter opened the power menu, and the next one there the emergency dialer, which was then typed
-     * into until the end (KV-334). So whatever else is in front is left, and it is asked each time.
+     * into until the end (KV-334). So those two are left when they are in front, by the names that
+     * Android 11 and 17 have for them, and it is asked each time. Nothing else is: with none in front
+     * yet, a Back could reach the app, which would leave, or what asks for the PIN, which would go
+     * (review of #335).
      */
     private static String askForThePhonesPin() throws Exception {
-        if (!focus().contains("NotificationShade")) press("KEYCODE_BACK");
+        String focus = focus();
+        boolean inTheWay = focus.contains("ActionsDialog") || focus.contains("GlobalActions") || focus.contains("EmergencyDialer");
+        if (inTheWay) press("KEYCODE_BACK");
         return shell("wm dismiss-keyguard");
     }
 
@@ -194,7 +203,7 @@ final class Phone {
         until("the phone asks for the PIN", Phone::isAsking);
         typePinUntil("the app is open", () -> app().lock.isOpen(), () -> "");
         // The prompt goes a moment before the app is given the keys, and a Back in between is lost.
-        until("the app is given the keys", () -> onScreen(() -> screen.hasWindowFocus()));
+        until("the app is given the keys", () -> screen != null && onScreen(() -> screen.hasWindowFocus()));
     }
 
     /** What {@code look} sees, on the thread the screen is drawn on. */
