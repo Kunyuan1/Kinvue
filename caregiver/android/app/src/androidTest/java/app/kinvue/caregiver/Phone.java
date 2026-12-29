@@ -125,11 +125,20 @@ final class Phone {
             until("the phone locks", Phone::locked);
         }
         press("KEYCODE_WAKEUP");
-        shell("wm dismiss-keyguard");
         SystemClock.sleep(500);
         WENT.append(" awake,locked=").append(locked());
-        typePinUntil("the phone is unlocked", () -> !locked());
+        typePinUntil("the phone is unlocked", () -> !locked(), Phone::askForThePhonesPin);
         until("nothing is over the screen", () -> !focus().contains("NotificationShade"));
+    }
+
+    /**
+     * Asked once, as its screen came on, a busy phone did not: the PIN went to the lock screen, where
+     * Enter opened the power menu, and the next one there the emergency dialer, which was then typed
+     * into until the end (KV-334). So whatever else is in front is left, and it is asked each time.
+     */
+    private static String askForThePhonesPin() throws Exception {
+        if (!focus().contains("NotificationShade")) press("KEYCODE_BACK");
+        return shell("wm dismiss-keyguard");
     }
 
     private static boolean locked() {
@@ -141,9 +150,11 @@ final class Phone {
     }
 
     /** Again when it has to be: what asks for it is drawn a moment before it hears a key. */
-    private static void typePinUntil(String what, Callable<Boolean> so) throws Exception {
+    private static void typePinUntil(String what, Callable<Boolean> so, Callable<String> first) throws Exception {
         for (int i = 0; i < 4 && !so.call(); i++) {
+            first.call();
             SystemClock.sleep(1000);
+            if (so.call()) break;
             shell("input text " + PIN);
             press("KEYCODE_ENTER");
             for (int waited = 0; waited < 50 && !so.call(); waited++) SystemClock.sleep(100);
@@ -181,7 +192,7 @@ final class Phone {
 
     static void unlock() throws Exception {
         until("the phone asks for the PIN", Phone::isAsking);
-        typePinUntil("the app is open", () -> app().lock.isOpen());
+        typePinUntil("the app is open", () -> app().lock.isOpen(), () -> "");
         until("the prompt is gone", () -> !isAsking());
     }
 
