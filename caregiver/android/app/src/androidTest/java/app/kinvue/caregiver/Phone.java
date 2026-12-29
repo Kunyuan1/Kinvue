@@ -5,8 +5,10 @@ import static org.junit.Assert.assertFalse;
 import android.app.Activity;
 import android.app.Application;
 import android.app.Instrumentation;
+import android.app.KeyguardManager;
 import android.os.Bundle;
 import android.os.ParcelFileDescriptor;
+import android.os.PowerManager;
 import android.os.SystemClock;
 import android.view.View;
 import androidx.test.platform.app.InstrumentationRegistry;
@@ -76,7 +78,19 @@ final class Phone {
         screen = null;
     }
 
+    static void asleep() throws Exception {
+        press("KEYCODE_SLEEP");
+        until("the screen is dark", () -> !service(PowerManager.class).isInteractive());
+    }
+
+    /**
+     * Awake, and past the phone's own lock. A busy phone can put that up seconds after its screen
+     * went dark, over whatever was opened since, so a dark one is waited for until it has.
+     */
     static void awake() throws Exception {
+        if (!service(PowerManager.class).isInteractive() && service(KeyguardManager.class).isDeviceSecure()) {
+            until("the phone locks", Phone::locked);
+        }
         press("KEYCODE_WAKEUP");
         shell("wm dismiss-keyguard");
         SystemClock.sleep(500);
@@ -86,7 +100,11 @@ final class Phone {
     }
 
     private static boolean locked() {
-        return TEST.getTargetContext().getSystemService(android.app.KeyguardManager.class).isKeyguardLocked();
+        return service(KeyguardManager.class).isKeyguardLocked();
+    }
+
+    private static <T> T service(Class<T> of) {
+        return TEST.getTargetContext().getSystemService(of);
     }
 
     /** Again when it has to be: what asks for it is drawn a moment before it hears a key. */
@@ -100,10 +118,14 @@ final class Phone {
         until(what, so);
     }
 
-    /** Whether Android's prompt is what a key would go to. */
-    static boolean isAsking() throws IOException {
+    /**
+     * Whether Android's prompt is what a key would go to. Android says it is in front a moment
+     * before the app stops being given the keys, and a Back in between would leave the app.
+     */
+    static boolean isAsking() throws Exception {
         String focus = focus();
-        return focus.contains("BiometricPrompt") || focus.contains("ConfirmDevice") || focus.contains("ConfirmLock");
+        boolean front = focus.contains("BiometricPrompt") || focus.contains("ConfirmDevice") || focus.contains("ConfirmLock");
+        return front && (screen == null || !onScreen(() -> screen.hasWindowFocus()));
     }
 
     static String focus() throws IOException {
@@ -119,7 +141,7 @@ final class Phone {
         until("the phone asks", Phone::isAsking);
         for (int i = 0; i < 4 && isAsking(); i++) {
             press("KEYCODE_BACK");
-            SystemClock.sleep(1000);
+            for (int waited = 0; waited < 30 && isAsking(); waited++) SystemClock.sleep(100);
         }
         assertFalse("still asking", isAsking());
     }

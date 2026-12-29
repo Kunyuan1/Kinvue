@@ -22,8 +22,7 @@ public class LockTest {
     public static void setAPin() throws Exception {
         Phone.shell("locksettings set-pin " + Phone.PIN);
         // Locked and unlocked with it once, so what a phone does as one is first set is over.
-        Phone.press("KEYCODE_SLEEP");
-        SystemClock.sleep(1000);
+        Phone.asleep();
         Phone.awake();
     }
 
@@ -82,7 +81,7 @@ public class LockTest {
     @Test
     public void locksAsTheScreenGoesDark() throws Exception {
         Phone.unlock();
-        Phone.press("KEYCODE_SLEEP");
+        Phone.asleep();
         Phone.until("it is locked", () -> !lock.isOpen());
     }
 
@@ -92,7 +91,7 @@ public class LockTest {
         Phone.press("KEYCODE_HOME");
         Phone.until("the app is behind", () -> !Phone.inFront);
         assertTrue(lock.isOpen());
-        Phone.press("KEYCODE_SLEEP");
+        Phone.asleep();
         Phone.until("it is locked", () -> !lock.isOpen());
     }
 
