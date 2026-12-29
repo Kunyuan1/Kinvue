@@ -122,6 +122,22 @@ public class LockTest {
     }
 
     @Test
+    public void takesItsQuestionWithItWhenItSendsItselfAway() throws Exception {
+        Phone.until("the phone asks", Phone::isAsking);
+        // The prompt has the keys, so this is Back as the app hears it when the two cross (KV-334).
+        Phone.onScreen(() -> {
+            Phone.screen.getOnBackPressedDispatcher().onBackPressed();
+            return null;
+        });
+        Phone.until("the app is put away", () -> Phone.putAway);
+        Phone.until("nothing is asked over what is in front", () -> !Phone.isAsking());
+        assertFalse(lock.isOpen());
+        Phone.openTheApp();
+        Phone.unlock();
+        assertFalse(Phone.isCovered());
+    }
+
+    @Test
     public void uncoversAScreenDrawnAnewWhoeverWasAsked() throws Exception {
         Phone.refuse();
         MainActivity was = drawnAnew();

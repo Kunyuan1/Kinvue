@@ -83,6 +83,31 @@ public class PageTest {
     }
 
     @Test
+    public void staysHiddenWhenUnlockedBehindAnotherAppUntilItIsComeBackTo() throws Exception {
+        Phone.unlock();
+        untilThePageTakesItselfToBe("visible");
+        Phone.press("KEYCODE_HOME");
+        Phone.until("the app is put away", () -> Phone.putAway);
+        // As a prompt left behind over the home screen would, answered there (KV-334).
+        Phone.onScreen(() -> {
+            Phone.app().lock.lock();
+            Phone.app().lock.opened();
+            return null;
+        });
+        SystemClock.sleep(1000);
+        untilThePageTakesItselfToBe("hidden");
+        Phone.openTheApp();
+        untilThePageTakesItselfToBe("visible");
+        isOpenInFront();
+    }
+
+    /** What went on is asked of the phone only to say why not, which takes it a moment. */
+    private static void isOpenInFront() throws Exception {
+        if (!Phone.app().lock.isOpen()) throw new AssertionError("locked; " + Phone.went());
+        if (!Phone.inFront) throw new AssertionError("behind; " + Phone.went());
+    }
+
+    @Test
     public void leavesOnBackThoughThePageIsBusy() throws Exception {
         Phone.unlock();
         // As a full mailbox being opened would: nothing else is heard until it is done.
@@ -95,13 +120,15 @@ public class PageTest {
         Phone.until("it is locked", () -> !Phone.app().lock.isOpen());
         long took = SystemClock.elapsedRealtime() - pressed;
         assertTrue("after " + took + "ms", took < 9000);
+        // It locks a moment before it leaves, and opened again in between it would be sent behind
+        // then, as Back asked (KV-334).
+        Phone.until("the app is behind", () -> !Phone.inFront);
         // The page's own answer, when it comes, sends nobody away again.
         Phone.openTheApp();
         Phone.unlock();
         Phone.until("the page is done", () -> Phone.inPage("1").equals("1"));
         SystemClock.sleep(1000);
-        assertTrue(Phone.app().lock.isOpen());
-        assertTrue(Phone.inFront);
+        isOpenInFront();
     }
 
     @Test
@@ -114,8 +141,7 @@ public class PageTest {
         Phone.until("the form is shown", () -> words().contains("Start pairing"));
         Phone.press("KEYCODE_BACK");
         Phone.until("the list is back", () -> words().contains("does not follow anyone yet"));
-        assertTrue(Phone.app().lock.isOpen());
-        assertTrue(Phone.inFront);
+        isOpenInFront();
         Phone.press("KEYCODE_BACK");
         Phone.until("the app is behind", () -> !Phone.inFront);
         assertFalse(Phone.app().lock.isOpen());

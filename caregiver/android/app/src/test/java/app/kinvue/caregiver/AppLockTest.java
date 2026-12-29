@@ -58,10 +58,38 @@ public class AppLockTest {
 
     @Test
     public void isNotLockedByTheUnlocksOwnScreen() {
-        // The PIN is asked for by a screen over this one, however long it takes.
+        // Where the PIN is asked for by a screen over this one, which is told first of the two is
+        // Android's to choose.
         lock.left(0);
         lock.opened();
-        assertTrue(lock.returned(10 * GRACE));
+        assertTrue(lock.returned(GRACE));
+
+        lock.lock();
+        lock.left(200_000);
+        assertFalse(lock.returned(200_000 + 10 * GRACE));
+        lock.opened();
+        assertTrue(lock.returned(200_001 + 10 * GRACE));
+        assertTrue(lock.isOpen());
+    }
+
+    @Test
+    public void isAwayFromWhenItWasLeftThoughUnlockedBehindAnotherApp() {
+        lock.left(0);
+        lock.opened();
+        assertFalse(lock.returned(GRACE + 1));
+        // Unlocked again there, by a second prompt, it is no less long away.
+        lock.opened();
+        lock.left(500_000);
+        // Nor when another screen of the app's is put away after.
+        lock.left(500_000 + GRACE);
+        lock.opened();
+        assertFalse(lock.returned(500_001 + GRACE));
+        // And come back to in time, the next leaving is counted from itself.
+        lock.left(700_000);
+        lock.opened();
+        assertTrue(lock.returned(700_000 + GRACE));
+        lock.left(900_000);
+        assertTrue(lock.returned(900_000 + GRACE));
     }
 
     @Test
