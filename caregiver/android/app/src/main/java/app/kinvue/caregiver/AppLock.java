@@ -50,15 +50,16 @@ final class AppLock {
 
     /**
      * The phone's own unlock was given: whoever watches is told, when it had been locked, and what
-     * waited runs, in the order it was asked.
+     * waited runs, in the order it was asked. It is not coming back, and does not end the time away
+     * or start it afresh: it can be given with the app behind another (KV-334). Where the phone
+     * asks on a screen of its own, over this one, whoever takes longer than {@code graceMs} there
+     * is asked again.
      */
     void opened() {
         List<Given> now = new ArrayList<>();
         synchronized (this) {
             if (!open) now.addAll(watching);
             open = true;
-            // The unlock can be a screen of the system's, over this one. That was not leaving.
-            leftAt = HERE;
             now.addAll(waiting);
             waiting.clear();
         }

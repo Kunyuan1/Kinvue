@@ -67,6 +67,36 @@ public class QuestionTest {
     }
 
     @Test
+    public void isToBeTakenDownOnlyWhenTheAppItselfLeft() {
+        question.ask();
+        question.putUp();
+        // For the phone's own screen for the PIN, or by Home: it is not told which.
+        assertFalse(question.left());
+
+        question.sentAway();
+        assertTrue(question.left());
+        question.takenDown(true);
+        assertTrue(question.isDue());
+        // Once, and not the next time.
+        question.ask();
+        question.putUp();
+        assertFalse(question.left());
+
+        // Nothing was up to take down, and what is asked for on coming back is not that visit's.
+        question.takenDown(false);
+        question.sentAway();
+        assertFalse(question.left());
+        question.ask();
+        question.putUp();
+        assertFalse(question.left());
+        question.sentAway();
+        question.takenDown(true);
+        question.ask();
+        question.putUp();
+        assertFalse(question.left());
+    }
+
+    @Test
     public void isAskedAgainTheNextTimeItLocks() {
         question.ask();
         question.putUp();

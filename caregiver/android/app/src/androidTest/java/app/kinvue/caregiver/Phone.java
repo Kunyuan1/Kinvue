@@ -13,12 +13,13 @@ import android.os.SystemClock;
 import android.view.View;
 import androidx.test.platform.app.InstrumentationRegistry;
 import java.io.ByteArrayOutputStream;
-import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
@@ -35,29 +36,46 @@ final class Phone {
     static volatile boolean inFront;
     /** Whether Android has put it away, which can be a while after another is in front. */
     static volatile boolean putAway;
-    /** What the screen went through, for a test that fails to say. */
+    /** What the screen and the lock went through, for a test that fails to say. */
     private static final StringBuffer WENT = new StringBuffer();
 
     static {
         ((Application) TEST.getTargetContext().getApplicationContext()).registerActivityLifecycleCallbacks(new Watch());
+        AppLock lock = app().lock;
+        lock.watch(WENT, () -> WENT.append(lock.isOpen() ? " opened@" : " locked@").append(SystemClock.elapsedRealtime()));
     }
 
     static CaregiverApp app() {
         return CaregiverApp.of(TEST.getTargetContext());
     }
 
-    /** As `adb shell` would, without a shell to read quotes or pipes. */
-    static String shell(String command) throws IOException {
+    /**
+     * As `adb shell` would, without a shell to read quotes or pipes. One that never ends fails the
+     * test by name, and does not hold the whole run until CI stops it with nothing said (KV-334).
+     */
+    static String shell(String command) throws Exception {
         ParcelFileDescriptor said = TEST.getUiAutomation().executeShellCommand(command);
-        try (InputStream in = new ParcelFileDescriptor.AutoCloseInputStream(said)) {
-            ByteArrayOutputStream all = new ByteArrayOutputStream();
-            byte[] some = new byte[8192];
-            for (int n; (n = in.read(some)) != -1; ) all.write(some, 0, n);
-            return new String(all.toByteArray(), StandardCharsets.UTF_8);
+        FutureTask<String> read = new FutureTask<>(() -> {
+            try (InputStream in = new ParcelFileDescriptor.AutoCloseInputStream(said)) {
+                ByteArrayOutputStream all = new ByteArrayOutputStream();
+                byte[] some = new byte[8192];
+                for (int n; (n = in.read(some)) != -1; ) all.write(some, 0, n);
+                return new String(all.toByteArray(), StandardCharsets.UTF_8);
+            }
+        });
+        Thread reader = new Thread(read, "shell: " + command);
+        reader.setDaemon(true);
+        reader.start();
+        try {
+            return read.get(60, TimeUnit.SECONDS);
+        } catch (TimeoutException e) {
+            read.cancel(true);
+            said.close();
+            throw new AssertionError("never ended: " + command + "; at " + SystemClock.elapsedRealtime() + WENT);
         }
     }
 
-    static void press(String key) throws IOException {
+    static void press(String key) throws Exception {
         shell("input keyevent " + key);
     }
 
@@ -111,11 +129,25 @@ final class Phone {
             until("the phone locks", Phone::locked);
         }
         press("KEYCODE_WAKEUP");
-        shell("wm dismiss-keyguard");
         SystemClock.sleep(500);
         WENT.append(" awake,locked=").append(locked());
-        typePinUntil("the phone is unlocked", () -> !locked());
+        typePinUntil("the phone is unlocked", () -> !locked(), Phone::askForThePhonesPin);
         until("nothing is over the screen", () -> !focus().contains("NotificationShade"));
+    }
+
+    /**
+     * Asked once, as its screen came on, a busy phone did not: the PIN went to the lock screen, where
+     * Enter opened the power menu, and the next one there the emergency dialer, which was then typed
+     * into until the end (KV-334). So those two are left when they are in front, by the names that
+     * Android 11 and 17 have for them, and it is asked each time. Nothing else is: with none in front
+     * yet, a Back could reach the app, which would leave, or what asks for the PIN, which would go
+     * (review of #335).
+     */
+    private static String askForThePhonesPin() throws Exception {
+        String focus = focus();
+        boolean inTheWay = focus.contains("ActionsDialog") || focus.contains("GlobalActions") || focus.contains("EmergencyDialer");
+        if (inTheWay) press("KEYCODE_BACK");
+        return shell("wm dismiss-keyguard");
     }
 
     private static boolean locked() {
@@ -127,9 +159,11 @@ final class Phone {
     }
 
     /** Again when it has to be: what asks for it is drawn a moment before it hears a key. */
-    private static void typePinUntil(String what, Callable<Boolean> so) throws Exception {
+    private static void typePinUntil(String what, Callable<Boolean> so, Callable<String> first) throws Exception {
         for (int i = 0; i < 4 && !so.call(); i++) {
+            first.call();
             SystemClock.sleep(1000);
+            if (so.call()) break;
             shell("input text " + PIN);
             press("KEYCODE_ENTER");
             for (int waited = 0; waited < 50 && !so.call(); waited++) SystemClock.sleep(100);
@@ -147,7 +181,7 @@ final class Phone {
         return front && (screen == null || !onScreen(() -> screen.hasWindowFocus()));
     }
 
-    static String focus() throws IOException {
+    static String focus() throws Exception {
         StringBuilder found = new StringBuilder();
         for (String line : shell("dumpsys window").split("\n")) {
             if (line.contains("mCurrentFocus")) found.append(line.trim()).append(' ');
@@ -167,8 +201,9 @@ final class Phone {
 
     static void unlock() throws Exception {
         until("the phone asks for the PIN", Phone::isAsking);
-        typePinUntil("the app is open", () -> app().lock.isOpen());
-        until("the prompt is gone", () -> !isAsking());
+        typePinUntil("the app is open", () -> app().lock.isOpen(), () -> "");
+        // The prompt goes a moment before the app is given the keys, and a Back in between is lost.
+        until("the app is given the keys", () -> screen != null && onScreen(() -> screen.hasWindowFocus()));
     }
 
     /** What {@code look} sees, on the thread the screen is drawn on. */
@@ -209,10 +244,14 @@ final class Phone {
         return answer.get();
     }
 
+    static String went() throws Exception {
+        return focus() + "; at " + SystemClock.elapsedRealtime() + WENT;
+    }
+
     static void until(String what, Callable<Boolean> so) throws Exception {
         long end = SystemClock.elapsedRealtime() + 30_000;
         while (!so.call()) {
-            if (SystemClock.elapsedRealtime() > end) throw new AssertionError("never came: " + what + "; " + focus() + "; at " + SystemClock.elapsedRealtime() + WENT);
+            if (SystemClock.elapsedRealtime() > end) throw new AssertionError("never came: " + what + "; " + went());
             SystemClock.sleep(100);
         }
     }
