@@ -2,6 +2,7 @@ package app.kinvue.caregiver;
 
 import static org.junit.Assert.assertFalse;
 
+import android.accessibilityservice.AccessibilityService;
 import android.app.KeyguardManager;
 import androidx.test.platform.app.InstrumentationRegistry;
 import org.junit.Test;
@@ -17,7 +18,8 @@ public class RecoverTest {
             KeyguardManager guard = InstrumentationRegistry.getInstrumentation().getTargetContext().getSystemService(KeyguardManager.class);
             Phone.until("it locks", guard::isKeyguardLocked);
             Phone.press("KEYCODE_WAKEUP");
-            Phone.shell("input keyevent --longpress KEYCODE_POWER");
+            Phone.until("the lock screen is up", () -> Phone.focus().contains("NotificationShade"));
+            InstrumentationRegistry.getInstrumentation().getUiAutomation().performGlobalAction(AccessibilityService.GLOBAL_ACTION_POWER_DIALOG);
             Phone.until("the power menu is up", () -> Phone.focus().contains("GlobalActions"));
             Phone.awake();
             assertFalse(Phone.went(), guard.isKeyguardLocked());
