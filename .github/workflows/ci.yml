@@ -144,6 +144,58 @@ jobs:
       - run: sudo chmod 666 /dev/kvm
       - run: caregiver/android/emulator.sh ${{ matrix.api }}
 
+  # TEMPORARY (KV-334), not to be merged: built once, and run many times over.
+  hunt-build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 21
+          cache: gradle
+      - run: npm ci
+      - run: npm run build -w caregiver
+      - run: |
+          keep() { mkdir -p "$1/debug" "$1/androidTest/debug"; cp app/build/outputs/apk/debug/app-debug.apk "$1/debug/"; cp app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk "$1/androidTest/debug/"; }
+          ./gradlew --no-daemon assembleDebug assembleDebugAndroidTest
+          keep /tmp/apk/plain
+          sed -i 's/^        moveTaskToBack(true);$/        SystemClock.sleep(400);\n&/' app/src/main/java/app/kinvue/caregiver/MainActivity.java
+          grep -A1 'SystemClock.sleep(400)' app/src/main/java/app/kinvue/caregiver/MainActivity.java
+          ./gradlew --no-daemon assembleDebug assembleDebugAndroidTest
+          keep /tmp/apk/wide
+        working-directory: caregiver/android
+      - uses: actions/upload-artifact@v4
+        with:
+          name: apk
+          path: /tmp/apk
+  hunt:
+    needs: hunt-build
+    name: hunt ${{ matrix.kind }} ${{ matrix.try }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        kind: [plain, wide]
+        try: [1, 2, 3, 4, 5, 6, 7, 8]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v4
+        with:
+          name: apk
+          path: /tmp/apk
+      - run: mkdir -p caregiver/android/app/build/outputs && cp -r /tmp/apk/${{ matrix.kind }} caregiver/android/app/build/outputs/apk
+      - run: sudo chmod 666 /dev/kvm
+      - run: bash caregiver/android/hunt.sh 37.0
+
   # Every other job skips the Electron binary, so a green check on an Electron or
   # SDK bump proved nothing about the app starting (KV-127). This one boots the
   # real binary and loads the SDK's native runtime in it, only when the lockfile
