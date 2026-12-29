@@ -13,12 +13,13 @@ import android.os.SystemClock;
 import android.view.View;
 import androidx.test.platform.app.InstrumentationRegistry;
 import java.io.ByteArrayOutputStream;
-import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
@@ -48,18 +49,29 @@ final class Phone {
         return CaregiverApp.of(TEST.getTargetContext());
     }
 
-    /** As `adb shell` would, without a shell to read quotes or pipes. */
-    static String shell(String command) throws IOException {
+    /**
+     * As `adb shell` would, without a shell to read quotes or pipes. One that never ends fails the
+     * test by name, and does not hold the whole run until CI stops it with nothing said (KV-334).
+     */
+    static String shell(String command) throws Exception {
         ParcelFileDescriptor said = TEST.getUiAutomation().executeShellCommand(command);
-        try (InputStream in = new ParcelFileDescriptor.AutoCloseInputStream(said)) {
-            ByteArrayOutputStream all = new ByteArrayOutputStream();
-            byte[] some = new byte[8192];
-            for (int n; (n = in.read(some)) != -1; ) all.write(some, 0, n);
-            return new String(all.toByteArray(), StandardCharsets.UTF_8);
+        FutureTask<String> read = new FutureTask<>(() -> {
+            try (InputStream in = new ParcelFileDescriptor.AutoCloseInputStream(said)) {
+                ByteArrayOutputStream all = new ByteArrayOutputStream();
+                byte[] some = new byte[8192];
+                for (int n; (n = in.read(some)) != -1; ) all.write(some, 0, n);
+                return new String(all.toByteArray(), StandardCharsets.UTF_8);
+            }
+        });
+        new Thread(read).start();
+        try {
+            return read.get(60, TimeUnit.SECONDS);
+        } catch (TimeoutException e) {
+            throw new AssertionError("never ended: " + command + "; at " + SystemClock.elapsedRealtime() + WENT);
         }
     }
 
-    static void press(String key) throws IOException {
+    static void press(String key) throws Exception {
         shell("input keyevent " + key);
     }
 
@@ -149,7 +161,7 @@ final class Phone {
         return front && (screen == null || !onScreen(() -> screen.hasWindowFocus()));
     }
 
-    static String focus() throws IOException {
+    static String focus() throws Exception {
         StringBuilder found = new StringBuilder();
         for (String line : shell("dumpsys window").split("\n")) {
             if (line.contains("mCurrentFocus")) found.append(line.trim()).append(' ');
@@ -211,7 +223,7 @@ final class Phone {
         return answer.get();
     }
 
-    static String went() throws IOException {
+    static String went() throws Exception {
         return focus() + "; at " + SystemClock.elapsedRealtime() + WENT;
     }
 
