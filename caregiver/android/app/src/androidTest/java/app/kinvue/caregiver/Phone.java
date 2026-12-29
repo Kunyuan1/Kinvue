@@ -78,6 +78,25 @@ final class Phone {
         screen = null;
     }
 
+    /**
+     * On an emulator with a PIN of its own these are refused, and every wait after would only time
+     * out, saying nothing of why (review of #331).
+     */
+    static void setPin() throws Exception {
+        if (isSecure()) clearPin();
+        String said = shell("locksettings set-pin " + PIN);
+        until("a PIN is set; `locksettings` said: " + said, Phone::isSecure);
+    }
+
+    static void clearPin() throws Exception {
+        String said = shell("locksettings clear --old " + PIN);
+        until("the phone has no screen lock; `locksettings` said: " + said, () -> !isSecure());
+    }
+
+    private static boolean isSecure() {
+        return service(KeyguardManager.class).isDeviceSecure();
+    }
+
     static void asleep() throws Exception {
         press("KEYCODE_SLEEP");
         until("the screen is dark", () -> !service(PowerManager.class).isInteractive());
@@ -88,7 +107,7 @@ final class Phone {
      * went dark, over whatever was opened since, so a dark one is waited for until it has.
      */
     static void awake() throws Exception {
-        if (!service(PowerManager.class).isInteractive() && service(KeyguardManager.class).isDeviceSecure()) {
+        if (!service(PowerManager.class).isInteractive() && isSecure()) {
             until("the phone locks", Phone::locked);
         }
         press("KEYCODE_WAKEUP");

@@ -24,6 +24,8 @@ public class MainActivity extends BridgeActivity {
 
     /** False when the page had somewhere of its own to go back to, and went (`screens/back.ts`). */
     private static final String BACK = "window.dispatchEvent(new Event('kinvue:back', { cancelable: true }))";
+    /** Longer than a page with nothing else to do takes, and too short to hand a phone over in. */
+    private static final long BACK_WAIT_MS = 500;
 
     @Override
     protected void onCreate(Bundle state) {
@@ -58,9 +60,9 @@ public class MainActivity extends BridgeActivity {
                         leave();
                         return;
                     }
-                    bridge.getWebView().evaluateJavascript(BACK, (untaken) -> {
-                        if (!"false".equals(untaken)) leave();
-                    });
+                    Asked asked = new Asked(MainActivity.this::leave);
+                    bridge.getWebView().evaluateJavascript(BACK, asked::answered);
+                    cover.postDelayed(asked::waitedLongEnough, BACK_WAIT_MS);
                 }
             }
         );

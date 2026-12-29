@@ -3,6 +3,7 @@ package app.kinvue.caregiver;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
+import android.os.SystemClock;
 import android.webkit.WebView;
 import org.junit.After;
 import org.junit.AfterClass;
@@ -79,6 +80,28 @@ public class PageTest {
             return null;
         });
         untilThePageTakesItselfToBe("hidden");
+    }
+
+    @Test
+    public void leavesOnBackThoughThePageIsBusy() throws Exception {
+        Phone.unlock();
+        // As a full mailbox being opened would: nothing else is heard until it is done.
+        Phone.onScreen(() -> {
+            Phone.screen.getBridge().getWebView().evaluateJavascript("{ const end = Date.now() + 12000; while (Date.now() < end); }", null);
+            return null;
+        });
+        long pressed = SystemClock.elapsedRealtime();
+        Phone.press("KEYCODE_BACK");
+        Phone.until("it is locked", () -> !Phone.app().lock.isOpen());
+        long took = SystemClock.elapsedRealtime() - pressed;
+        assertTrue("after " + took + "ms", took < 9000);
+        // The page's own answer, when it comes, sends nobody away again.
+        Phone.openTheApp();
+        Phone.unlock();
+        Phone.until("the page is done", () -> Phone.inPage("1").equals("1"));
+        SystemClock.sleep(1000);
+        assertTrue(Phone.app().lock.isOpen());
+        assertTrue(Phone.inFront);
     }
 
     @Test

@@ -20,7 +20,7 @@ public class LockTest {
 
     @BeforeClass
     public static void setAPin() throws Exception {
-        Phone.shell("locksettings set-pin " + Phone.PIN);
+        Phone.setPin();
         // Locked and unlocked with it once, so what a phone does as one is first set is over.
         Phone.asleep();
         Phone.awake();
@@ -28,7 +28,7 @@ public class LockTest {
 
     @AfterClass
     public static void takeItOff() throws Exception {
-        Phone.shell("locksettings clear --old " + Phone.PIN);
+        Phone.clearPin();
     }
 
     @Before

@@ -3,7 +3,7 @@ import { CARD_BOX } from '@kinvue/ui/boxes'
 import SectionBoundary from '@kinvue/ui/SectionBoundary'
 import type { PairingState } from '../pairing'
 import type { CaregiverClient, ShareListed } from '../phone'
-import { useBack } from './back'
+import BackButton from './BackButton'
 import Followed, { headingOf } from './Followed'
 import History from './History'
 import Pair from './Pair'
@@ -73,11 +73,6 @@ export default function App({
   }
 
   const viewed = shares?.find((s) => s.id === viewing)
-  const toList = useCallback((): void => {
-    setLeft(viewing)
-    setViewing(null)
-  }, [viewing])
-  useBack(pairing === null && viewed !== undefined ? toList : null)
 
   if (pairing !== null) {
     return (
@@ -95,9 +90,15 @@ export default function App({
     return (
       <main className="mx-auto max-w-xl px-5 py-8">
         {/* Outside the boundary: a history that cannot be drawn still has a way back. */}
-        <button type="button" onClick={toList} className={`mb-6 ${BUTTON}`}>
+        <BackButton
+          onClick={() => {
+            setLeft(viewed.id)
+            setViewing(null)
+          }}
+          className="mb-6"
+        >
           Back to the latest check-ins
-        </button>
+        </BackButton>
         <SectionBoundary
           // Another person's is another screen: nothing drawn of one is left for the next.
           key={viewed.id}

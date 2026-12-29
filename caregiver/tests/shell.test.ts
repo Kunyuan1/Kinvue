@@ -116,9 +116,12 @@ describe('the native half is ours, Capacitor’s and Google’s (KV-327)', () =>
       '"androidx.appcompat:appcompat:${rootProject.ext.androidxAppCompatVersion}"',
       '"junit:junit:${rootProject.ext.junitVersion}"',
       "'androidx.test:runner:1.7.0'",
+      '"junit:junit:${rootProject.ext.junitVersion}"',
     ])
     // Its tests' alone, which are an app of their own (KV-329).
-    expect(gradle).toContain("androidTestImplementation 'androidx.test:runner:1.7.0'")
+    expect(all(gradle, /androidTestImplementation (.+)/g)).toEqual([
+      "'androidx.test:runner:1.7.0'", '"junit:junit:${rootProject.ext.junitVersion}"',
+    ])
     expect(all(code(`${ANDROID}/settings.gradle`), /include '([^']+)'/g)).toEqual([':app', ':capacitor-android'])
     const root = code(`${ANDROID}/build.gradle`)
     expect(all(root, /classpath '([^']+)'/g)).toEqual(['com.android.tools.build:gradle:9.4.1'])

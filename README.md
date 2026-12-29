@@ -1032,7 +1032,8 @@ a push to it (KV-54).
 - **CI** (`.github/workflows/ci.yml`) runs on every PR: lint, typecheck, test, build,
   and the caregiver's Android app compiled, its Java tested, and what it asks for and lets
   in compared with `caregiver/android/app/merged.txt` (KV-327). The app also runs on two
-  emulators, Android 11 and 17, with its tests beside it (KV-329).
+  emulators, Android 11 and 17, with its tests beside it (KV-329): on main always, and on a PR that
+  changes `caregiver/`, Capacitor in the lockfile or the workflow (`caregiver/android/changed.sh`).
 - **Dependabot** (`.github/dependabot.yml`) opens dependency PRs — weekly for npm, with
   minor and patch bumps grouped into one. They are the one exception to the ticket,
   branch-naming and PR-title rules: no KV number and no `Closes` line. Major versions,
@@ -1048,9 +1049,11 @@ a push to it (KV-54).
   `caregiver/tests/shell.test.ts` fails when the new release builds with other versions than
   `caregiver/android/variables.gradle` and `caregiver/android/build.gradle` have, and
   Dependabot edits neither. Open a ticket, and in its PR bump both packages, copy the versions
-  from the new `@capacitor/android/capacitor/build.gradle`, read what else that test says has
-  changed, and try the app on a phone. Dependabot closes its own PR once main has the new
-  version. A green one is tried on a phone too, before it is merged.
+  from the new `@capacitor/android/capacitor/build.gradle`, move `androidx.test:runner` in
+  `caregiver/android/app/build.gradle` if it has a newer release, which nothing else does
+  (KV-329), read what else that test says has changed, and try the app on a phone. Dependabot
+  closes its own PR once main has the new version. A green one is tried on a phone too, before
+  it is merged.
 - **A green Dependabot PR has not been run.** Dependabot PRs skip the template's *Ran the
   app* box. CI launches Electron only when a PR moves it, the SDK or koffi beneath the SDK
   in the lockfile, in the *Electron or SDK bump boots* job (KV-127). That job lists what

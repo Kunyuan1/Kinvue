@@ -3167,17 +3167,25 @@ client and its screens, in `caregiver/shell/` (the page) and `caregiver/android/
   once when the screen goes dark, when Back leaves the app, and when the app is opened from the
   start though it had gone on running (reviews of #328). While it is locked the page is covered and
   out of sight, so a screen reader does not find it, and paused, which is how it knows it is hidden
-  and asks the relay for nothing (KV-329), and **what it asks to read from the phone waits**. Writes, removals and requests do not, so a change to what
-  is kept that had read it before the lock closed is finished, and one that had not waits. On a
-  phone with no screen lock the app does not open, and says to set one.
+  and asks the relay for nothing (KV-329), and **what it asks to read from the phone waits**.
+  Writes, removals and requests do not, so a change to what is kept that had read it before the lock
+  closed is finished, and one that had not waits. On a phone with no screen lock the app does not
+  open, and says to set one.
 - **Locking does not take back what the page has read.** It holds that, out of sight, until Android
   closes the app. Loading the page afresh each time was built and taken out (reviews of #328): the
   key to what is kept is not tied to the unlock (*Limits*), so whoever could read the page's memory
   could open the files as well, and it cost anybody typing what they had typed.
 - **Back is the page's first** (KV-329). From a person's history, or a form that has a way back, it
   goes to the list, as the button there does; from the list it locks the app and leaves. The phone
-  asks the page by an event the page may take, and an old webview's page takes nothing. A page
-  that has stopped answering cannot be left by Back, only by Home, which locks after the minute.
+  asks the page by an event the page may take, and an old webview's page takes nothing. A page that
+  has not answered in half a second, as one opening a full mailbox may not, is not waited for: the
+  app locks and leaves, and the answer is not heard after (review of #331). Which of the page's own
+  ways back it is belongs to the last one drawn, so one press never goes back twice.
+- **Back during a pairing locks as well**, and so does not do what Home does, which leaves a minute.
+  Whoever is handed the phone may be handed it then too. It costs an unlock on coming back, and not
+  the pairing: once the code shows, the check-in computer has this phone's half of it and waits out
+  the pairing's ten minutes. Before that the screen says to keep it open, and a phone locked there
+  long enough does have its pairing closed as stalled (KV-283).
 - **No screenshots, on any version** (review of #328). The app is blank in the list of recent apps,
   in a screenshot, in a recording and when the screen is cast. A picture goes where the phone's
   photos are backed up to, and stays there when the check-in it shows is deleted (T12), which the
@@ -3219,7 +3227,8 @@ in CI** (KV-329), at 11 and at 17, the oldest the app takes and the one it is bu
 - **The lock**: it opens on the PIN, typed into Android's own prompt, and stays open for a moment in
   another app. Back, the screen going dark, in front or behind, and a start from the beginning lock
   it. A refusal stays one until pressed or left, a screen drawn anew is uncovered by an unlock it
-  did not ask for, and a phone with no screen lock is told so, and asked once it has one.
+  did not ask for, and a phone with no screen lock is told so, and asked once it has one. A page
+  kept busy does not hold Back up.
 - **The page**, at 17: it is drawn under its own policy with Capacitor's script beside it, and reads
   what is kept once unlocked and not before. At 11, whose webview is too old, it says that instead.
 
