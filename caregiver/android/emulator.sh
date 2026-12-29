@@ -37,6 +37,7 @@ for scale in window_animation_scale transition_animation_scale animator_duration
 done
 $adb shell settings put system screen_off_timeout 1800000
 
+# Room for the whole run, so a test that fails early can still be read about at the end.
 $adb logcat -G 16M
 $adb install -r "$here/app/build/outputs/apk/debug/app-debug.apk"
 $adb install -r "$here/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk"
@@ -49,7 +50,7 @@ run() {
   $adb shell am instrument -w "$@" app.kinvue.caregiver.test/androidx.test.runner.AndroidJUnitRunner | tee "$log/run"
   if ! grep -qE '^OK \([1-9][0-9]* tests?\)' "$log/run"; then
     $adb logcat -d -t 400 '*:W' 'chromium:I' 'TestRunner:I'
-    $adb logcat -d -b events | grep -E 'wm_|input_focus|screen_toggled' | cut -c1-230 | sed 's/^/EV /' || true
+    $adb logcat -d -b events | grep -E 'wm_|input_focus|screen_toggled' | cut -c1-230 || true
     failed=1
   fi
 }
@@ -58,6 +59,4 @@ run -e notClass $kept
 run -e class "$kept#leaves"
 $adb shell am force-stop app.kinvue.caregiver
 run -e class "$kept#finds"
-lock=app.kinvue.caregiver.LockTest
-run -e class $lock; run -e class $lock
 exit $failed
