@@ -32,7 +32,8 @@ import { createSignedRequests, errorOf, type RelayAnswer, type RelayClient } fro
  *   and would be found out on that same day.
  * - **Used, it signs for everyone at once** and is not needed again: the relay holds the wait.
  *
- * Main process only, as the relay client is. No screen offers any of this yet.
+ * Main process only, as the relay client is. `sharing.ts` makes one and `card-window.ts` shows it
+ * (KV-340); nothing offers the use of one yet.
  */
 
 const sha256 = (text: string): Buffer => createHash('sha256').update(text, 'utf8').digest()

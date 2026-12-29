@@ -56,3 +56,34 @@ export interface SenderFrame {
 export function isTrustedSender(frame: SenderFrame | null, page: AppPage): boolean {
   return frame !== null && frame.isMainFrame && isAppUrl(frame.url, page)
 }
+
+/** A navigation about to happen, and the way to refuse it. */
+interface Navigation {
+  url: string
+  preventDefault(): void
+}
+
+/** What `keepToPage` listens on: any window's contents. */
+export interface Navigates {
+  on(event: 'will-navigate', listener: (details: Navigation) => void): unknown
+  on(event: 'will-frame-navigate', listener: (details: Navigation) => void): unknown
+  on(event: 'will-redirect', listener: (details: Navigation) => void): unknown
+}
+
+/**
+ * Refuses `contents` every navigation to anything but Kinvue's own page. A redirect is a
+ * navigation too, and so is a subframe's: `will-navigate` is the main frame's alone, and a
+ * subframe is the cheapest way to reach another page without disturbing it (review of #169).
+ *
+ * Nothing here goes anywhere on purpose. One window is pressed to on purpose: the recovery
+ * card's two buttons are links, read by `card-window.ts` at `will-frame-navigate` and refused
+ * there as well (KV-340). Any other refusal is something going wrong.
+ */
+export function keepToPage(contents: Navigates, page: AppPage): void {
+  const refuse = (details: Navigation): void => {
+    if (!isAppUrl(details.url, page)) details.preventDefault()
+  }
+  contents.on('will-navigate', refuse)
+  contents.on('will-frame-navigate', refuse)
+  contents.on('will-redirect', refuse)
+}

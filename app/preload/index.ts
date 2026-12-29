@@ -10,6 +10,8 @@ import type {
   AccessNow,
   ApprovalAsked,
   ApproveResult,
+  CardNow,
+  CardResult,
   CheckInDelivery,
   DeletedThere,
   OnPhones,
@@ -202,6 +204,16 @@ const api = {
    * the person first, in a window of its own.
    */
   forgetViewer: (shareId: string): Promise<ForgetResult> => ipcRenderer.invoke('sharing:forget', shareId),
+
+  /** Where the recovery card stands, asked of the relay (KV-340). Never its code. */
+  recoveryCard: (): Promise<CardNow> => ipcRenderer.invoke('sharing:card'),
+  /**
+   * Makes a recovery card, or finishes one the relay did not answer for: main asks the person
+   * first, and shows the card in a window of its own.
+   */
+  makeRecoveryCard: (): Promise<CardResult> => ipcRenderer.invoke('sharing:makeCard'),
+  /** Cancels a recovery card that was used, once the person says so to main. */
+  cancelRecoveryCard: (): Promise<CardResult> => ipcRenderer.invoke('sharing:cancelCard'),
 
   /**
    * Whether a check-in reached each viewer it is sent to (KV-304): their names and states,

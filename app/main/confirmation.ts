@@ -16,6 +16,9 @@
  * end one on its own could cut off the one viewer who might notice, #36's T2 harm done from
  * the page rather than at the device. Keeping sharing is its default, as refusing is.
  *
+ * **The recovery card is asked too** (KV-340): a page that could replace one, or cancel one in
+ * use, on its own could make the card in the person's hand void.
+ *
  * **Refusing is the default.** The dialog can open while the person is typing on the page;
  * an Enter meant for the page then refuses rather than agrees, and the same for Escape.
  *
@@ -60,6 +63,13 @@ export type Confirmation =
    * if it opens; `since`, the day the removal was confirmed, already named.
    */
   | { kind: 'forget'; viewer: string; relay: string | null; since: string }
+  /**
+   * A recovery card about to be made (KV-340), for the relay at `address`. `replacing`: there is
+   * one already, which stops working.
+   */
+  | { kind: 'card'; address: string; replacing: boolean }
+  /** A recovery card that was used, about to be cancelled: when it was used, when sharing ends. */
+  | { kind: 'card-cancel'; used: string; ends: string }
   /**
    * A SmartSpectra key, by its last four characters: the field it is typed in hides it.
    * `replacing`, the ending of the key in use now, if there is one (review of #297).
@@ -209,6 +219,35 @@ export function confirmationDialog(asked: Confirmation): ConfirmationDialog {
         ],
       )
     }
+    case 'card':
+      return dialog(
+        asked.replacing ? 'Make a new recovery card, in place of the one there is?' : 'Make a recovery card?',
+        'If this computer is lost, stolen or broken, the card can still stop everyone seeing ' +
+          `the check-ins shared from it, through the relay at:\n\n${asked.address}\n\n` +
+          'It is for the person whose check-ins these are to make, and to keep.\n\n' +
+          'It is shown once, in a window of its own, to print or copy onto paper. This computer ' +
+          'keeps no copy.' +
+          (asked.replacing
+            ? '\n\nThe card there is now stops working as soon as the new one is made.'
+            : ''),
+        [
+          [asked.replacing ? 'No, keep the one there is' : "Don't make one", 'no'],
+          ['Make the card', 'yes'],
+        ],
+      )
+    case 'card-cancel':
+      return dialog(
+        'Cancel this, and go on sharing?',
+        `A recovery card was used on ${asked.used}. Sharing ends for everyone on ${asked.ends}, ` +
+          'unless it is cancelled.\n\n' +
+          'Cancelling lets everyone who has access keep it, and tells them so. The card that was ' +
+          'used stops working for good, so a new one has to be made.\n\n' +
+          'It is for the person whose check-ins these are to cancel, if they want to go on sharing.',
+        [
+          ['No, let sharing end', 'no'],
+          ['Cancel it, go on sharing', 'yes'],
+        ],
+      )
     case 'key':
       return dialog(
         'Keep this SmartSpectra key?',
@@ -237,6 +276,8 @@ const WHAT: Record<Confirmation['kind'], string> = {
   viewer: 'Nobody was given access',
   removal: 'Nobody was removed',
   forget: 'Nobody was taken off the list',
+  card: 'No card was made',
+  'card-cancel': 'Nothing was cancelled, so sharing still ends',
   key: 'The key was not kept',
 }
 

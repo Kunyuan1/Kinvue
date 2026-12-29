@@ -36,7 +36,7 @@ const SETUP_HEADING = /^Before the (first|next) reading$/
 import { failureTag } from '@kinvue/core/capture/failure'
 import type { CameraAccess } from '../shared/camera-access'
 import type { KeyStatus, SetKeyResult } from '../shared/api-key'
-import type { AccessNow, CheckInDelivery, DeletedThere, OnPhones, SharingStatus } from '../shared/sharing'
+import type { AccessNow, CardNow, CheckInDelivery, DeletedThere, OnPhones, SharingStatus } from '../shared/sharing'
 
 /**
  * A card, or the chart, that can be made to throw while drawing (KV-163).
@@ -181,6 +181,7 @@ let setApiKey: ReturnType<typeof vi.fn<(key: string) => Promise<SetKeyResult>>>
 let openKeyRegistration: ReturnType<typeof vi.fn<() => Promise<void>>>
 let forgetApiKey: ReturnType<typeof vi.fn<() => Promise<KeyStatus>>>
 let listPeople: ReturnType<typeof vi.fn<() => Promise<PeopleNow>>>
+let recoveryCard: ReturnType<typeof vi.fn<() => Promise<CardNow>>>
 let sharingStatus: ReturnType<typeof vi.fn<() => Promise<SharingStatus>>>
 let deletedThere: ReturnType<typeof vi.fn<(personId: string) => Promise<DeletedThere>>>
 let onPhones: ReturnType<typeof vi.fn<(personId: string, which: Removal) => Promise<OnPhones>>>
@@ -221,6 +222,7 @@ beforeEach(() => {
   sharingStatus = vi.fn<() => Promise<SharingStatus>>(() =>
     Promise.resolve({ step: 'not-offered', why: 'not-yet', words: 'Sharing is not offered yet.' }),
   )
+  recoveryCard = vi.fn<() => Promise<CardNow>>(() => Promise.resolve({ step: 'not-set-up' }))
   // Sent to nobody unless a test says otherwise (KV-304).
   deletedThere = vi.fn(() => Promise.resolve({ known: true, deletions: 0, viewers: [] }))
   onPhones = vi.fn(() => Promise.resolve({ known: true, names: [] }))
@@ -231,6 +233,7 @@ beforeEach(() => {
     configurable: true,
     value: {
       sharingStatus,
+      recoveryCard,
       // Read whatever the step since KV-300's review: someone can be removed in any.
       sharingAccess: () => Promise.resolve({ known: true, viewers: [], offers: [] }),
       sharingFetched: () => Promise.resolve({ known: true, readAt: 0, viewers: [] }),
@@ -3250,6 +3253,33 @@ describe('sharing on the dashboard (KV-298)', () => {
     expect(after(sharing, key)).toBe(true)
     expect(await screen.findByText('Sharing is not offered yet.')).toBeTruthy()
     expect(sharingStatus).toHaveBeenCalled()
+  })
+})
+
+describe('a recovery card that was used (KV-340)', () => {
+  it('is said at the top whoever is shown, and what cancelling came to where it is heard', async () => {
+    const ANN = { id: 'p-ann', name: 'Ann' }
+    listPeople.mockResolvedValue({ people: [ANN], demo: false, checkedIn: true })
+    listSessions.mockResolvedValue(history(3).map((r) => ({ ...r, personId: ANN.id })))
+    recoveryCard.mockResolvedValueOnce({ step: 'used', at: Date.now(), endsAt: Date.now() + 72 * 3_600_000 })
+    recoveryCard.mockResolvedValue({ step: 'none', unfinished: null })
+    const cancelRecoveryCard = vi.fn(() => Promise.resolve({ ok: true, words: 'Cancelled. Sharing goes on.' }))
+    Object.assign(window.kinvue, { cancelRecoveryCard })
+    render(<App />)
+    const heading = await screen.findByRole('heading', { level: 1, name: 'Ann’s check-ins' })
+    const used = await screen.findByRole('region', { name: 'A recovery card was used' })
+    expect(used.textContent).toMatch(/^A recovery card was used on/)
+    const sharing = await screen.findByRole('region', { name: 'Sharing check-ins' })
+    // Worth a look, not an alarm (review of #341).
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(used.compareDocumentPosition(sharing) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0)
+    fireEvent.click(within(used).getByRole('button', { name: 'Cancel, and go on sharing…' }))
+    const said = await screen.findByText('Cancelled. Sharing goes on.')
+    expect(said.closest('[role="status"]')).not.toBeNull()
+    await vi.waitFor(() =>
+      expect(screen.queryByRole('region', { name: 'A recovery card was used' })).toBeNull(),
+    )
+    expect(document.activeElement).toBe(heading)
   })
 })
 

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { useCallback, useState } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import type { SessionRecord } from '@kinvue/core/session/types'
 import { shareSetStart } from '@kinvue/core/share'
 import { session } from '../../core/tests/helpers'
@@ -9,17 +9,21 @@ import SharingSettings, {
   grouped,
   POLL_MS,
 } from '@renderer/components/SharingSettings'
+import { CARD_ASK_MS, CARD_RETRY_MS, CardUsed, useRecoveryCard } from '@renderer/components/RecoveryCard'
 import { UNREACHABLE } from '@renderer/components/access'
 import type { PersonShown } from '../shared/people'
 import {
   type AccessNow,
   type ApprovalAsked,
+  type CardNow,
+  type CardResult,
   type ApproveResult,
   dayOf,
   FETCHED_CUT,
   FETCHED_MEANS,
   type FetchedNow,
   type KeptViewer,
+  momentOf,
   type PairingCloses,
   type PairingResult,
   type PairingShown,
@@ -56,6 +60,7 @@ const ANA: KeptViewer = { name: 'Ana', painNote: true }
 
 let api: ReturnType<typeof stand>
 let onChanged: ReturnType<typeof vi.fn<() => void>>
+let onDone: ReturnType<typeof vi.fn<(result: CardResult) => void>>
 function stand() {
   return {
     sharingStatus: vi.fn<() => Promise<SharingStatus>>(() => Promise.resolve(READY)),
@@ -84,6 +89,9 @@ function stand() {
     removeViewer: vi.fn<(shareId: string) => Promise<RemoveResult>>(() =>
       Promise.resolve({ ok: true, ended: true }),
     ),
+    recoveryCard: vi.fn<() => Promise<CardNow>>(() => Promise.resolve({ step: 'not-set-up' })),
+    makeRecoveryCard: vi.fn<() => Promise<CardResult>>(),
+    cancelRecoveryCard: vi.fn<() => Promise<CardResult>>(),
     forgetViewer: vi.fn<(shareId: string) => Promise<ForgetResult>>(() => Promise.resolve({ ok: true })),
   }
 }
@@ -91,6 +99,7 @@ function stand() {
 beforeEach(() => {
   api = stand()
   onChanged = vi.fn<() => void>()
+  onDone = vi.fn<(result: CardResult) => void>()
   Object.defineProperty(window, 'kinvue', { configurable: true, value: api })
   vi.spyOn(console, 'error').mockImplementation(() => undefined)
 })
@@ -107,7 +116,13 @@ function Page({ people, more = 0 }: { people: PersonShown[]; more?: number }) {
     onChanged()
     setChanges((n) => n + 1)
   }, [])
-  return <SharingSettings people={people} changes={changes + more} onChanged={changed} />
+  const card = useRecoveryCard()
+  return (
+    <>
+      <CardUsed asked={card} onDone={onDone} />
+      <SharingSettings people={people} changes={changes + more} onChanged={changed} card={card} />
+    </>
+  )
 }
 const shown = (people: PersonShown[] = [PAT]): ReturnType<typeof render> =>
   render(<Page people={people} />)
@@ -958,5 +973,230 @@ describe('the person’s decision', () => {
 describe('words', () => {
   it('groups a pairing’s id in fives', () => {
     expect(grouped('ABCDE12345')).toBe('ABCDE 12345')
+  })
+})
+
+describe('the recovery card (KV-340)', () => {
+  const AT = new Date(2026, 11, 28, 9, 0).getTime()
+  const USED = { step: 'used', at: AT, endsAt: Date.now() + 71 * 60 * 60 * 1000 } satisfies CardNow
+  const top = (): HTMLElement => screen.getByRole('region', { name: 'A recovery card was used' })
+  const noTop = (): void =>
+    expect(screen.queryByRole('region', { name: 'A recovery card was used' })).toBeNull()
+  const button = (name: string | RegExp): HTMLElement => screen.getByRole('button', { name })
+
+  it('is not mentioned until there is a relay to ask', async () => {
+    shown()
+    await settle()
+    expect(api.recoveryCard).toHaveBeenCalledTimes(1)
+    expect(document.body.textContent).not.toMatch(/recovery card/i)
+  })
+
+  it.each([
+    [{ step: 'none', unfinished: null }, /There is no recovery card\./, 'Make a recovery card…'],
+    [{ step: 'made', unfinished: null }, /A recovery card has been made\./, 'Make a new card…'],
+    [{ step: 'none', unfinished: Date.now() + 60_000 }, /nobody has its code yet/, 'Finish making the card'],
+    [{ step: 'made', unfinished: Date.now() + 60_000 }, /nobody has its code yet/, 'Finish making the card'],
+  ] as Array<[CardNow, RegExp, string]>)('says where it stands and offers one: %o', async (now, words, offer) => {
+    api.recoveryCard.mockResolvedValue(now)
+    shown()
+    await settle()
+    expect(document.body.textContent).toMatch(words)
+    button(offer)
+    noTop()
+  })
+
+  it('makes one, says what main said, and asks again where it stands', async () => {
+    api.recoveryCard.mockResolvedValueOnce({ step: 'none', unfinished: null })
+    api.recoveryCard.mockResolvedValue({ step: 'made', unfinished: null })
+    api.makeRecoveryCard.mockResolvedValue({ ok: true, words: 'The card is in a window of its own.' })
+    shown()
+    await settle()
+    fireEvent.click(button('Make a recovery card…'))
+    expect(button('Make a recovery card…').hasAttribute('disabled')).toBe(true)
+    await settle()
+    screen.getByText('The card is in a window of its own.')
+    button('Make a new card…')
+  })
+
+  it('says so when main could not be reached, claiming nothing was made', async () => {
+    api.recoveryCard.mockResolvedValue({ step: 'none', unfinished: null })
+    api.makeRecoveryCard.mockRejectedValue(new Error('gone'))
+    shown()
+    await settle()
+    fireEvent.click(button('Make a recovery card…'))
+    await settle()
+    screen.getByText(UNREACHABLE)
+  })
+
+  it('never says there is none when it is not known, and asks again', async () => {
+    api.recoveryCard.mockRejectedValueOnce(new Error('gone'))
+    api.recoveryCard.mockResolvedValue({ step: 'none', unfinished: null })
+    shown()
+    await settle()
+    expect(document.body.textContent).toContain('could not be asked just now')
+    expect(document.body.textContent).not.toContain('There is no recovery card')
+    fireEvent.click(button('Ask again about the recovery card'))
+    await settle()
+    expect(document.body.textContent).toContain('There is no recovery card')
+  })
+
+  it('says one was used and when sharing ends, and cancels it, handing on what main said', async () => {
+    api.recoveryCard.mockResolvedValueOnce(USED)
+    api.recoveryCard.mockResolvedValue({ step: 'none', unfinished: null })
+    api.cancelRecoveryCard.mockResolvedValue({ ok: true, words: 'Cancelled.' })
+    shown()
+    await settle()
+    expect(top().querySelector('[aria-live]')?.textContent).toBe(
+      `A recovery card was used on ${momentOf(USED.at)}. Sharing ends for everyone on ` +
+        `${momentOf(USED.endsAt)}, unless it is cancelled here.`,
+    )
+    expect(screen.queryByRole('button', { name: /Make a/ })).toBeNull()
+    fireEvent.click(within(top()).getByRole('button', { name: 'Cancel, and go on sharing…' }))
+    await settle()
+    expect(onDone).toHaveBeenCalledWith({ ok: true, words: 'Cancelled.' })
+    noTop()
+  })
+
+  // Review of #341: with no answer to the ask after it, the line stayed up beside "Cancelled."
+  it('stops saying one was used as soon as it is cancelled, whatever the ask after it comes to', async () => {
+    api.recoveryCard.mockResolvedValueOnce(USED)
+    api.recoveryCard.mockReturnValue(new Promise(() => undefined))
+    api.cancelRecoveryCard.mockResolvedValue({ ok: true, words: 'Cancelled.' })
+    shown()
+    await settle()
+    fireEvent.click(within(top()).getByRole('button', { name: /^Cancel/ }))
+    await settle()
+    expect(api.recoveryCard).toHaveBeenCalledTimes(2)
+    noTop()
+  })
+
+  it('goes on saying it when cancelling did not work', async () => {
+    api.recoveryCard.mockResolvedValue(USED)
+    api.cancelRecoveryCard.mockResolvedValue({ ok: false, words: 'The relay did not answer.' })
+    shown()
+    await settle()
+    fireEvent.click(within(top()).getByRole('button', { name: /^Cancel/ }))
+    await settle()
+    top()
+  })
+
+  // Review of #341: main keeps a known use, and is not heard from when the call itself fails.
+  it('goes on saying one was used when main does not answer', async () => {
+    vi.useFakeTimers()
+    vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    api.recoveryCard.mockResolvedValueOnce(USED)
+    api.recoveryCard.mockRejectedValue(new Error('no answer'))
+    shown()
+    await settle()
+    act(() => void vi.advanceTimersByTime(CARD_ASK_MS))
+    await settle()
+    expect(api.recoveryCard).toHaveBeenCalledTimes(2)
+    top()
+  })
+
+  // Review of #341: pressed one after the other, the second was told there was nothing to cancel.
+  it('is cancelled once, whichever of its two buttons is pressed', async () => {
+    api.recoveryCard.mockResolvedValue(USED)
+    api.cancelRecoveryCard.mockReturnValue(new Promise(() => undefined))
+    shown()
+    await settle()
+    const [first, second] = screen.getAllByRole('button', { name: /^Cancel, and/ }) as [HTMLElement, HTMLElement]
+    fireEvent.click(first)
+    fireEvent.click(second)
+    await settle()
+    expect(api.cancelRecoveryCard).toHaveBeenCalledTimes(1)
+    expect((second as HTMLButtonElement).disabled).toBe(true)
+  })
+
+  // Review of #341: main lets go of it by itself, and this went on offering to finish it.
+  it('stops offering to finish a card as main lets go of it', async () => {
+    vi.useFakeTimers()
+    api.recoveryCard.mockResolvedValueOnce({ step: 'made', unfinished: Date.now() + 60_000 })
+    api.recoveryCard.mockResolvedValue({ step: 'made', unfinished: null })
+    shown()
+    await settle()
+    button('Finish making the card')
+    act(() => void vi.advanceTimersByTime(60_000))
+    await settle()
+    button('Make a new card…')
+  })
+
+  it('says why it cannot ask, and does not go on asking every few minutes', async () => {
+    vi.useFakeTimers()
+    api.recoveryCard.mockResolvedValue({ step: 'cannot-ask', words: 'It will not open here.' })
+    shown()
+    await settle()
+    expect(document.body.textContent).toContain('It will not open here.')
+    expect(screen.queryByRole('button', { name: /Ask again about/ })).toBeNull()
+    act(() => void vi.advanceTimersByTime(CARD_RETRY_MS))
+    await settle()
+    expect(api.recoveryCard).toHaveBeenCalledTimes(1)
+  })
+
+  // Review of #341: the top's own fallback sends whoever reads it here.
+  it('can be cancelled under Sharing too, where focus goes to its heading', async () => {
+    api.recoveryCard.mockResolvedValueOnce(USED)
+    api.recoveryCard.mockResolvedValue({ step: 'none', unfinished: null })
+    api.cancelRecoveryCard.mockResolvedValue({ ok: true, words: 'Cancelled.' })
+    shown()
+    await settle()
+    const section = screen.getByRole('region', { name: 'Sharing check-ins' })
+    fireEvent.click(within(section).getByRole('button', { name: /^Cancel/ }))
+    await settle()
+    expect(section.textContent).toContain('Cancelled.')
+    expect(document.activeElement?.textContent).toBe('Recovery card')
+  })
+
+  it('asks again soon when it was not known, as after a slow start', async () => {
+    vi.useFakeTimers()
+    api.recoveryCard.mockResolvedValueOnce({ step: 'unknown', words: 'Not known.' })
+    api.recoveryCard.mockResolvedValue(USED)
+    shown()
+    await settle()
+    act(() => void vi.advanceTimersByTime(CARD_RETRY_MS))
+    await settle()
+    top()
+  })
+
+  // Review of #341: read again only by the hour, it said sharing would end after it had.
+  it('asks again as sharing is due to end', async () => {
+    vi.useFakeTimers()
+    api.recoveryCard.mockResolvedValueOnce({ ...USED, endsAt: Date.now() + 60_000 })
+    api.recoveryCard.mockResolvedValue({ step: 'ended' })
+    shown()
+    await settle()
+    expect(top().textContent).toContain('unless it is cancelled here')
+    act(() => void vi.advanceTimersByTime(60_000))
+    await settle()
+    noTop()
+    expect(document.body.textContent).toContain('A recovery card ended sharing with everyone.')
+  })
+
+  it('finds one used on a dashboard left open, within the hour', async () => {
+    vi.useFakeTimers()
+    api.recoveryCard.mockResolvedValueOnce({ step: 'made', unfinished: null })
+    api.recoveryCard.mockResolvedValue(USED)
+    shown()
+    await settle()
+    noTop()
+    expect(CARD_ASK_MS).toBeLessThanOrEqual(60 * 60 * 1000)
+    act(() => void vi.advanceTimersByTime(CARD_ASK_MS))
+    await settle()
+    top()
+  })
+
+  it('does not say sharing ends on a time already past', async () => {
+    api.recoveryCard.mockResolvedValue({ step: 'used', at: AT, endsAt: Date.now() - 1000 })
+    shown()
+    await settle()
+    expect(top().querySelector('[aria-live]')?.textContent).toMatch(/was due to end .+ has not said yet that it has\.$/)
+  })
+
+  it('says a card ended sharing, and offers no card from here', async () => {
+    api.recoveryCard.mockResolvedValue({ step: 'ended' })
+    shown()
+    await settle()
+    expect(document.body.textContent).toContain('A recovery card ended sharing with everyone.')
+    expect(screen.queryByRole('button', { name: /card/i })).toBeNull()
   })
 })

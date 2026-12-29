@@ -5,7 +5,7 @@ import { pathToFileURL } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import { APP_PAGE_URL } from '../main/app-protocol'
 import { resolveAppPage, resolverRules, RESOLVE_NOTHING } from '../main/app-page'
-import { isAppUrl, isTrustedSender } from '../main/security'
+import { isAppUrl, isTrustedSender, keepToPage } from '../main/security'
 
 /**
  * The window's trust boundary (KV-29): the one page the window may be at, and
@@ -312,6 +312,16 @@ describe('the page has no way onto the network past its CSP (KV-294)', () => {
     }
   })
 
+  it('keeps every web contents to its own page, under no condition', () => {
+    const calls = nodesOf(index).filter(
+      (n): n is ts.CallExpression => ts.isCallExpression(n) && n.expression.getText(index) === 'keepToPage',
+    )
+    expect(calls.map((c) => c.arguments.map((a) => a.getText(index)))).toEqual([['contents', 'page']])
+    const listener = calls[0]?.parent.parent.parent
+    expect(calls[0]?.parent.kind).toBe(ts.SyntaxKind.ExpressionStatement)
+    expect(listener?.parent.getText(index)).toMatch(/^app\.on\("web-contents-created", \(_event, contents\) =>/)
+  })
+
   it('sends WebRTC UDP only through a proxy, for every web contents', () => {
     const created = nodesOf(index).find(
       (n): n is ts.CallExpression =>
@@ -344,5 +354,22 @@ describe('the page has no way onto the network past its CSP (KV-294)', () => {
     const statement = policy?.parent
     expect(statement !== undefined && ts.isExpressionStatement(statement)).toBe(true)
     expect((fn.body as ts.Block).statements).toContain(statement)
+  })
+})
+
+describe('keepToPage', () => {
+  it('refuses each way of leaving the page, and no way of staying on it', () => {
+    const listeners = new Map<string, (details: { url: string; preventDefault: () => void }) => void>()
+    keepToPage({ on: (event: string, listener) => listeners.set(event, listener) }, BUILT)
+    expect([...listeners.keys()].sort()).toEqual(['will-frame-navigate', 'will-navigate', 'will-redirect'])
+    for (const listener of listeners.values()) {
+      const refusals = (url: string): number => {
+        let n = 0
+        listener({ url, preventDefault: () => (n += 1) })
+        return n
+      }
+      expect(refusals('https://example.com/')).toBe(1)
+      expect(refusals('app://kinvue/index.html')).toBe(0)
+    }
   })
 })

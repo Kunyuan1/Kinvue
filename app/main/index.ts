@@ -65,7 +65,8 @@ import {
   type Answer,
   type Confirm,
 } from "./confirmation";
-import { type Asker, createSharing, type Sharing } from "./sharing";
+import { openCard } from "./card-window";
+import { type Asker, createSharing, type Sharing, type OpenCard } from "./sharing";
 import { settleOnce } from "./seal-loop";
 import type { KeyStatus, SetKeyResult } from "../shared/api-key";
 import { protectedRestores, unconfirmedRestores, type PageEvents } from "./protected-restore";
@@ -73,7 +74,7 @@ import { localStateHoldsKey, osCipher, protectionOf } from "./cipher";
 import { captureVitals } from "./vitals";
 import { ERR_ABORTED, loadFailureMessage, showWhenReady } from "./window-show";
 import { resolvedPage } from "./app-page";
-import { isAppUrl, isTrustedSender } from "./security";
+import { isTrustedSender, keepToPage } from "./security";
 import { bringForward } from "./single-instance";
 import { toCaptureReply, type CaptureReply } from "../shared/capture-reply";
 import type { Protection } from "../shared/protection";
@@ -82,6 +83,8 @@ import type {
   AccessNow,
   FetchedNow,
   ApproveResult,
+  CardNow,
+  CardResult,
   CheckInDelivery,
   DeletedThere,
   OnPhones,
@@ -151,21 +154,9 @@ const { page, problem: pageProblem } = resolvedPage;
 // file is loaded (review of #193).
 
 // Whatever web contents exist, created now or later: the window stays on
-// Kinvue's own page, opens nothing new, and embeds nothing. A redirect is a
-// navigation too, and so is a subframe's: `will-navigate` is the main frame's
-// alone, and a subframe is the cheapest way to reach another page without
-// disturbing it (review of #169). Nothing here navigates or opens windows on
-// purpose, so a refusal is only ever something going wrong.
+// Kinvue's own page (`keepToPage`), opens nothing new, and embeds nothing.
 app.on("web-contents-created", (_event, contents) => {
-  contents.on("will-navigate", (details) => {
-    if (!isAppUrl(details.url, page)) details.preventDefault();
-  });
-  contents.on("will-frame-navigate", (details) => {
-    if (!isAppUrl(details.url, page)) details.preventDefault();
-  });
-  contents.on("will-redirect", (details) => {
-    if (!isAppUrl(details.url, page)) details.preventDefault();
-  });
+  keepToPage(contents, page);
   contents.setWindowOpenHandler(() => ({ action: "deny" }));
   contents.on("will-attach-webview", (event) => event.preventDefault());
   // KV-294. WebRTC sends UDP only through a proxy, and there is none, so it sends
@@ -260,6 +251,14 @@ const confirmIn =
     const shown = confirmationDialog(asked);
     const { response } = await dialog.showMessageBox(window, { ...shown.box, signal });
     return answerFor(shown, response, signal.aborted);
+  };
+
+/** KV-340. Opens somewhere to show a recovery card, over the window that asked for one. */
+const openCardIn =
+  (event: IpcMainInvokeEvent): OpenCard =>
+  async () => {
+    const window = BrowserWindow.fromWebContents(event.sender);
+    return window === null ? null : openCard(window);
   };
 
 function createWindow(): BrowserWindow {
@@ -863,6 +862,18 @@ function registerIpc(
   handle(
     "sharing:forget",
     (event, shareId: unknown): Promise<ForgetResult> => sharing.forget(shareId, confirmIn(event)),
+  );
+
+  // KV-340. The recovery card: the page asks and is told how it went, and main shows the
+  // card itself in a window the page cannot read. Making and cancelling are confirmed too.
+  handle("sharing:card", (): Promise<CardNow> => sharing.card());
+  handle(
+    "sharing:makeCard",
+    (event): Promise<CardResult> => sharing.makeCard(confirmIn(event), openCardIn(event)),
+  );
+  handle(
+    "sharing:cancelCard",
+    (event): Promise<CardResult> => sharing.cancelCard(confirmIn(event)),
   );
 
   // KV-304. Whether a check-in reached each viewer it is sent to, for the line under it on

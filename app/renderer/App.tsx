@@ -27,6 +27,7 @@ import SectionBoundary from '@kinvue/ui/SectionBoundary'
 import SetupScreen, { setupNeeded } from './components/SetupScreen'
 import KeySettings from './components/KeySettings'
 import AccessReview from './components/AccessReview'
+import { CardUsed, useRecoveryCard } from './components/RecoveryCard'
 import SharingSettings from './components/SharingSettings'
 import NameField from './components/NameField'
 import WhoIsReading from './components/WhoIsReading'
@@ -326,6 +327,7 @@ function Dashboard(): React.JSX.Element {
   // again: someone removed in one is not left listed in the other.
   const [accessChanges, setAccessChanges] = useState(0)
   const accessChanged = useCallback(() => setAccessChanges((n) => n + 1), [])
+  const recoveryCard = useRecoveryCard()
   // Adding someone, renaming them, or deleting them, from the dashboard
   // (KV-18). A rename or a deletion holds whom it is about from the moment it
   // opens, and closes when another person is shown: read from `viewedId` as it
@@ -1141,6 +1143,21 @@ function Dashboard(): React.JSX.Element {
         )}
       </div>
 
+      {/* KV-340. Whoever is shown: a card used ends sharing for everyone, in 72 hours. */}
+      <SectionBoundary
+        fallback="A recovery card may have been used. It is under Sharing check-ins, below."
+        className="mb-6"
+      >
+        <CardUsed
+          asked={recoveryCard}
+          onDone={({ ok, words }) => {
+            setNotice(words)
+            // The button pressed goes with what it cancelled.
+            if (ok) dashboardHeading.current?.focus()
+          }}
+        />
+      </SectionBoundary>
+
       {/* KV-313. Shown to the person whose check-in this was, so never over someone else's. */}
       {justSaved !== null && justSaved === viewedId && (
         <SectionBoundary
@@ -1430,6 +1447,7 @@ function Dashboard(): React.JSX.Element {
             people={people.people}
             changes={accessChanges}
             onChanged={accessChanged}
+            card={recoveryCard}
           />
         </SectionBoundary>
       )}
