@@ -57,10 +57,12 @@ stuck() {
   "${adb[@]}" shell 'cat $(ls -t /data/anr/* | head -1)' | grep -E -A28 '^"(main|Instr|Thread-|UiAuto)' | head -200 || true
 }
 failed=0
-for i in 1 2 3 4 5 6; do
+for i in recover 1 2 3; do
   echo "=== pass $i"
+  which=(-e notClass app.kinvue.caregiver.RestartTest,app.kinvue.caregiver.RecoverTest)
+  [ $i != recover ] || which=(-e class app.kinvue.caregiver.RecoverTest)
   "${adb[@]}" logcat -c || true
-  "${adb[@]}" shell am instrument -w -e class app.kinvue.caregiver.LockTest,app.kinvue.caregiver.PageTest app.kinvue.caregiver.test/androidx.test.runner.AndroidJUnitRunner > "$log/run" 2>&1 &
+  "${adb[@]}" shell am instrument -w "${which[@]}" app.kinvue.caregiver.test/androidx.test.runner.AndroidJUnitRunner > "$log/run" 2>&1 &
   it=$!
   for ((s = 0; s < 240; s += 2)); do kill -0 $it 2> /dev/null || break; sleep 2; done
   if kill -0 $it 2> /dev/null; then cat "$log/run"; stuck "$i"; exit 1; fi
