@@ -102,6 +102,15 @@ describe('the dialog', () => {
     expect(notConfirmed('card-cancel', 'timed-out')).toMatch(/^Nothing was cancelled, so sharing still ends: /)
   })
 
+  // Review of #341: one was worded to them, and the other to someone else at the computer.
+  it('says of making a card and of cancelling one alike that it is the person’s to do', () => {
+    for (const asked of [CARD, { ...CARD, replacing: true } as Confirmation, CANCEL]) {
+      const { box } = confirmationDialog(asked)
+      expect(box.detail).toContain('It is for the person whose check-ins these are to ')
+      expect(`${box.message} ${box.detail}`).not.toMatch(/\byour?\b/i)
+    }
+  })
+
   it('shows whose check-ins, who, the pain note and the code for an approval', () => {
     const { box } = confirmationDialog(VIEWER)
     expect(box.message).toBe("Let Ana see Pat's check-ins?")
@@ -244,7 +253,7 @@ describe('each handler asks before it keeps', () => {
   })
 
   it.each([
-    ['sharing:makeCard', 'sharing.makeCard', ['confirmIn', 'showCardIn']],
+    ['sharing:makeCard', 'sharing.makeCard', ['confirmIn', 'openCardIn']],
     ['sharing:cancelCard', 'sharing.cancelCard', ['confirmIn']],
   ])('%s is confirmed, and drawn, over the window that asked (KV-340)', (channel, callee, by) => {
     const { fn, event } = listener(channel)

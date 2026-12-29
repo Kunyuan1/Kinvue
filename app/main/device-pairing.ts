@@ -1,3 +1,4 @@
+import { MAX_VIEWERS } from '@kinvue/core/sync/card'
 import { createHash, randomBytes } from 'node:crypto'
 import { codeInput, codeOf, commitmentInput, showCode } from '@kinvue/core/sync/pairing'
 import {
@@ -88,6 +89,8 @@ export type ClosedReason =
   | 'not-enrolled'
   /** A recovery card is in use, and until it is cancelled nobody can be let in (KV-332). */
   | 'card-in-use'
+  /** The relay has let in as many people as it does (`MAX_VIEWERS`). */
+  | 'full'
   /** The relay refused a step, or answered in a way a relay does not. */
   | 'refused'
 
@@ -191,7 +194,12 @@ export function closedWords(reason: ClosedReason, address: string, status: numbe
     case 'card-in-use':
       return (
         'A recovery card has been used, so sharing is due to end for everyone and nobody can ' +
-        'be added. Cancel that first, under Recovery card, if sharing is to go on.'
+        'be added. Cancel that first, at the top of the dashboard, if sharing is to go on.'
+      )
+    case 'full':
+      return (
+        `The relay lets in ${String(MAX_VIEWERS)} people at most, and has, so nobody was added. ` +
+        'Remove someone who no longer needs access, then pair again.'
       )
     case 'refused':
       return (
@@ -205,6 +213,7 @@ export function closedWords(reason: ClosedReason, address: string, status: numbe
 function refusalOf(answer: RelayAnswer): ClosedReason {
   const error = errorOf(answer.body)
   if (answer.status === 409 && error === REFUSED.cardInUse) return 'card-in-use'
+  if (answer.status === 409 && error === REFUSED.full) return 'full'
   if (answer.status !== 401) return 'refused'
   if (error === REFUSED.clock) return 'clock'
   if (error === REFUSED.notEnrolled) return 'not-enrolled'

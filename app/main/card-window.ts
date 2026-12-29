@@ -8,6 +8,8 @@ import {
   CARD_SCHEME,
   type CardShown,
   CARD_URL,
+  CARD_WAITING,
+  type CardPlace,
 } from './card-page'
 
 /**
@@ -21,14 +23,19 @@ import {
  *   and the page is answered from memory while the window is open. Printing hands it to the
  *   operating system, which may keep a copy until it is printed.
  * - **One at a time.** A card made since has made the one before void, so a window still
- *   showing that is closed.
+ *   showing that is hidden before the relay is asked, and then closed.
  */
 
 /** No `persist:`, so Chromium keeps nothing of it on disk. */
 const PARTITION = 'kinvue-card'
 
-/** The card's window now, and its page. */
-let shown: { window: BrowserWindow; page: string } | null = null
+/** A window for a card, and the page it is answered with. */
+interface Shown {
+  window: BrowserWindow
+  page: string
+}
+/** The one a card is shown in now, or is about to be. */
+let shown: Shown | null = null
 
 function cardSession(): Session {
   const own = session.fromPartition(PARTITION)
@@ -41,11 +48,19 @@ function cardSession(): Session {
   return own
 }
 
-/** Shows `card` over `parent`. Whether it could be: when not, nobody has its code. */
-export async function showCard(parent: BrowserWindow, card: CardShown): Promise<boolean> {
-  shown?.window.destroy()
+/**
+ * Opens a window for a card over `parent`, not yet seen, before the card is made: whatever can
+ * fail does so while the card before still works (review of #341). Null when it could not be.
+ *
+ * A window still showing the card before is hidden at once, since that card is about to be void
+ * and must not be printed. It goes for good once the new one is shown, or may be: `drop` gives
+ * it back only when told that card still works.
+ */
+export async function openCard(parent: BrowserWindow): Promise<CardPlace | null> {
+  const before = shown
   const window = new BrowserWindow({
     parent,
+    show: false,
     width: 760,
     height: 900,
     minWidth: 480,
@@ -63,15 +78,27 @@ export async function showCard(parent: BrowserWindow, card: CardShown): Promise<
       spellcheck: false,
     },
   })
-  const mine = { window, page: cardPage(card, null) }
+  const mine: Shown = { window, page: CARD_WAITING }
+  let card: CardShown | null = null
   shown = mine
   window.on('closed', () => {
     if (shown === mine) shown = null
   })
+  const drop = (beforeWorks: boolean): void => {
+    if (!window.isDestroyed()) window.destroy()
+    if (before === null || before.window.isDestroyed()) return
+    if (!beforeWorks) before.window.destroy()
+    else {
+      shown = before
+      before.window.show()
+    }
+  }
 
   const say = (note: CardNote): void => {
-    if (window.isDestroyed()) return
+    if (window.isDestroyed() || card === null) return
     mine.page = cardPage(card, note)
+    // Another's window is opening over this one, and the address answers with that one's page.
+    if (shown !== mine) return
     window.loadURL(CARD_URL).catch((err: unknown) => {
       console.error('The recovery card could not be drawn again.', err)
     })
@@ -88,8 +115,9 @@ export async function showCard(parent: BrowserWindow, card: CardShown): Promise<
       say(printed ? 'printed' : 'not-printed')
     })
   }
-  // Not `will-navigate`: main's guard on every window refuses the press at this earlier event,
-  // and a navigation refused here never gets as far as that one. Seen in the built app.
+  // Refused here too, whatever main's guard on every window (`index.ts`) comes to refuse. Not at
+  // `will-navigate`: that guard refuses the press at this earlier event, and a navigation
+  // refused here never gets as far as that one. Seen in the built app.
   window.webContents.on('will-frame-navigate', (details) => {
     details.preventDefault()
     if (details.url === CARD_PRINT_URL) print()
@@ -99,10 +127,32 @@ export async function showCard(parent: BrowserWindow, card: CardShown): Promise<
 
   try {
     await window.loadURL(CARD_URL)
-    return !window.isDestroyed()
   } catch (err) {
-    console.error('The recovery card could not be shown.', err)
-    if (!window.isDestroyed()) window.destroy()
-    return false
+    console.error("The recovery card's window could not be opened.", err)
+    drop(true)
+    return null
+  }
+  if (window.isDestroyed()) {
+    drop(true)
+    return null
+  }
+  if (before !== null && !before.window.isDestroyed()) before.window.hide()
+  return {
+    async show(made) {
+      if (before !== null && !before.window.isDestroyed()) before.window.destroy()
+      if (window.isDestroyed()) return false
+      card = made
+      mine.page = cardPage(made, null)
+      try {
+        await window.loadURL(CARD_URL)
+      } catch (err) {
+        console.error('The recovery card could not be shown.', err)
+        if (!window.isDestroyed()) window.destroy()
+      }
+      if (window.isDestroyed()) return false
+      window.show()
+      return true
+    },
+    drop,
   }
 }

@@ -27,7 +27,7 @@ import {
 } from './device-pairing'
 import { APPROVAL_PROBLEM, type ApprovedViewer, type ViewerStore, type ViewersStatus } from './device-viewers'
 import type { DeviceSigner } from './envelope-seal'
-import type { CardShown } from './card-page'
+import type { CardPlace } from './card-page'
 import { fetchedIn } from './fetched'
 import { cardStandingOf, type MadeCard, makeCard } from './recovery-card'
 import { createCallQueue } from './call-queue'
@@ -73,7 +73,7 @@ import { type Answer, type Confirm, type Confirmation, notConfirmed } from './co
  *   handed only to the outbox's sender in the main process (`relayToSend`, KV-304), never
  *   past IPC; what leaves for the page is `shared/sharing.ts`'s, words and states only.
  * - **The recovery card's code goes to the card's own window, never the page** (KV-340): the
- *   caller gives the `show` that draws it, and the page is told only how it went. Making,
+ *   caller gives the `open` that makes it, and the page is told only how it went. Making,
  *   replacing and cancelling one are confirmed as the rest are, and gated as removing is, on the
  *   keys and an address alone: each is about ending shares, not adding one.
  * - **One call at a time**, so settling the list never runs beside a confirmation.
@@ -202,11 +202,12 @@ export interface Sharing {
   card(): Promise<CardNow>
   /**
    * Makes a recovery card, in the place of the one there is, once `confirm` says yes, and has
-   * `show` draw it: the only time anyone sees its code. With no answer from the relay the same
+   * the place `open` gave show it: the only time anyone sees its code. The place is opened first,
+   * so one that cannot be costs no card (review of #341). With no answer from the relay the same
    * card is kept in memory, and asked for again it is that one, with nothing more to confirm
    * (review of #333).
    */
-  makeCard(confirm: Confirm, show: ShowCard): Promise<CardResult>
+  makeCard(confirm: Confirm, open: OpenCard): Promise<CardResult>
   /** Cancels the use of a card, once `confirm` says yes: every share goes on, and it is void. */
   cancelCard(confirm: Confirm): Promise<CardResult>
   /**
@@ -229,8 +230,8 @@ export interface Sharing {
   relayToSend(): Promise<RelayClient | 'later' | null>
 }
 
-/** Draws a card where the page cannot read it. Whether it could be drawn. */
-export type ShowCard = (card: CardShown) => Promise<boolean>
+/** Opens somewhere the page cannot read, to show a card in. Null when it could not be. */
+export type OpenCard = () => Promise<CardPlace | null>
 
 export type WhileNoViewers<T> = { done: true; value: T } | { done: false; holds: true | null }
 
@@ -299,10 +300,27 @@ const NOT_READY = 'Sharing is not set up on this computer yet, so a pairing cann
 /** A removal asked for someone not on the list now: removed already, or never there. */
 const NOT_LISTED = 'That is not someone on the list of who has access now, so nobody was removed.'
 
+/** How long a card the relay did not answer for is kept to be finished (review of #341). */
+export const UNFINISHED_MS = 15 * 60 * 1000
+
+/** For a relay kept here that this computer cannot ask: its keys or address will not open yet. */
+const CARD_NOT_ASKED =
+  'This computer cannot ask the relay about the recovery card just now, so whether there is one ' +
+  'is not known here.'
+
+const CARD_ENDED = 'A recovery card has ended sharing with everyone, so there is nothing to do here.'
+
 const CARD_UNKNOWN =
   'The relay could not say just now whether there is a recovery card, so it is not known here.'
 
 const CARD_NO_RELAY = 'There is no relay to ask just now, so nothing was changed.'
+
+const CARD_NO_WINDOW =
+  'The window for the card could not be opened, so none was made. One made before still works.'
+
+const CARD_NOT_FINISHED =
+  'The window for the card could not be opened, so nobody has its code yet. Finish making it ' +
+  'soon, and before closing Kinvue: until then, count on no card.'
 
 const CARD_USED =
   'A recovery card has been used, and sharing is due to end for everyone. Cancel that before ' +
@@ -313,8 +331,8 @@ const CARD_NOT_MADE: Record<Exclude<MadeCard['outcome'], 'made'>, string> = {
   'in-use': CARD_USED,
   changed: 'Another recovery card was made in the meantime, and it still works. This one was not made.',
   unreachable:
-    'The relay did not answer, so it may or may not have the new card. Finish making it before ' +
-    'closing Kinvue: until then, count on no card.',
+    'The relay did not answer, so it may or may not have the new card. Finish making it soon, ' +
+    'and before closing Kinvue: until then, count on no card.',
   refused: 'The relay refused the card, so none was made.',
 }
 
@@ -333,6 +351,10 @@ const CARD_CANCEL: Record<CancelledCard['outcome'], string> = {
   refused: 'The relay refused, so nothing was cancelled and sharing still ends.',
 }
 
+/** Whether the relay says a card ended every share, and this computer's place with them. */
+const cardEnded = (answer: RelayAnswer | null): boolean =>
+  answer?.status === 410 && errorOf(answer.body) === REFUSED.retired
+
 /** The relay's answer about the card, as the page is told it: never the card's key. */
 function cardNowOf(answer: RelayAnswer | null, unfinished: boolean): CardNow {
   const standing = cardStandingOf(answer)
@@ -341,9 +363,8 @@ function cardNowOf(answer: RelayAnswer | null, unfinished: boolean): CardNow {
     if (use !== null) return { step: 'used', at: use.at, endsAt: use.endsAt }
     return { step: card === null ? 'none' : 'made', unfinished }
   }
-  const said = errorOf(answer?.body)
-  if (answer?.status === 410 && said === REFUSED.retired) return { step: 'ended' }
-  if (answer?.status === 401 && said === REFUSED.notEnrolled) return { step: 'not-set-up' }
+  if (cardEnded(answer)) return { step: 'ended' }
+  if (answer?.status === 401 && errorOf(answer.body) === REFUSED.notEnrolled) return { step: 'not-set-up' }
   return { step: 'unknown', words: CARD_UNKNOWN }
 }
 
@@ -493,10 +514,33 @@ export function createSharing(options: SharingOptions): Sharing {
   /** The recovery card's standing being asked, for anyone who asks meanwhile (KV-340). */
   let askingCard: Promise<CardNow> | null = null
   /**
-   * A card the relay did not answer for, and how to ask with that same one. In memory only, as
-   * its code is, so it goes with the app.
+   * A card known to have been used, by the relay's last word on it (review of #341): said again
+   * while the relay is silent or cannot be asked, since the 72 hours run either way. In memory
+   * only, so an app opened while the relay is silent does not know of it.
    */
-  let unfinished: { address: string; again: () => Promise<MadeCard> } | null = null
+  let cardUsed: Extract<CardNow, { step: 'used' }> | null = null
+  /** Counted up as a card is made or cancelled: what was asked before then is out of date. */
+  let cardTurns = 0
+  /**
+   * A card the relay did not answer for, and how to ask with that same one. In memory only, as
+   * its code is, so it goes with the app, and for `UNFINISHED_MS` at most: nobody may come back
+   * to it, and it is a code that ends every share (review of #341).
+   */
+  let unfinished: {
+    address: string
+    again: () => Promise<MadeCard>
+    timer: ReturnType<typeof setTimeout>
+  } | null = null
+  /** Lets go of an unfinished card, and with it the last copy here of its code. */
+  const letGo = (): void => {
+    if (unfinished !== null) clearTimeout(unfinished.timer)
+    unfinished = null
+  }
+  /** A card was made or cancelled, or may have been: nobody is given an answer from before. */
+  const cardTurned = (): void => {
+    cardTurns += 1
+    askingCard = null
+  }
   /** The viewer kept for the pairing open now, until it is confirmed or dropped. */
   let shareId: string | null = null
   /** Who that is, as kept: shown on the code step, so the screen cannot show other fields. */
@@ -694,6 +738,23 @@ export function createSharing(options: SharingOptions): Sharing {
     return shown(state, keptAs)
   }
 
+  /** Where the card stands, asked now. Not known whenever it could not be asked. */
+  const askCard = async (): Promise<CardNow> => {
+    try {
+      const client = await relayToAsk('page')
+      if (client !== null) {
+        return cardNowOf(await client.card(), unfinished?.address === client.address)
+      }
+      // No relay was ever kept, or no keys were made to ask one with. Anything else, a file
+      // locked or not read yet among them, is not an answer (review of #341).
+      const never = (await relay.load()) === 'none' || (await keys.load()) === 'none'
+      return never ? { step: 'not-set-up' } : { step: 'unknown', words: CARD_NOT_ASKED }
+    } catch (err) {
+      console.error('Could not ask the relay about the recovery card.', err)
+      return { step: 'unknown', words: CARD_UNKNOWN }
+    }
+  }
+
   /** The pairing, where sharing is set up here; throws, in words `inWords` says, where not. */
   const ready = async (): Promise<DevicePairing> => {
     const here = await local()
@@ -813,6 +874,11 @@ export function createSharing(options: SharingOptions): Sharing {
           // The keys first, at the start of setting up (KV-280): nothing is kept without them.
           if (keys.status() === 'none') await keys.create()
           await relay.set(typed)
+          // What the relay before this one said of a card is not this one's.
+          if (!same) {
+            cardTurned()
+            cardUsed = null
+          }
         } catch (err) {
           return { ok: false, words: err instanceof Error ? err.message : String(err) }
         }
@@ -1022,39 +1088,68 @@ export function createSharing(options: SharingOptions): Sharing {
       }),
 
     card: () => {
-      askingCard ??= (async (): Promise<CardNow> => {
-        const client = await relayToAsk('page')
-        if (client === null) return { step: 'not-set-up' }
-        const answer = await client.card()
-        return cardNowOf(answer, unfinished?.address === client.address)
+      if (askingCard !== null) return askingCard
+      const turn = cardTurns
+      const asking = (async (): Promise<CardNow> => {
+        const next = await askCard()
+        // Asked before a card was made or cancelled: the page asks again after either.
+        if (turn !== cardTurns) return next
+        if (next.step === 'unknown') return cardUsed ?? next
+        cardUsed = next.step === 'used' ? next : null
+        return next
       })().finally(() => {
-        askingCard = null
+        if (askingCard === asking) askingCard = null
       })
-      return askingCard
+      askingCard = asking
+      return asking
     },
 
-    makeCard: (confirm, show) =>
+    makeCard: (confirm, open) =>
       exclusive(() =>
         inWords(async (): Promise<CardResult> => {
           const client = await relayToAsk('page')
           if (client === null) return { ok: false, words: CARD_NO_RELAY }
           const { address } = client
-          let made: MadeCard
-          if (unfinished?.address === address) made = await unfinished.again()
-          else {
-            const standing = cardStandingOf(await client.card())
-            if (standing === null) return { ok: false, words: CARD_UNKNOWN }
+          const finishing = unfinished?.address === address
+          let make = unfinished !== null && finishing ? unfinished.again : null
+          if (make === null) {
+            const said = await client.card()
+            const standing = cardStandingOf(said)
+            if (standing === null) return { ok: false, words: cardEnded(said) ? CARD_ENDED : CARD_UNKNOWN }
             if (standing.use !== null) return { ok: false, words: CARD_USED }
             const replacing = standing.card !== null
             const answer = await confirm({ kind: 'card', address, replacing })
             if (answer !== 'yes') return { ok: false, words: refused('card', answer) }
             // In the place of the one the dialog spoke of, whatever was made meanwhile.
-            made = await makeCard(client, standing.card)
+            make = () => makeCard(client, standing.card)
           }
-          unfinished = made.outcome === 'unreachable' ? { address, again: made.again } : null
-          if (made.outcome !== 'made') return { ok: false, words: CARD_NOT_MADE[made.outcome] }
+          const place = await open()
+          if (place === null) {
+            return { ok: false, words: finishing ? CARD_NOT_FINISHED : CARD_NO_WINDOW }
+          }
+          let made: MadeCard
+          try {
+            made = await make()
+          } catch (err) {
+            place.drop(false)
+            throw err
+          }
+          cardTurned()
+          letGo()
+          if (made.outcome === 'unreachable') {
+            // Counted from each ask: someone trying again is still there to finish it.
+            const timer = setTimeout(letGo, UNFINISHED_MS)
+            timer.unref()
+            unfinished = { address, again: made.again, timer }
+          }
+          if (made.outcome !== 'made') {
+            // With no answer, or another there, the one shown before may be void by now.
+            place.drop(made.outcome === 'refused')
+            const ended = made.outcome === 'refused' && made.status === 410
+            return { ok: false, words: ended ? CARD_ENDED : CARD_NOT_MADE[made.outcome] }
+          }
           const madeOn = dayOf({ capturedAt: new Date(now()).toISOString() })
-          if (!(await show({ code: made.code, address, madeOn }))) {
+          if (!(await place.show({ code: made.code, address, madeOn }))) {
             const words =
               'The card was made and could not be shown, so nobody has its code. Make another in ' +
               'its place.'
@@ -1072,8 +1167,9 @@ export function createSharing(options: SharingOptions): Sharing {
         inWords(async (): Promise<CardResult> => {
           const client = await relayToAsk('page')
           if (client === null) return { ok: false, words: CARD_NO_RELAY }
-          const standing = cardStandingOf(await client.card())
-          if (standing === null) return { ok: false, words: CARD_UNKNOWN }
+          const said = await client.card()
+          const standing = cardStandingOf(said)
+          if (standing === null) return { ok: false, words: cardEnded(said) ? CARD_ENDED : CARD_UNKNOWN }
           const { use } = standing
           if (use === null) return { ok: false, words: CARD_CANCEL['not-used'] }
           const answer = await confirm({
@@ -1082,8 +1178,14 @@ export function createSharing(options: SharingOptions): Sharing {
             ends: momentOf(use.endsAt),
           })
           if (answer !== 'yes') return { ok: false, words: refused('card-cancel', answer) }
-          const { outcome } = await client.cancelCard(standing)
-          return { ok: outcome === 'cancelled', words: CARD_CANCEL[outcome] }
+          const came = await client.cancelCard(standing)
+          cardTurned()
+          if (came.outcome === 'cancelled') cardUsed = null
+          const ended = came.outcome === 'refused' && came.status === 410
+          return {
+            ok: came.outcome === 'cancelled',
+            words: ended ? CARD_ENDED : CARD_CANCEL[came.outcome],
+          }
         }),
       ),
 

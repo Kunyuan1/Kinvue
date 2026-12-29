@@ -122,6 +122,9 @@ describe('opening', () => {
     // KV-340: said for what it is, since cancelling the card is what lets anyone be added.
     const card = pairingOver(standIn({ openPairing: [ok(409, { error: REFUSED.cardInUse })] }).client).pairing
     expect(await card.open()).toMatchObject({ step: 'closed', reason: 'card-in-use' })
+    // Review of #341: with what to do about it, not a status.
+    const full = pairingOver(standIn({ openPairing: [ok(409, { error: REFUSED.full })] }).client).pairing
+    expect(await full.open()).toMatchObject({ reason: 'full', words: expect.stringMatching(/400 people at most.*Remove someone/) })
     const other = pairingOver(standIn({ openPairing: [ok(403, { error: 'for the check-in device' })] }).client).pairing
     const state = await other.open()
     expect(state).toMatchObject({ step: 'closed', reason: 'refused' })

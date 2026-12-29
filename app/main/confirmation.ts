@@ -223,7 +223,8 @@ export function confirmationDialog(asked: Confirmation): ConfirmationDialog {
       return dialog(
         asked.replacing ? 'Make a new recovery card, in place of the one there is?' : 'Make a recovery card?',
         'If this computer is lost, stolen or broken, the card can still stop everyone seeing ' +
-          `your check-ins through the relay at:\n\n${asked.address}\n\n` +
+          `the check-ins shared from it, through the relay at:\n\n${asked.address}\n\n` +
+          'It is for the person whose check-ins these are to make, and to keep.\n\n' +
           'It is shown once, in a window of its own, to print or copy onto paper. This computer ' +
           'keeps no copy.' +
           (asked.replacing
@@ -241,7 +242,7 @@ export function confirmationDialog(asked: Confirmation): ConfirmationDialog {
           'unless it is cancelled.\n\n' +
           'Cancelling lets everyone who has access keep it, and tells them so. The card that was ' +
           'used stops working for good, so a new one has to be made.\n\n' +
-          'Cancel only if the person whose check-ins these are wants to go on sharing them.',
+          'It is for the person whose check-ins these are to cancel, if they want to go on sharing.',
         [
           ['No, let sharing end', 'no'],
           ['Cancel it, go on sharing', 'yes'],

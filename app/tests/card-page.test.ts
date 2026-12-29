@@ -10,6 +10,8 @@ import {
   type CardShown,
   CARD_URL,
 } from '../main/card-page'
+import { resolveAppPage } from '../main/app-page'
+import { isAppUrl } from '../main/security'
 
 /**
  * The recovery card as main shows it (KV-340): what the paper says, that the page can do
@@ -116,5 +118,25 @@ describe('the window, read from its source', () => {
   it('goes nowhere a link leads, and reads its buttons where main’s guard has not ended the press', () => {
     expect(source.text).not.toContain("on('will-navigate'")
     expect(source.text).toMatch(/on\('will-frame-navigate', \(details\) => \{\s*details\.preventDefault\(\)/)
+  })
+  // Review of #341: hidden before the relay is asked, and closed unless it still works.
+  it('opens unseen, and hides the card before as it does', () => {
+    expect(settings.get('show')).toBe('false')
+    const opened = source.text.indexOf('before.window.hide()')
+    expect(opened).toBeGreaterThan(source.text.indexOf('await window.loadURL(CARD_URL)'))
+    expect(opened).toBeLessThan(source.text.indexOf('async show(made)'))
+    expect(source.text).toContain('if (!beforeWorks) before.window.destroy()')
+  })
+
+  // Review of #341: the buttons stand on two listeners of one event, in two files.
+  it('has its presses refused by main’s guard too, at the same event', () => {
+    const index = readFileSync(join(__dirname, '../main/index.ts'), 'utf8')
+    expect(index).toMatch(
+      /contents\.on\("will-frame-navigate", \(details\) => \{\s*if \(!isAppUrl\(details\.url, page\)\) details\.preventDefault\(\);/,
+    )
+    for (const dev of ['', 'http://localhost:5173/']) {
+      const { page } = resolveAppPage(dev, 'app://kinvue/index.html')
+      for (const url of [CARD_URL, CARD_PRINT_URL, CARD_CLOSE_URL]) expect(isAppUrl(url, page)).toBe(false)
+    }
   })
 })

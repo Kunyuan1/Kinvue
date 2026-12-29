@@ -3267,14 +3267,18 @@ describe('a recovery card that was used (KV-340)', () => {
     Object.assign(window.kinvue, { cancelRecoveryCard })
     render(<App />)
     const heading = await screen.findByRole('heading', { level: 1, name: 'Ann’s check-ins' })
-    const alert = await screen.findByRole('alert')
-    expect(alert.textContent).toMatch(/^A recovery card was used on/)
+    const used = await screen.findByRole('region', { name: 'A recovery card was used' })
+    expect(used.textContent).toMatch(/^A recovery card was used on/)
     const sharing = await screen.findByRole('region', { name: 'Sharing check-ins' })
-    expect(alert.compareDocumentPosition(sharing) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0)
-    fireEvent.click(screen.getByRole('button', { name: 'Cancel, and go on sharing…' }))
+    // Worth a look, not an alarm (review of #341).
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(used.compareDocumentPosition(sharing) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0)
+    fireEvent.click(within(used).getByRole('button', { name: 'Cancel, and go on sharing…' }))
     const said = await screen.findByText('Cancelled. Sharing goes on.')
     expect(said.closest('[role="status"]')).not.toBeNull()
-    await vi.waitFor(() => expect(screen.queryByRole('alert')).toBeNull())
+    await vi.waitFor(() =>
+      expect(screen.queryByRole('region', { name: 'A recovery card was used' })).toBeNull(),
+    )
     expect(document.activeElement).toBe(heading)
   })
 })

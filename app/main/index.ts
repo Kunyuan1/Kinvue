@@ -65,8 +65,8 @@ import {
   type Answer,
   type Confirm,
 } from "./confirmation";
-import { showCard } from "./card-window";
-import { type Asker, createSharing, type Sharing, type ShowCard } from "./sharing";
+import { openCard } from "./card-window";
+import { type Asker, createSharing, type Sharing, type OpenCard } from "./sharing";
 import { settleOnce } from "./seal-loop";
 import type { KeyStatus, SetKeyResult } from "../shared/api-key";
 import { protectedRestores, unconfirmedRestores, type PageEvents } from "./protected-restore";
@@ -157,8 +157,10 @@ const { page, problem: pageProblem } = resolvedPage;
 // Kinvue's own page, opens nothing new, and embeds nothing. A redirect is a
 // navigation too, and so is a subframe's: `will-navigate` is the main frame's
 // alone, and a subframe is the cheapest way to reach another page without
-// disturbing it (review of #169). Nothing here navigates or opens windows on
-// purpose, so a refusal is only ever something going wrong.
+// disturbing it (review of #169). Nothing here goes anywhere on purpose. One
+// window is pressed to on purpose: the recovery card's two buttons are links,
+// read by `card-window.ts` at `will-frame-navigate` and refused there as well
+// (KV-340). Any other refusal is something going wrong.
 app.on("web-contents-created", (_event, contents) => {
   contents.on("will-navigate", (details) => {
     if (!isAppUrl(details.url, page)) details.preventDefault();
@@ -265,12 +267,12 @@ const confirmIn =
     return answerFor(shown, response, signal.aborted);
   };
 
-/** KV-340. Shows a recovery card over the window that asked for it. False: nobody saw it. */
-const showCardIn =
-  (event: IpcMainInvokeEvent): ShowCard =>
-  async (card) => {
+/** KV-340. Opens somewhere to show a recovery card, over the window that asked for one. */
+const openCardIn =
+  (event: IpcMainInvokeEvent): OpenCard =>
+  async () => {
     const window = BrowserWindow.fromWebContents(event.sender);
-    return window !== null && (await showCard(window, card));
+    return window === null ? null : openCard(window);
   };
 
 function createWindow(): BrowserWindow {
@@ -881,7 +883,7 @@ function registerIpc(
   handle("sharing:card", (): Promise<CardNow> => sharing.card());
   handle(
     "sharing:makeCard",
-    (event): Promise<CardResult> => sharing.makeCard(confirmIn(event), showCardIn(event)),
+    (event): Promise<CardResult> => sharing.makeCard(confirmIn(event), openCardIn(event)),
   );
   handle(
     "sharing:cancelCard",

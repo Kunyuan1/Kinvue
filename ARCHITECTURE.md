@@ -3533,7 +3533,11 @@ the phone's words for the countdown, come next.
   dashboard's page cannot read it, nor fetch it (T8).
 - **Shown once.** It can be printed through the system's own dialog, or copied by hand by
   someone with no printer. Closed, the code is gone, and a card not on paper is replaced by
-  making another. A card made while another's window is open closes that one: it is void.
+  making another.
+- **Its window is opened before the card is made** (review of #341), so one that will not open
+  costs nobody the card they have. A window still showing the card before is hidden before the
+  relay is asked and then closed, since that card may be void whether or not an answer comes. It
+  is given back only when the relay refused outright, and so replaced nothing.
 - **Confirmed in main's dialog**, as KV-296's steps are: making one, saying the one there is
   stops working when there is one, and cancelling one that was used, saying when it was used and
   when sharing ends. Refusing is the default. A page that could do either alone could make void
@@ -3541,12 +3545,21 @@ the phone's words for the countdown, come next.
 - **Which card is replaced is main's own reading of the relay**, taken before the question, so a
   card made meanwhile is not replaced unasked.
 - **An answer lost** keeps the card in memory, unshown, and asking again sends that same one
-  with nothing more to confirm. The screen says nobody has its code until then.
+  with nothing more to confirm. The screen says nobody has its code until then. It is let go of
+  after 15 minutes (`UNFINISHED_MS`): it is a code that ends every share, and nobody may come
+  back to it.
 - **A card used is said at the top of the dashboard**, whoever is shown, with when sharing ends
-  and the way to cancel, in amber. The relay is asked when the dashboard opens and every hour it
-  is left open, and a use once known goes on being said while the relay is silent.
+  and the way to cancel, in amber and spoken politely, not as an alert. It can be cancelled
+  under Sharing too. The relay is asked when the dashboard opens, every hour it is left open,
+  five minutes after an ask that came to nothing, and again as sharing is due to end.
+- **A use once known goes on being said** while the relay is silent, or this computer's own
+  files will not open, since the 72 hours run either way. Main remembers it, so reloading the
+  page does not lose it (review of #341). What was asked before a card was made or cancelled is
+  told to nobody who asks after.
 - **Never “no card” when it is not known.** An answer that did not come, or was not one, is said
-  as that.
+  as that; so is a relay's address or a key that is locked or not read yet (review of #341).
+- **Making it, and cancelling its use, are the person's own to do**, and both dialogs say so in
+  the same words. The dashboard around them still speaks to the caregiver.
 - **Not withheld where removing someone is not** (review of #301): a second person taking
   readings here, or a history that will not open, stops neither.
 - **A pairing refused because a card is in use says so**, and where to cancel it.
@@ -3559,7 +3572,8 @@ the phone's words for the countdown, come next.
 - **Nothing checks that it is on paper.** The app knows that a card was made, not that anyone
   has it, and says so beside the way to make another.
 - **A use is noticed only when the app is open.** Nothing is raised by a computer left off for
-  the three days; the caregivers' phones are told meanwhile.
+  the three days; the caregivers' phones are told meanwhile. And what main remembers goes with
+  the app: opened while the relay is silent, it says that it does not know.
 - **The card tells its reader to use it in Kinvue on another computer, which cannot be done
   until the next part is built.** Neither has been released.
 - **A check-in device whose shares a card ended says so**, and still lists whoever it had.
@@ -3568,9 +3582,11 @@ the phone's words for the countdown, come next.
 answered by a script. A card was made; its code was not in the dashboard's page, which could not
 fetch the card's address; the window's buttons were pressed by mouse and by keyboard; the card
 was used with the code read off it, said on the dashboard, and cancelled; and one card was
-replaced by another. That run is what found the buttons doing nothing: main's guard on every
-window refuses a press before `will-navigate`, where they were first read. The card was drawn to
-a PDF, on one page. The system's print dialog was stood in for, and no paper was printed.
+replaced by another. With an answer from the relay lost, the window before it closed and the
+same card was finished; with one refused, the window before it came back. The first such run is
+what found the buttons doing nothing: main's guard on every window refuses a press before
+`will-navigate`, where they were first read. The card was drawn to a PDF, on one page. The
+system's print dialog was stood in for, and no paper was printed.
 
 **The first screens (KV-318).** Built 2026-12-27, the second part of #42: pairing, and the
 latest check-ins of each person followed. History, trends, and a view of several people came

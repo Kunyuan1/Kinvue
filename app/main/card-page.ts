@@ -27,6 +27,17 @@ export interface CardShown {
   madeOn: string
 }
 
+/** Somewhere to show a card, opened before the card is made (review of #341). */
+export interface CardPlace {
+  /** Shows it. Whether it could be: when not, nobody has its code. */
+  show(card: CardShown): Promise<boolean>
+  /** There is no card to show. `beforeWorks`: the one shown before still does, so it is back. */
+  drop(beforeWorks: boolean): void
+}
+
+/** The page while there is no card yet, in a window nobody sees. */
+export const CARD_WAITING = '<!doctype html><title>Kinvue recovery card</title>'
+
 /** What printing came to, said on the page. */
 export type CardNote = 'printed' | 'not-printed'
 

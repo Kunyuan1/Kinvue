@@ -20,19 +20,34 @@ const BUTTON =
  * be noticed in, on a dashboard that may be left open for days.
  */
 export const CARD_ASK_MS = 60 * 60 * 1000
+/** And how soon when it was not known: a slow start, or a relay that did not answer. */
+export const CARD_RETRY_MS = 5 * 60 * 1000
 
 const NOT_ASKED: CardNow = {
   step: 'unknown',
   words: 'Whether there is a recovery card could not be asked just now.',
 }
 
-/** Where the card stands, or null until it is first known; and asking again. */
+/** Where the card stands, or null until it is first known; asking again; and one cancelled. */
 export interface AskedCard {
   card: CardNow | null
   ask: () => void
+  /** Main cancelled the one in use: not said as used while it is asked about again. */
+  cancelled: () => void
 }
 
-/** Asked once for the whole dashboard: the line at its top and the sharing section agree. */
+/** When to ask again: as sharing is due to end too, so no line says it will once it has. */
+function askAgainIn(card: CardNow | null): number {
+  if (card?.step === 'unknown') return CARD_RETRY_MS
+  if (card?.step !== 'used') return CARD_ASK_MS
+  const left = card.endsAt - Date.now()
+  return left > 0 ? Math.min(left, CARD_ASK_MS) : CARD_RETRY_MS
+}
+
+/**
+ * Asked once for the whole dashboard: the line at its top and the sharing section agree. That
+ * one was used is remembered by main while the relay is silent, not here (review of #341).
+ */
 export function useRecoveryCard(): AskedCard {
   const [card, setCard] = useState<CardNow | null>(null)
   /** The last ask made: an earlier one answered after it is dropped. */
@@ -40,25 +55,29 @@ export function useRecoveryCard(): AskedCard {
   const ask = useCallback((): void => {
     const mine = (asks.current += 1)
     const say = (next: CardNow): void => {
-      if (asks.current !== mine) return
-      // One known to be used goes on being said while the relay is silent: the 72 hours run
-      // whether or not it answers.
-      setCard((was) => (next.step === 'unknown' && was?.step === 'used' ? was : next))
+      if (asks.current === mine) setCard(next)
     }
     window.kinvue.recoveryCard().then(say, (e: unknown) => {
       console.error('Could not ask about the recovery card.', e)
       say(NOT_ASKED)
     })
   }, [])
+  const cancelled = useCallback((): void => {
+    setCard({ step: 'none', unfinished: false })
+    ask()
+  }, [ask])
   useEffect(() => {
     ask()
-    const timer = setInterval(ask, CARD_ASK_MS)
     return () => {
-      clearInterval(timer)
       asks.current += 1
     }
   }, [ask])
-  return { card, ask }
+  // Set again by each answer, which is a new one even when it says the same.
+  useEffect(() => {
+    const timer = setTimeout(ask, askAgainIn(card))
+    return () => clearTimeout(timer)
+  }, [ask, card])
+  return { card, ask, cancelled }
 }
 
 /** What a step with the card came to; a call that never reached main changed nothing. */
@@ -72,32 +91,25 @@ const ENDED =
   'A recovery card ended sharing with everyone. Nothing more is sent from this computer. To ' +
   'share again, enrol it with a new token and pair each phone again.'
 
-/**
- * At the top of the dashboard, whoever's check-ins are shown: that a card was used, when
- * sharing ends, and the way to cancel. Nothing otherwise. Amber, not red: worth a look.
- */
-export function CardUsed({
-  asked: { card, ask },
+/** The way to cancel a card that was used, and what that means. */
+function CancelUse({
+  asked: { ask, cancelled },
   onDone,
 }: {
   asked: AskedCard
-  /** What cancelling came to, for the dashboard to say: this goes once it is cancelled. */
   onDone: (result: CardResult) => void
 }) {
   const [busy, setBusy] = useState(false)
-  if (card?.step !== 'used') return null
   const cancel = async (): Promise<void> => {
     setBusy(true)
     const result = await resultOf(window.kinvue.cancelRecoveryCard())
     setBusy(false)
-    ask()
+    if (result.ok) cancelled()
+    else ask()
     onDone(result)
   }
   return (
-    <div className="mb-6 rounded-lg border border-(--color-line) p-4 text-sm">
-      <p role="alert" className="text-(--color-elevated)">
-        {cardUsedLine(card)}
-      </p>
+    <>
       <p className="mt-2 text-(--color-muted)">
         Everyone with access is told. If the card was not meant to be used, cancelling keeps
         everyone&rsquo;s access, and that card stops working.
@@ -110,14 +122,47 @@ export function CardUsed({
       >
         Cancel, and go on sharing&hellip;
       </button>
-    </div>
+    </>
+  )
+}
+
+/**
+ * At the top of the dashboard, whoever's check-ins are shown: that a card was used, when
+ * sharing ends, and the way to cancel. Nothing otherwise. Amber, not red, and spoken politely,
+ * not as an alert: worth a look (review of #341).
+ */
+export function CardUsed({
+  asked,
+  onDone,
+}: {
+  asked: AskedCard
+  /** What cancelling came to, for the dashboard to say: this goes once it is cancelled. */
+  onDone: (result: CardResult) => void
+}) {
+  const used = asked.card?.step === 'used' ? asked.card : null
+  // The line's own region is always there, unseen while empty: one drawn already holding its
+  // text often is not spoken.
+  return (
+    <section
+      aria-label={used === null ? undefined : 'A recovery card was used'}
+      className={
+        used === null ? undefined : 'mb-6 rounded-lg border border-(--color-line) p-4 text-sm'
+      }
+    >
+      <p aria-live="polite" className="text-(--color-elevated)">
+        {used !== null && cardUsedLine(used)}
+      </p>
+      {used !== null && <CancelUse asked={asked} onDone={onDone} />}
+    </section>
   )
 }
 
 /** Under Sharing: whether there is a card, and making one. */
-export function RecoveryCard({ asked: { card, ask } }: { asked: AskedCard }) {
+export function RecoveryCard({ asked }: { asked: AskedCard }) {
+  const { card, ask } = asked
   const [busy, setBusy] = useState(false)
   const [said, setSaid] = useState<string | null>(null)
+  const heading = useRef<HTMLHeadingElement>(null)
   if (card === null || card.step === 'not-set-up') return null
 
   const make = async (): Promise<void> => {
@@ -147,7 +192,18 @@ export function RecoveryCard({ asked: { card, ask } }: { asked: AskedCard }) {
         )
       case 'used':
         return (
-          <p className="mt-2">{cardUsedLine(card)} Cancelling is at the top of this page.</p>
+          // Here as well as at the top, which says to look here if it cannot be shown.
+          <>
+            <p className="mt-2">{cardUsedLine(card)}</p>
+            <CancelUse
+              asked={asked}
+              onDone={({ ok, words }) => {
+                setSaid(words)
+                // The button pressed goes with what it cancelled.
+                if (ok) heading.current?.focus()
+              }}
+            />
+          </>
         )
       case 'ended':
         return <p className="mt-2">{ENDED}</p>
@@ -158,7 +214,8 @@ export function RecoveryCard({ asked: { card, ask } }: { asked: AskedCard }) {
             <p className="mt-2 text-(--color-muted)">
               {card.step === 'none'
                 ? 'There is no recovery card. If this computer is lost, stolen or broken, a card ' +
-                  'kept on paper is the only way to stop sharing check-ins without it.'
+                  'kept on paper is the only way to stop sharing check-ins without it. It is for ' +
+                  'the person whose check-ins these are to make, and to keep.'
                 : 'A recovery card has been made. This computer keeps no copy and cannot show it ' +
                   'again. If it is not on paper somewhere safe, make a new one: the one before ' +
                   'then stops working.'}
@@ -166,7 +223,7 @@ export function RecoveryCard({ asked: { card, ask } }: { asked: AskedCard }) {
             {card.unfinished && (
               <p className="mt-2">
                 The relay did not answer while a card was being made, so nobody has its code yet.
-                Finish making it before closing Kinvue.
+                Finish making it soon, and before closing Kinvue.
               </p>
             )}
             <button
@@ -188,7 +245,9 @@ export function RecoveryCard({ asked: { card, ask } }: { asked: AskedCard }) {
 
   return (
     <div className="mt-6">
-      <h3 className="font-semibold">Recovery card</h3>
+      <h3 ref={heading} tabIndex={-1} className="font-semibold">
+        Recovery card
+      </h3>
       {body}
       <p aria-live="polite" className="mt-2 min-h-5">
         {said}
