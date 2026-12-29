@@ -33,6 +33,8 @@ final class Phone {
     static volatile boolean inFront;
     /** Whether Android has put it away, which can be a while after another is in front. */
     static volatile boolean putAway;
+    /** What the screen went through, for a test that fails to say. */
+    private static final StringBuffer WENT = new StringBuffer();
 
     static {
         ((Application) TEST.getTargetContext().getApplicationContext()).registerActivityLifecycleCallbacks(new Watch());
@@ -78,6 +80,7 @@ final class Phone {
         press("KEYCODE_WAKEUP");
         shell("wm dismiss-keyguard");
         SystemClock.sleep(500);
+        WENT.append(" awake,locked=").append(locked());
         typePinUntil("the phone is unlocked", () -> !locked());
         until("nothing is over the screen", () -> !focus().contains("NotificationShade"));
     }
@@ -168,36 +171,45 @@ final class Phone {
     static void until(String what, Callable<Boolean> so) throws Exception {
         long end = SystemClock.elapsedRealtime() + 30_000;
         while (!so.call()) {
-            if (SystemClock.elapsedRealtime() > end) throw new AssertionError("never came: " + what + "; " + focus());
+            if (SystemClock.elapsedRealtime() > end) throw new AssertionError("never came: " + what + "; " + focus() + "; at " + SystemClock.elapsedRealtime() + WENT);
             SystemClock.sleep(100);
         }
     }
 
     private static final class Watch implements Application.ActivityLifecycleCallbacks {
 
+        private static void went(String what, Activity through) {
+            WENT.append(' ').append(what).append(through == screen ? "@" : "(another)@").append(SystemClock.elapsedRealtime());
+        }
+
         @Override
         public void onActivityCreated(Activity made, Bundle state) {
             if (made instanceof MainActivity ours) screen = ours;
+            went("made", made);
         }
 
         @Override
         public void onActivityResumed(Activity shown) {
             if (shown == screen) inFront = true;
+            went("resumed", shown);
         }
 
         @Override
         public void onActivityPaused(Activity shown) {
             if (shown == screen) inFront = false;
+            went("paused", shown);
         }
 
         @Override
         public void onActivityStarted(Activity shown) {
             if (shown == screen) putAway = false;
+            went("started", shown);
         }
 
         @Override
         public void onActivityStopped(Activity shown) {
             if (shown == screen) putAway = true;
+            went("stopped", shown);
         }
 
         @Override
