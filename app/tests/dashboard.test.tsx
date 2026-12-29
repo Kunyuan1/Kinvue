@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, within, waitFor } from '@testing-library/react'
 import App from '@renderer/App'
 import SectionBoundary from '@kinvue/ui/SectionBoundary'
+import { DAY_CHECK_MS } from '@renderer/components/SinceLast'
 import { deviceDay, replacing } from '@renderer/components/HistoryPanel'
 import {
   NewerStoreError,
@@ -715,6 +716,64 @@ describe('how far back a card’s usual reaches (KV-154)', () => {
     )
     const seededNote = screen.getByText(/^Their usual here is partly seeded demo data — 3 of the 8/)
     expect(seededNote.compareDocumentPosition(stale) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
+})
+
+describe('how long since their last check-in (KV-346)', () => {
+  const NOW = Date.parse('2026-10-01T09:00:00.000Z')
+  const LONG = /longer than usual/
+  /** One a day, the last of them `ago` days before the 1st. */
+  const daily = (ago: number, overrides: Partial<SessionRecord> = {}): SessionRecord[] =>
+    Array.from({ length: 10 }, (_, i) => ({
+      ...session({ id: `d-${i}`, capturedAt: new Date(NOW - (ago + 9 - i) * 86_400_000).toISOString() }),
+      personId: DEMO_PERSON_ID,
+      timeZone: 'UTC',
+      ...overrides,
+    }))
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] })
+    vi.setSystemTime(NOW)
+  })
+  afterEach(() => vi.useRealTimers())
+
+  it('says so with the numbers, asks nothing of anyone, and blames nobody', async () => {
+    listSessions.mockResolvedValue(daily(3))
+    render(<App />)
+    const line = (await screen.findByText(LONG)).textContent
+    expect(line).toContain('The last check-in here was 3 days ago, on ')
+    expect(line).toContain(`longer than usual for ${DEMO_PERSON_NAME}`)
+    expect(line).toContain('Usually the next one comes the next day, as it did all of the last 9 times.')
+    expect(line).not.toMatch(/miss|skip|forg|late|should|overdue|worr|urgent|emergency|\byou/i)
+  })
+
+  it('says nothing of yesterday, and does once the day has gone by with the page left open', async () => {
+    listSessions.mockResolvedValue(daily(1))
+    render(<App />)
+    await screen.findByText('People on this computer')
+    expect(screen.queryByText(LONG)).toBeNull()
+    // Midnight, where the person is, is 15 hours on.
+    act(() => void vi.advanceTimersByTime(14 * DAY_CHECK_MS))
+    expect(screen.queryByText(LONG)).toBeNull()
+    act(() => void vi.advanceTimersByTime(DAY_CHECK_MS))
+    expect(screen.getByText(LONG).textContent).toContain('2 days ago')
+  })
+
+  it('looks again when the computer is woken, whose timers slept too', async () => {
+    listSessions.mockResolvedValue(daily(1))
+    render(<App />)
+    await screen.findByText('People on this computer')
+    vi.setSystemTime(NOW + 2 * 86_400_000)
+    fireEvent.focus(window)
+    expect(screen.getByText(LONG).textContent).toContain('3 days ago')
+  })
+
+  it('says nothing of the demo, whose days are nobody’s', async () => {
+    listPeople.mockResolvedValue({ people: [], demo: true, checkedIn: false })
+    listSessions.mockResolvedValue(daily(9, { personId: THE_DEMO, seeded: true }))
+    render(<App />)
+    await waitFor(() => expect(listSessions).toHaveBeenCalled())
+    await act(async () => undefined)
+    expect(screen.queryByText(LONG)).toBeNull()
   })
 })
 

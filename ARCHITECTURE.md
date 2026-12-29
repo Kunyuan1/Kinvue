@@ -1055,7 +1055,7 @@ measurement, and the card says which.
 
 This matters more the further away the caregiver is. From the same room, a failed capture
 is visible — someone watched it happen. From three hours away, a discarded one is
-indistinguishable from silence, which is what #44 is about.
+indistinguishable from silence, which the next section is about.
 
 **The failures that are not this.** No API key — or a key the service rejects — is setup;
 a camera another application is holding is hardware; and an SDK failure a lost connection
@@ -1113,8 +1113,8 @@ the network was the likeliest reason. But that argues for a different card, not 
 the day, and the day is lost: the person sat down, the camera ran its whole ceiling, and
 because the capture now fails they are never asked the questions either, so the answers a
 stored `insufficient-signal` check-in would have carried are gone too. That is the thing
-this section argues against. It is left open with the expired reading below, and belongs
-with #44. A capture that ran to its ceiling and measured anything a rule can read is still
+this section argues against. It is left open with the expired reading below, and is
+#347's. A capture that ran to its ceiling and measured anything a rule can read is still
 stored and judged like any other.
 
 **An expired reading is none of those.** It is a timer, and grouping it with setup,
@@ -1122,7 +1122,57 @@ hardware and the connection hides the harder question: the person sat down, the 
 measured well, they answered, and a clock ran out. Today that day is discarded, which is the
 very thing this section argues against. The TTL itself is right — a reading must not
 be stored beside answers about a different moment — but "these two cannot be one check-in"
-is not the same as "neither exists". Left open deliberately, and it belongs with #44.
+is not the same as "neither exists". Left open deliberately, and it is #347's.
+
+---
+
+## Why a day with no check-in is said, and not scored (KV-346)
+
+Decided and built 2026-12-29, the first half of #44. From the same room a skipped check-in is
+obvious; from far away it is silence, which is easily taken for a quiet day. So the dashboard
+and the caregiver's phone say when it has been **longer than usual since the last check-in**.
+
+- **Usual is this person's own**, as everything else here is. The rule (`core/session/gap.ts`)
+  takes the last 14 gaps between the days they checked in on, and calls usual the number of
+  days that covers all but one in ten of them. Somebody who checks in twice a week has not
+  missed the days between, and one stay in hospital does not hide the next fortnight. Under six
+  gaps, a week of check-in days, it says nothing. All three numbers are judgement, not evidence.
+- **Only once a whole day has gone by.** It counts calendar days where the person is, never
+  hours: today is not over, so a check-in due today is not late. A sentence that came at noon
+  because they are usually done by ten would be the real-time alert this is not (#43).
+- **It gives its numbers**: how many days, what is usual, and how often that held.
+- **A fact about the days, never about the person.** It is no verdict, has no severity or
+  colour, and neither the scorer nor the baseline reads it. No word of it says *missed*, *late*
+  or *should*: a skipped day is not a failure of theirs, and the dashboard is read at the
+  computer they check in at. It guesses at no reason.
+- **A capture the camera could not use counts as a check-in.** They sat down for it.
+- **An invented day counts for nothing**, so the demo never says it.
+- **A record with no zone it can read ends the count**, since which day it was is not known.
+
+**The phone says it only when it could know.** The relay has to have answered, with nothing
+missing or held aside, and it is judged as of that answer: with no signal, the phone already
+says that there may be newer. Even then a check-in nobody took and one that a computer switched
+off has yet to send look the same from there, so it says both. It says nothing when the last
+check-in to come was deleted since: they did check in, and when they deleted it is their own
+(KV-31).
+
+*Its limits:*
+
+- **It does not know weekdays.** For somebody who checks in only from Monday to Friday, three
+  days is usual, so a missed Wednesday is not said until Saturday. Learning a weekly pattern
+  needs more weeks than it has reason to wait for.
+- **After a second long gap in fourteen, the longer one is usual** until it is far enough back.
+- **On the dashboard, a check-in taken and then deleted is not known of**: what is kept of one
+  is when it was deleted, not when it was taken (KV-21). So it speaks of the last check-in *here*.
+- **On a phone, usual starts from where sharing did** (KV-32), so for the first week it is quiet.
+- **Two kinds of day are counted as having none when the person did sit down**: an expired
+  reading, and an offline capture that measured nothing (above, #347).
+- **The history counts the days between check-ins and says no more of them.** Whether an earlier
+  gap was a long one is not said once it is over.
+
+*Seen outside the tests:* the built app over a scratch history, and the phone's screens in a
+browser over a real relay, answering and then stopped. Not seen on a phone, in the Android app,
+or with a screen reader.
 
 ---
 
@@ -3736,7 +3786,8 @@ next (KV-321, below). In `caregiver/screens/`, over the client above and nothing
   not know. A message a newer app could read is told from one nothing could, so nobody is
   sent to an update that would not help.
 - **A card that is not from today says so**, by the person's day and not the phone's, or
-  yesterday's "looks normal" reads as this morning's. That it is *missing* is #44's to say.
+  yesterday's "looks normal" reads as this morning's. When that is longer than usual for them,
+  it says that instead (KV-346).
 - **It asks on opening, on coming back to the app, every five minutes while shown, and when
   asked to.** Never while hidden (review of #319): a check-in fetched at 3 in the morning by an
   app nobody was looking at would be shown to the person as fetched then. Asking an empty
@@ -3777,8 +3828,9 @@ check-in this phone holds for them.
   ones, so a chart that begins where sharing did is not read as beginning where they did.
 - **Days with none are counted, and no more is said of them.** "No check-in is shown here for
   the 3 days between", by the days where the person was. Some people check in twice a week:
-  whether one was missed is #44's. A gap in the *stream* cannot be inside the history, since
-  receiving stops at one (T13); it is said above it, as on the first screen, by the same code.
+  that a gap was long is said only while it lasts (KV-346). A gap in the *stream* cannot be
+  inside the history, since receiving stops at one (T13); it is said above it, as on the first
+  screen, by the same code.
 - **A fortnight of days at a time**, every rule in full on each. A press adds a fortnight and
   puts the focus on the first day it added, so reading goes on from there.
 - **Several people are a line each at the top, in the order they were paired.** Never whoever

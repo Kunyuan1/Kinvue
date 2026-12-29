@@ -42,6 +42,7 @@ import type { KeyStatus } from '../shared/api-key'
 import type { PeopleNow, PersonShown } from '../shared/people'
 import SessionCard from '@kinvue/ui/SessionCard'
 import DeliveryLine from './components/DeliveryLine'
+import SinceLast from './components/SinceLast'
 import TrendChart from '@kinvue/ui/TrendChart'
 import { dashboardErrorText, staleText } from './dashboardError'
 import { describeDeleted } from '@kinvue/core/session/lifecycle'
@@ -1059,6 +1060,15 @@ function Dashboard(): React.JSX.Element {
               personId={viewedId}
               name={viewedName ?? UNNAMED}
             />
+          </SectionBoundary>
+        )}
+        {sessions !== null && viewedId !== null && (
+          <SectionBoundary
+            fallback="How long it has been since their last check-in could not be shown."
+            className="mt-3"
+            resetKey={sessions}
+          >
+            <SinceLast sessions={sessions} personId={viewedId} name={viewedName ?? UNNAMED} />
           </SectionBoundary>
         )}
       </header>

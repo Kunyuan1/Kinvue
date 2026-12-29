@@ -32,6 +32,7 @@ const REACHED = [
   'core/session/answers.ts',
   'core/session/check.ts',
   'core/session/format.ts',
+  'core/session/gap.ts',
   'core/session/people.ts',
   'core/session/time.ts',
   'core/session/usable.ts',

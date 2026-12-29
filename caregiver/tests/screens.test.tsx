@@ -181,6 +181,56 @@ describe('sharing the relay says has ended, unsigned (KV-317)', () => {
   })
 })
 
+describe('longer than usual since a check-in (KV-346)', () => {
+  const DAY = 24 * 60 * 60 * 1000
+  /** One a day, the last of them `ago` days before now. */
+  const daily = (ago: number): SharedRecord[] =>
+    Array.from({ length: 8 }, (_, i) =>
+      checkIn(`d-${String(i)}`, new Date(NOW - (ago + 7 - i) * DAY).toISOString()),
+    )
+  const notes = (): string => screen.getByRole('status').textContent
+  const LONG = 'longer than usual'
+
+  it('is said with the numbers, and with what this phone cannot tell', async () => {
+    client.read.mockResolvedValue(holding(...daily(3)))
+    await open()
+    expect(notes()).toMatch(/^No check-in has reached this phone since .*17.*, 3 days ago\. That is longer than usual for them\./)
+    expect(notes()).toContain('Usually the next one comes the next day, as it did all of the last 7 times.')
+    expect(notes()).toContain('may be off or offline: this phone cannot tell which')
+    // In place of the line it says more than, not beside it.
+    expect(notes()).not.toContain('no check-in from today')
+    expect(screen.getByText('Looks normal')).toBeTruthy()
+  })
+
+  it('is not said of yesterday, when only that there is none from today is', async () => {
+    client.read.mockResolvedValue(holding(...daily(1)))
+    await open()
+    expect(notes()).toContain('no check-in from today')
+    expect(notes()).not.toContain(LONG)
+  })
+
+  it('waits for the relay’s answer, and is not said when it does not give one', async () => {
+    client.read.mockResolvedValue(holding(...daily(3)))
+    client.receive.mockResolvedValue({ kind: 'unreachable' })
+    await open()
+    expect(notes()).toContain('could not be reached')
+    expect(notes()).toContain('no check-in from today')
+    expect(notes()).not.toContain(LONG)
+    client.receive.mockResolvedValue(RECEIVED)
+    await press('Ask for new check-ins')
+    expect(notes()).toContain(LONG)
+  })
+
+  it('is on their line, where several are followed', async () => {
+    shares = [MUM, { ...MUM, id: 'b', name: 'Dad' }]
+    client.read.mockImplementation(async (id) => holding(...daily(id === 'a' ? 3 : 1)))
+    await open()
+    const lines = within(screen.getByRole('navigation')).getAllByRole('button').map((b) => b.textContent)
+    expect(lines[0]).toMatch(/^MumLast check-in .*17.*, longer ago than usual$/)
+    expect(lines[1]).toMatch(/^DadLast check-in .*19[^,]*$/)
+  })
+})
+
 describe('a recovery card in use (KV-344)', () => {
   const DAY = 24 * 60 * 60 * 1000
   const inUse = { kind: 'in-use', endsAt: NOW + 2 * DAY } as const
