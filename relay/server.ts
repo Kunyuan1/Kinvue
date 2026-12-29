@@ -52,7 +52,7 @@ import {
   type Posted,
 } from '@kinvue/core/sync/protocol'
 import { hashOf, signedBy } from './keys'
-import { CardInUseError, type RelayStore, type Role } from './store'
+import { CardInUseError, RelayFullError, type RelayStore, type Role } from './store'
 
 /**
  * The household's relay, as HTTP (KV-39). Its routes, each for one role but one:
@@ -709,10 +709,17 @@ export function createRelayServer({
     return { key, role, body }
   }
 
-  /** For a call that lets someone in, refused while a card is in use. */
-  const cardInUse = (err: unknown): never => {
-    throw err instanceof CardInUseError ? new Refusal(409, REFUSED.cardInUse) : err
+  /** For a call that lets someone in, refused when nobody may be. */
+  const notLetIn = (err: unknown): never => {
+    if (err instanceof CardInUseError) throw new Refusal(409, REFUSED.cardInUse)
+    throw err instanceof RelayFullError ? new Refusal(409, REFUSED.full) : err
   }
+
+  /** For a device that was this relay's when it asked, and not by its turn in the store. */
+  const noLongerDevice = async (key: string): Promise<Refusal> =>
+    (await store.roleOf(key)) === 'retired'
+      ? new Refusal(410, REFUSED.retired)
+      : new Refusal(401, REFUSED.notEnrolled)
 
   const only = (role: Role, wanted: keyof typeof FOR): void => {
     if (role !== wanted) throw new Refusal(403, FOR[wanted])
@@ -758,8 +765,13 @@ export function createRelayServer({
       }
       throw err
     }
-    const { key, role, body } = request
+    const { key, body } = request
     const at = now()
+    // Again, by the time this is answered at: the body can take a minute to come, and a recovery
+    // card's 72 hours be over by then (review of #333).
+    await store.endDue(at)
+    const role = await store.roleOf(key)
+    if (role === null && !open) throw new Refusal(401, REFUSED.notEnrolled)
 
     if (path === ROUTES.enrol && req.method === 'POST') {
       const value = parseJson(body)
@@ -875,7 +887,7 @@ export function createRelayServer({
     }
     if (path === ROUTES.pairings && req.method === 'POST') {
       only(role, 'device')
-      send(res, 201, await store.openPairing(at).catch(cardInUse))
+      send(res, 201, await store.openPairing(at).catch(notLetIn))
       return
     }
     const pairing = /^\/v1\/pairings\/([^/]+)(\/confirm|\/device)?$/.exec(path)
@@ -896,7 +908,7 @@ export function createRelayServer({
       }
       const confirming = step === '/confirm' ? step : undefined
       if (confirming !== undefined && req.method === 'POST') {
-        const result = await store.confirm(id, at).catch(cardInUse)
+        const result = await store.confirm(id, at).catch(notLetIn)
         if (result === 'unknown') throw new Refusal(404, 'no such pairing')
         if (result === 'not-revealed') throw new Refusal(409, 'the viewer has not revealed')
         if (result === 'key-in-use') throw new Refusal(409, REFUSED.keyInUse)
@@ -925,13 +937,14 @@ export function createRelayServer({
       const value = parseJson(body)
       const problem = checkSetCard(value)
       if (problem !== null) throw new Refusal(400, problem)
-      const { card, vouch } = value as SetCard
+      const { card, vouch, replaces } = value as SetCard
       // Refused, not kept: a phone would check it and delete nothing, and by the day that
       // is found out the device that could have signed another is gone.
       if (!signedBy(key, cardBytes(card), vouch)) throw new Refusal(422, REFUSED.vouch)
-      const result = await store.setCard(key, { card, vouch }, at)
-      if (result === 'not-device') throw new Refusal(401, REFUSED.notEnrolled)
+      const result = await store.setCard(key, { card, vouch, replaces }, at)
+      if (result === 'not-device') throw await noLongerDevice(key)
       if (result === 'in-use') throw new Refusal(409, REFUSED.cardInUse)
+      if (result === 'changed') throw new Refusal(409, REFUSED.cardChanged)
       if (result === 'key-in-use') throw new Refusal(409, REFUSED.keyInUse)
       send(res, 204)
       return
@@ -956,7 +969,9 @@ export function createRelayServer({
     }
     if (path === ROUTES.cardUse && req.method === 'DELETE') {
       only(role, 'device')
-      if (!(await store.cancelCard(at))) throw new Refusal(409, REFUSED.cardNotUsed)
+      const result = await store.cancelCard(key, at)
+      if (result === 'not-device') throw await noLongerDevice(key)
+      if (result === 'not-used') throw new Refusal(409, REFUSED.cardNotUsed)
       send(res, 204)
       return
     }

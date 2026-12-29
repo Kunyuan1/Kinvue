@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import {
   CARD_WAIT_MS,
+  MAX_VIEWERS,
   cardBytes,
   cardEndingBytes,
   type CardProof,
@@ -48,8 +49,11 @@ const signed = (by: Identity, text: string): string =>
 const ask = (who: Identity, method: string, route: string, body?: unknown) =>
   call(base, who, { method, path: route, body, at: clock })
 
-const setCard = (which = card, by = device) =>
-  ask(device, 'POST', ROUTES.card, { card: which.key, vouch: signed(by, cardBytes(which.key)) })
+/** In the place of whichever is there, as a device that has just looked would. */
+const setCard = async (which = card, by = device) => {
+  const replaces = (await store.cardStanding(clock)).card
+  return ask(device, 'POST', ROUTES.card, { card: which.key, vouch: signed(by, cardBytes(which.key)), replaces })
+}
 const proofFor = (who: Identity, at: number): CardProof => ({
   card: card.key,
   vouch: signed(device, cardBytes(card.key)),
@@ -101,6 +105,22 @@ describe('making a card', () => {
     await setCard()
     expect((await ask(before, 'GET', ROUTES.card)).status).toBe(401)
     expect((await standing()).card).toBe(card.key)
+  })
+
+  it('replaces only the card it was made to replace, so an old ask voids no newer one', async () => {
+    const [first, second] = [identity(), identity()]
+    const asking = (which: Identity, replaces: string | null) =>
+      ask(device, 'POST', ROUTES.card, { card: which.key, vouch: signed(device, cardBytes(which.key)), replaces })
+    const changed = { status: 409, json: { error: REFUSED.cardChanged } }
+    // With none there, it cannot be in the place of one.
+    expect(await asking(first, second.key)).toEqual(changed)
+    expect((await asking(first, null)).status).toBe(204)
+    expect(await asking(second, null)).toEqual(changed)
+    expect((await asking(second, first.key)).status).toBe(204)
+    expect(await asking(first, null)).toEqual(changed)
+    // And the one there, asked again, is the same card whatever it had replaced.
+    expect((await asking(second, first.key)).status).toBe(204)
+    expect((await store.cardStanding(clock)).card).toBe(second.key)
   })
 
   it('refuses one it did not sign for, keeping the one it has', async () => {
@@ -280,7 +300,11 @@ describe('using it', () => {
 })
 
 describe('a use and what the device does meanwhile (review of #333)', () => {
-  const vouched = (which: Identity) => ({ card: which.key, vouch: signed(device, cardBytes(which.key)) })
+  const vouched = (which: Identity) => ({
+    card: which.key,
+    vouch: signed(device, cardBytes(which.key)),
+    replaces: card.key,
+  })
   const useBody = () => ({
     at: clock,
     endings: Object.fromEntries([ann, bill].map((v) => [v.key, proofFor(v, clock).ending])),
@@ -302,7 +326,7 @@ describe('a use and what the device does meanwhile (review of #333)', () => {
     ['replaced', () => store.setCard(device.key, vouched(identity()), clock)],
     ['cancelled', async () => {
       await store.useCard(card.key, useBody(), clock)
-      await store.cancelCard(clock)
+      await store.cancelCard(device.key, clock)
     }],
   ])('is told the card is not known when it was %s before its turn, over HTTP', async (_, meanwhile) => {
     await setCard()
@@ -339,6 +363,30 @@ describe('a use and what the device does meanwhile (review of #333)', () => {
     expect(await again.roleOf(cy.key)).toBeNull()
     expect(await createRelayStore(path).roleOf(ann.key)).toBe('viewer')
   })
+})
+
+it('lets in as many as a card can end in one request, and no more', async () => {
+  const viewers = Array.from({ length: MAX_VIEWERS }, identity)
+  const file = await written()
+  const [entry] = Object.values(file.viewers as Record<string, object>)
+  const full = Object.fromEntries(viewers.map((who) => [who.key, { ...entry, receiveKey: receiveKey() }]))
+  const [last, ...rest] = viewers
+  if (last === undefined) throw new Error('nobody')
+  const { [last.key]: _last, ...others } = full
+  await writeFile(path, JSON.stringify({ ...file, viewers: others }), 'utf8')
+  store = createRelayStore(path)
+  const there = createRelayServer({ store, now: () => clock })
+  await new Promise((resolve) => server.close(resolve))
+  server = there
+  base = await listening(server)
+
+  expect((await ask(device, 'POST', ROUTES.pairings)).status).toBe(201)
+  await store.enrolViewer(last.key, receiveKey(), clock)
+  const refused = { status: 409, json: { error: REFUSED.full } }
+  expect(await ask(device, 'POST', ROUTES.pairings)).toEqual(refused)
+  await expect(store.enrolViewer(identity().key, receiveKey(), clock)).rejects.toThrow('no more')
+  await setCard()
+  expect((await use([last, ...rest])).status).toBe(200)
 })
 
 describe('cancelling it', () => {
@@ -412,6 +460,78 @@ describe('when its 72 hours are over', () => {
     expect((await mailbox(ann)).status).toBe(410)
   })
 
+  /**
+   * What the device is told when the 72 hours run out while it is asking. The relay looks up
+   * who is asking as the headers come, and again once the body has; `then` runs after the
+   * `nth` of those, and what is asked then goes on.
+   */
+  const askedAsItEnds = async (nth: number, then: () => Promise<void>, method: string, route: string, body?: unknown) => {
+    let looked = 0
+    const roleOf: RelayStore['roleOf'] = async (key) => {
+      const role = await store.roleOf(key)
+      looked += 1
+      if (looked === nth) await then()
+      return role
+    }
+    const over = createRelayServer({ store: { ...store, roleOf }, now: () => clock })
+    const there = await listening(over)
+    try {
+      return await call(there, device, { method, path: route, body, at: clock })
+    } finally {
+      await new Promise((resolve) => over.close(resolve))
+    }
+  }
+
+  it.each<[string, string, () => unknown]>([
+    ['a cancel', `DELETE ${ROUTES.cardUse}`, () => undefined],
+    ['another card', `POST ${ROUTES.card}`, () => {
+      const other = identity()
+      return { card: other.key, vouch: signed(device, cardBytes(other.key)), replaces: card.key }
+    }],
+    ['a check-in', `POST ${ROUTES.envelopes}`, () => ({
+      envelopes: [{ viewer: ann.key, stream: 1, sealed: sealed('one') }],
+    })],
+  ])('answers %s that comes as they run out as one that came after', async (_, asked, body) => {
+    clock = at + CARD_WAIT_MS - 1
+    const [method = '', route = ''] = asked.split(' ')
+    const answer = await askedAsItEnds(1, async () => void (clock += 1), method, route, body())
+    expect(answer).toEqual({ status: 410, json: { error: REFUSED.retired } })
+    expect((await mailbox(ann)).status).toBe(410)
+  })
+
+  it.each<[string, string, () => unknown]>([
+    ['cancelled', `DELETE ${ROUTES.cardUse}`, () => undefined],
+    ['taken another card for', `POST ${ROUTES.card}`, () => {
+      const other = identity()
+      return { card: other.key, vouch: signed(device, cardBytes(other.key)), replaces: card.key }
+    }],
+  ])('is not %s by a device whose turn came after another’s asking had ended them', async (_, asked, body) => {
+    clock = at + CARD_WAIT_MS - 1
+    const [method = '', route = ''] = asked.split(' ')
+    const first = () => store.endDue(at + CARD_WAIT_MS)
+    const answer = await askedAsItEnds(2, first, method, route, body())
+    expect(answer).toEqual({ status: 410, json: { error: REFUSED.retired } })
+    expect((await written()).card).toMatchObject({ key: card.key, use: { at } })
+  })
+
+  it('tells every device it has happened to, and not only the last', async () => {
+    const devices = [device]
+    for (const next of [identity(), identity()]) {
+      clock += CARD_WAIT_MS
+      await store.redeem(await store.issueToken(clock), { key: next.key, receiveKey: receiveKey() }, clock)
+      device = next
+      card = identity()
+      await setCard()
+      await use([])
+      devices.push(next)
+    }
+    clock += CARD_WAIT_MS
+    for (const who of devices) {
+      expect(await ask(who, 'GET', ROUTES.card)).toEqual({ status: 410, json: { error: REFUSED.retired } })
+    }
+    expect((await written()).retired).toEqual(devices.map((who) => who.key))
+  })
+
   it('tells that device why whenever it asks, another in its place or not', async () => {
     clock = at + CARD_WAIT_MS
     const told = { status: 410, json: { error: REFUSED.retired } }
@@ -429,7 +549,7 @@ describe('when its 72 hours are over', () => {
     const enrol = await ask(device, 'POST', ROUTES.enrol, { token, receiveKey: receiveKey() })
     expect(enrol.status).toBe(204)
     expect(await ask(device, 'GET', ROUTES.deliveries)).toEqual({ status: 200, json: { viewers: [] } })
-    expect((await written()).retired).toBeNull()
+    expect((await written()).retired).toEqual([])
   })
 
   it('takes another check-in device, with nobody approved and no card, and not before', async () => {
@@ -473,7 +593,8 @@ describe('the relay’s file', () => {
       [{ card: undefined }, 'card'],
       [{ card: 'x' }, 'card'],
       [{ retired: undefined }, 'retired'],
-      [{ retired: 'x' }, 'retired'],
+      [{ retired: device.key }, 'retired'],
+      [{ retired: ['x'] }, 'retired'],
       [{ card: { ...inFile, vouch: 'x' } }, 'signature'],
       [{ card: { ...inFile, use: { ...inFile.use, at: 'then' } } }, 'card.use'],
       [{ card: { ...inFile, use: { ...inFile.use, endings: others } } }, 'did not sign for'],

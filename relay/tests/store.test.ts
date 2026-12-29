@@ -67,7 +67,7 @@ const fileOf = (fields: Record<string, unknown>): string =>
     deviceReceiveKey: null,
     viewers: {},
     card: null,
-    retired: null,
+    retired: [],
     ended: {},
     tokens: {},
     pairings: {},

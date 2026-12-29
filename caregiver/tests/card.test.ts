@@ -70,7 +70,7 @@ describe('the whole way, over the relay', () => {
     return createCardClient({ address: home.base, card, now: () => home.clock.at })
   }
   const card = async () => {
-    const made = await makeCard(home.client)
+    const made = await makeCard(home.client, null)
     if (made.outcome !== 'made') throw new Error(made.outcome)
     return inHand(made.code)
   }

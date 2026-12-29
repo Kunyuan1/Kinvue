@@ -128,10 +128,16 @@ export const isCardProof = (value: unknown): value is CardProof =>
 /** When a card used at `at` ends every share. */
 export const cardEndsAt = (at: number): number => at + CARD_WAIT_MS
 
-/** POST /v1/card, by the check-in device: the card its shares may be ended with, replacing any. */
+/** POST /v1/card, by the check-in device: the card its shares may be ended with. */
 export interface SetCard {
   card: string
   vouch: string
+  /**
+   * The key of the card this takes the place of, or null for none: refused when that is not the
+   * one there. So an ask whose answer was lost, sent again after another card was made and
+   * printed, does not void it (review of #333).
+   */
+  replaces: string | null
 }
 
 /** POST /v1/card/use, by the card. */
@@ -159,9 +165,14 @@ export interface CardStanding {
 }
 
 /**
- * The largest POST /v1/card/use the relay reads: room for some 450 viewers. Only from the card,
- * as the check-in device's larger body is only its own (KV-226). Pairing has no such limit, so
- * past it a card is refused (413); no household comes near.
+ * The most viewers a relay lets in: no household comes near, and a card signs for every one of
+ * them in one request, so past what that has room for it could end nobody (review of #333).
+ */
+export const MAX_VIEWERS = 400
+
+/**
+ * The largest POST /v1/card/use the relay reads: room for `MAX_VIEWERS`. Only from the card, as
+ * the check-in device's larger body is only its own (KV-226).
  */
 export const MAX_CARD_BODY_BYTES = 64 * 1024
 
@@ -170,6 +181,7 @@ export function checkSetCard(value: unknown): string | null {
   if (!isObject(value)) return 'card: not an object'
   if (!isKey(value.card)) return 'card: not a key'
   if (!isSignature(value.vouch)) return 'vouch: not a signature'
+  if (value.replaces !== null && !isKey(value.replaces)) return 'replaces: not a key or null'
   return null
 }
 

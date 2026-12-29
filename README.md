@@ -693,6 +693,7 @@ ends of the protocol read it, or in `relay/server.ts` for what only the relay en
 | `MAX_DELIVERIES_KEPT_PER_VIEWER` | `core/sync/protocol.ts` | 256 fetch times per viewer, the newest kept; a fetch is recorded only when it hands over something new (KV-224) |
 | `ENROL_TOKEN_TTL_MS` · `PAIRING_TTL_MS` | `core/sync/protocol.ts` | 15 min for the device's token · 10 min for an open pairing |
 | `REQUEST_WINDOW_MS` | `core/sync/protocol.ts` | 5 min — how far a signed request's time may be from the relay's |
+| `MAX_VIEWERS` | `core/sync/card.ts` | 400 — the most people a relay lets in, all that one use of a recovery card has room to sign for (KV-332) |
 | `CARD_WAIT_MS` | `core/sync/card.ts` | 72 hours — from a recovery card's use to every share ending. The relay counts it, and each phone again before it deletes (KV-332) |
 | `MAX_FAILED_ATTEMPTS` in `ATTEMPT_WINDOW_MS` | `relay/server.ts` | 10 failures in 10 min from one address at the open routes (the device's token; joining a pairing, and revealing in one), then refused until the window passes. Behind a reverse proxy that is one limit for everyone, unless `KINVUE_RELAY_TRUSTED_PROXY` names it |
 | `MAX_ADDRESSES_COUNTED` | `relay/server.ts` | 10000 addresses the attempt ledger counts apart, an IPv6 address by its /64. Past it, a new address is counted with every other new one, as one: bounded memory, fail-closed |

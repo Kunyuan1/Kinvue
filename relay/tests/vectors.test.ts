@@ -67,7 +67,7 @@ describe('a pairing’s commitment, opened by the relay (KV-276)', () => {
       deviceReceiveKey: DEVICE.receiveKey,
       viewers: {},
       card: null,
-      retired: null,
+      retired: [],
       ended: {},
       tokens: {},
       pairings: {

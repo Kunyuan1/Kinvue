@@ -21,9 +21,12 @@ import { createSignedRequests, errorOf, type RelayAnswer, type RelayClient } fro
  * computer the app is on by typing its code. What it is and what it signs is core's
  * (`core/sync/card.ts`); this holds the library, and asks the relay.
  *
- * - **The code is nowhere but on paper.** `makeCard` hands it back once, to be printed, and
- *   keeps nothing: a copy on the check-in device would be a second way to its shares for
- *   whoever reads its files, and gone with it on the day it is needed.
+ * - **The code is written nowhere but on paper.** `makeCard` hands it back once, to be printed,
+ *   and no file has it: a copy on the check-in device would be a second way to its shares for
+ *   whoever reads its files, and gone with it on the day it is needed. **It is in memory
+ *   meanwhile**, as text, which cannot be overwritten: for as long as a `CardKey` or a way to ask
+ *   `again` is held, and until it is collected after. Whoever could read this process's memory
+ *   then has the card (review of #333), so a screen lets go of both as soon as it is done.
  * - **Handed back only once the relay has it.** A code the relay does not know ends nothing,
  *   and would be found out on that same day.
  * - **Used, it signs for everyone at once** and is not needed again: the relay holds the wait.
@@ -39,7 +42,10 @@ export interface CardKey {
   sign(text: string): Promise<string>
 }
 
-/** The key a card's random characters make. The seed is made for each use and overwritten. */
+/**
+ * The key a card's random characters make. The seed and the secret key are made for each use and
+ * overwritten, which leaves fewer copies and not none: `random` is as good as either, and stays.
+ */
 async function keyOf(random: string): Promise<CardKey> {
   await sodium.ready
   const withPair = <T>(use: (pair: { publicKey: Uint8Array; privateKey: Uint8Array }) => T): T => {
@@ -74,6 +80,8 @@ export type MadeCard =
   | { outcome: 'made'; code: string }
   /** One is in use: it is cancelled first. */
   | { outcome: 'in-use' }
+  /** Another is there than the one this was to replace, and stands: this one is no card. */
+  | { outcome: 'changed' }
   /**
    * No answer, or none of the relay's own. It may have this card all the same, and any card
    * before it be void, so `again` asks with this same one, which the relay answers as it did
@@ -83,18 +91,25 @@ export type MadeCard =
   | { outcome: 'unreachable'; again: () => Promise<MadeCard> }
   | { outcome: 'refused'; status: number }
 
-/** A new card, vouched for by the check-in device and given to the relay (`setCard`). */
-export async function makeCard(relay: RelayClient): Promise<MadeCard> {
+/**
+ * A new card, vouched for by the check-in device and given to the relay (`setCard`), in the place
+ * of the one with the key `replaces`, or of none. That is whoever asks for it to say, from the
+ * standing the person was shown, and not looked up here: `again` pressed after a later card was
+ * made, or a screen left open since, would find that one and void it (review of #333).
+ */
+export async function makeCard(relay: RelayClient, replaces: string | null): Promise<MadeCard> {
   const random = cardRandom(randomBytes(CARD_RANDOM_CHARS))
   const { key } = await keyOf(random)
   const code = showCard(random, cardCheckOf(sha256(cardCheckInput(random))))
   const give = async (): Promise<MadeCard> => {
-    const answer = await relay.setCard(key)
+    const answer = await relay.setCard(key, replaces)
     // A 5xx is as good as none: a proxy gives one for an answer that was lost behind it.
     if (answer === null || answer.status >= 500) return { outcome: 'unreachable', again: give }
     if (answer.status === 204) return { outcome: 'made', code }
-    const inUse = answer.status === 409 && errorOf(answer.body) === REFUSED.cardInUse
-    return inUse ? { outcome: 'in-use' } : { outcome: 'refused', status: answer.status }
+    const said = answer.status === 409 ? errorOf(answer.body) : null
+    if (said === REFUSED.cardInUse) return { outcome: 'in-use' }
+    if (said === REFUSED.cardChanged) return { outcome: 'changed' }
+    return { outcome: 'refused', status: answer.status }
   }
   return give()
 }

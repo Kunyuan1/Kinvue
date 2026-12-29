@@ -97,8 +97,10 @@ describe('against the relay', () => {
     await rm(dir, { recursive: true, force: true })
   })
 
+  /** The card the relay has, as a screen would have shown it before another is made. */
+  const there = async () => (await store.cardStanding(clock)).card
   const made = async (): Promise<string> => {
-    const card = await makeCard(device)
+    const card = await makeCard(device, await there())
     if (card.outcome !== 'made') throw new Error(card.outcome)
     return card.code
   }
@@ -124,7 +126,7 @@ describe('against the relay', () => {
   ])('gives the code of the card the relay took when its answer %s, once asked again', async (_, lost) => {
     const first = await made()
     instead = lost
-    const card = await makeCard(device)
+    const card = await makeCard(device, await there())
     if (card.outcome !== 'unreachable') throw new Error(card.outcome)
     // The relay took it: the card before is void, and this one's code is not shown yet.
     expect(await store.roleOf((await cardKeyOf(first))?.key ?? '')).toBeNull()
@@ -138,6 +140,26 @@ describe('against the relay', () => {
     expect((await cardKeyOf(again.code))?.key).toBe(taken)
     expect((await store.cardStanding(clock)).card).toBe(taken)
   })
+
+  it.each([true, false])(
+    'voids no later card when an old ask is sent again (the relay had taken it: %s)',
+    async (taken) => {
+      const first = await there()
+      const fail = () => {
+        throw new TypeError('network')
+      }
+      if (taken) instead = fail
+      else before = fail
+      const lost = await makeCard(device, first)
+      if (lost.outcome !== 'unreachable') throw new Error(lost.outcome)
+      expect((await there()) !== first).toBe(taken)
+      instead = null
+      before = () => undefined
+      const printed = await made()
+      expect(await lost.again()).toEqual({ outcome: 'changed' })
+      expect(await (await inHand(printed)).standing()).toMatchObject({ outcome: 'standing' })
+    },
+  )
 
   it('shows who has access, and changes nothing by it', async () => {
     const card = await inHand(await made())
@@ -185,7 +207,7 @@ describe('against the relay', () => {
   it('is cancelled by the check-in device, and is then not known', async () => {
     const card = await inHand(await made())
     await card.use()
-    expect(await makeCard(device)).toEqual({ outcome: 'in-use' })
+    expect(await makeCard(device, await there())).toEqual({ outcome: 'in-use' })
     expect((await device.openPairing())?.status).toBe(409)
     expect((await device.cancelCard())?.status).toBe(204)
     expect(await card.standing()).toEqual({ outcome: 'not-known' })
@@ -201,7 +223,7 @@ describe('against the relay', () => {
       throw new TypeError('network')
     }
     expect(await (await inHand(code)).use()).toEqual({ outcome: 'unreachable' })
-    expect(await makeCard(device)).toMatchObject({ outcome: 'unreachable' })
+    expect(await makeCard(device, await there())).toMatchObject({ outcome: 'unreachable' })
     before = () => undefined
     expect(await makeCard(createRelayClient(createRelayTransport({
       address,
@@ -212,7 +234,7 @@ describe('against the relay', () => {
         signCard: (card) => signCard(fresh(), card),
       },
       now: () => clock,
-    })))).toEqual({ outcome: 'refused', status: 422 })
+    })), await there())).toEqual({ outcome: 'refused', status: 422 })
   })
 
   it('takes an answer that is no standing for none', async () => {

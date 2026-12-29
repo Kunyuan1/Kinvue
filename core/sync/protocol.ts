@@ -96,7 +96,7 @@ export const ROUTES = {
   pairings: '/v1/pairings',
   /**
    * The recovery card (`card.ts`, KV-332). POST by the check-in device: a card made, in the
-   * place of any other. GET by the device or the card: who has access, and whether one is in
+   * place of the one it names. GET by the device or the card: who has access, and whether one is in
    * use.
    */
   card: '/v1/card',
@@ -387,6 +387,10 @@ export const REFUSED = {
   ending: 'ended, but the ending is not signed by this device',
   /** 409 at a pairing, or making a card: one is in use, and is cancelled first (KV-332). */
   cardInUse: 'a recovery card is in use',
+  /** 409 at making a card: the one it says it replaces is not the one there (review of #333). */
+  cardChanged: 'another recovery card is there than the one this replaces',
+  /** 409 at a pairing: there are `MAX_VIEWERS` already, all that a recovery card can end. */
+  full: 'nobody more can be let in',
   /** 422 at making a card: this device did not sign for it. */
   vouch: 'the card is not signed by this device',
   /** 422 at a card's use: an ending in it is not the card's. */

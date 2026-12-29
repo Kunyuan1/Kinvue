@@ -18,8 +18,11 @@ import {
   checkSetCard,
   checkUseCard,
   isCardProof,
+  MAX_CARD_BODY_BYTES,
+  MAX_VIEWERS,
   readCard,
   showCard,
+  type UseCard,
 } from '@kinvue/core/sync/card'
 import { ENDING } from '@kinvue/core/sync/ending'
 import { ENVELOPE } from '@kinvue/core/sync/envelope'
@@ -100,9 +103,13 @@ describe('what is taken for a card’s', () => {
     expect(isCardProof(null)).toBe(false)
   })
 
-  it('is a card to make: a key, and a signature', () => {
-    expect(checkSetCard({ card: proof.card, vouch: proof.vouch })).toBeNull()
-    expect(checkSetCard({ card: 'x', vouch: proof.vouch })).toContain('card')
+  it('is a card to make: a key, a signature, and the card it replaces or none', () => {
+    const body = { card: proof.card, vouch: proof.vouch, replaces: null }
+    expect(checkSetCard(body)).toBeNull()
+    expect(checkSetCard({ ...body, replaces: proof.card })).toBeNull()
+    expect(checkSetCard({ ...body, replaces: 'x' })).toContain('replaces')
+    expect(checkSetCard({ card: proof.card, vouch: proof.vouch })).toContain('replaces')
+    expect(checkSetCard({ ...body, card: 'x' })).toContain('card')
     expect(checkSetCard({ card: proof.card })).toContain('vouch')
     expect(checkSetCard(null)).toContain('not an object')
   })
@@ -115,6 +122,15 @@ describe('what is taken for a card’s', () => {
     expect(checkUseCard({ at: 1, endings: { ann: proof.ending } })).toContain('key')
     expect(checkUseCard({ at: 1, endings: { [VIEWER.key]: 'x' } })).toContain('signature')
     expect(checkUseCard('use')).toContain('not an object')
+  })
+
+  it('fits in what the relay reads, with as many viewers as it lets in', () => {
+    const endings = Object.fromEntries(
+      Array.from({ length: MAX_VIEWERS }, (_, i) => [String(i).padStart(3, '0') + proof.card.slice(3), proof.ending]),
+    )
+    const body: UseCard = { at: Number.MAX_SAFE_INTEGER, endings }
+    expect(checkUseCard(body)).toBeNull()
+    expect(JSON.stringify(body).length).toBeLessThanOrEqual(MAX_CARD_BODY_BYTES)
   })
 
   it('is a standing: who has access, and a use only of a card, ending when one does', () => {

@@ -162,9 +162,10 @@ export interface RelayClient {
   postEnvelopes(envelopes: readonly Envelope[]): Promise<RelayAnswer | null>
   /**
    * POST /v1/card: the recovery card with this public key, with this device's signature that
-   * it may end its shares (KV-332), in the place of any other. 204 kept; 409 one is in use.
+   * it may end its shares (KV-332), in the place of the one named, or of none. 204 kept; 409 one
+   * is in use, or another is there than the one named.
    */
-  setCard(card: string): Promise<RelayAnswer | null>
+  setCard(card: string, replaces: string | null): Promise<RelayAnswer | null>
   /** GET /v1/card: whether there is a card, and whether it is in use (`cardStandingOf`). */
   card(): Promise<RelayAnswer | null>
   /**
@@ -471,8 +472,8 @@ export function createRelayClient(transport: RelayTransport): RelayClient {
       const body: PostEnvelopes = { envelopes: [...envelopes] }
       return transport.request('POST', ROUTES.envelopes, body)
     },
-    setCard: async (card) => {
-      const body: SetCard = { card, vouch: await transport.signCard(card) }
+    setCard: async (card, replaces) => {
+      const body: SetCard = { card, vouch: await transport.signCard(card), replaces }
       return await transport.request('POST', ROUTES.card, body)
     },
     card: () => transport.request('GET', ROUTES.card),
