@@ -193,7 +193,8 @@ final class Phone {
     static void unlock() throws Exception {
         until("the phone asks for the PIN", Phone::isAsking);
         typePinUntil("the app is open", () -> app().lock.isOpen(), () -> "");
-        until("the prompt is gone", () -> !isAsking());
+        // The prompt goes a moment before the app is given the keys, and a Back in between is lost.
+        until("the app is given the keys", () -> onScreen(() -> screen.hasWindowFocus()));
     }
 
     /** What {@code look} sees, on the thread the screen is drawn on. */
