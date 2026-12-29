@@ -449,6 +449,8 @@ caregiver/               `@kinvue/caregiver`: the caregiver's client (#42), for 
                          the screens over it come and go
     useShare.ts          one share while it is on a screen: asked after when it is due
     Delivery.tsx         whatever went wrong with that, said beside the check-ins
+    card-stage.ts        whether a recovery card's countdown is still to come, due, or past
+                         with the relay not showing that sharing ended (KV-344)
     CardNotice.tsx       that a recovery card will end sharing, and when, or that this was
                          called off (KV-344)
     Ended.tsx            sharing that has ended, and taking it off the list

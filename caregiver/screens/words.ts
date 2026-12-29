@@ -5,6 +5,7 @@ import type { Aside, Trouble } from '../check-ins'
 import { NewerKeptError } from '../keeping'
 import type { CardSaid, ShareListed } from '../phone'
 import type { Received } from '../receive'
+import { type CardStage, cardStage } from './card-stage'
 import type { ShareState } from './share-states'
 
 /**
@@ -38,25 +39,33 @@ export const pairedWords = (pairedAt: string): string =>
  * That a recovery card is in use (KV-344): when sharing ends, what this phone does then, and who
  * can call it off. Whoever used it is not known, so it is not guessed at; a card found and used
  * to cut the person off is why it is worth asking (T14). Past the time, it is not dropped, which
- * would read as called off: only the check-in computer's signature says that (KV-336). A
+ * would read as called off: only the check-in computer's signature says that (KV-336). That
+ * something may be wrong is said only once the relay has answered since (`cardStage`). A
  * paragraph each, the day first.
  */
-export const inUseWords = (endsAt: number, now: number): string[] =>
-  now < endsAt
-    ? [
-        `Sharing with this phone is set to end on ${momentWords(endsAt)}.`,
-        'Someone used a recovery card: a printed card that ends sharing with everyone, without the ' +
-          'check-in computer. Only their check-in computer can call it off, not this phone. If ' +
-          'you did not know about this, it is worth asking them.',
-        'New check-ins can still come until then. When sharing ends, this phone deletes the ' +
-          'check-ins it has from them.',
-      ]
-    : [
-        `Sharing with this phone was set to end on ${momentWords(endsAt)}, because a recovery card was used.`,
-        'This phone has not been able to check that it ended, or been told that it was called off. ' +
-          'It keeps the check-ins it has, and keeps asking. If this stays, tell whoever looks ' +
-          'after the relay.',
-      ]
+export function inUseWords(endsAt: number, stage: CardStage): string[] {
+  const when = momentWords(endsAt)
+  if (stage === 'to-come') {
+    return [
+      `Sharing with this phone is set to end on ${when}.`,
+      'Someone used a recovery card: a printed card that ends sharing with everyone, without the ' +
+        'check-in computer. Only their check-in computer can call it off, not this phone. If ' +
+        'you did not know about this, it is worth asking them.',
+      // Of the card, and not that they come: the relay may be saying otherwise beside this (KV-317).
+      'The card does not stop new check-ins before then. When sharing ends, this phone deletes ' +
+        'the check-ins it has from them.',
+    ]
+  }
+  return [
+    `Sharing with this phone was set to end on ${when}, because a recovery card was used.`,
+    stage === 'due'
+      ? 'This phone keeps asking the relay whether sharing has ended. Once it can check that it ' +
+        'has, it deletes their check-ins.'
+      : 'This phone has asked since, and could not check that it ended. Nor has it been told that ' +
+        'it was called off. It keeps the check-ins it has, and keeps asking. If this stays, tell ' +
+        'whoever looks after the relay.',
+  ]
+}
 
 /** Not that sharing goes on, which the relay may be saying otherwise of beside this (KV-317). */
 export const calledOffWords = [
@@ -65,11 +74,14 @@ export const calledOffWords = [
     'that off.',
 ]
 
-/** The same, where there is only a line to say it in. */
-function cardAtAGlance(card: CardSaid, now: number): string {
-  if (card.kind === 'called-off') return 'Sharing is no longer set to end'
+/**
+ * The same, where there is only a line to say it in, which leads to the rest. Called off, that
+ * there is something to close: it stays until then, and long after it is news (review of #345).
+ */
+function cardAtAGlance(card: CardSaid, state: Pick<ShareState, 'answer'>, now: number): string {
+  if (card.kind === 'called-off') return 'Sharing is no longer set to end, with a message to close'
   const day = new Date(card.endsAt).toLocaleDateString(undefined, { day: 'numeric', month: 'long' })
-  return `Sharing ${now < card.endsAt ? 'is' : 'was'} set to end on ${day}`
+  return `Sharing ${cardStage(card.endsAt, state, now) === 'to-come' ? 'is' : 'was'} set to end on ${day}`
 }
 
 /**
@@ -310,7 +322,7 @@ export function atAGlance(
 ): string {
   if (state.held?.ended === true) return 'Sharing has ended'
   const { card } = state
-  return `${dayAtAGlance(state, now)}${card === null ? '' : `. ${cardAtAGlance(card, now)}`}`
+  return `${dayAtAGlance(state, now)}${card === null ? '' : `. ${cardAtAGlance(card, state, now)}`}`
 }
 
 function dayAtAGlance(

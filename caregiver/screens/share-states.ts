@@ -39,6 +39,8 @@ export interface ShareStates {
   toldCalledOff(share: string): Promise<void>
   /** How long until this share is next to be asked after: 0 or less when it is due. */
   dueIn(share: string): number
+  /** How long until a recovery card's countdown runs out, or null when none is running. */
+  cardDueIn(share: string): number | null
 }
 
 const NOTHING_YET: ShareState = {
@@ -85,14 +87,15 @@ export function createShareStates(client: CaregiverClient, now: () => number): S
       await readCard(share)
     } catch (e) {
       console.error('Could not read what is known of a recovery card.', e)
-      change.failed = storageWords(e)
+      // The first to fail is what is said (review of #345): the later ones may say less of it.
+      change.failed ??= storageWords(e)
     }
     // Read whatever became of asking: what is held is shown beside what went wrong.
     try {
       change.held = await client.read(share)
     } catch (e) {
       console.error('Could not read what is held.', e)
-      change.failed = storageWords(e)
+      change.failed ??= storageWords(e)
     }
     set(share, change)
   }
@@ -124,11 +127,21 @@ export function createShareStates(client: CaregiverClient, now: () => number): S
     },
     async toldCalledOff(share) {
       await client.toldCalledOff(share)
-      await readCard(share)
+      // It is closed, whatever becomes of reading it again (review of #345): the next ask does.
+      await readCard(share).catch((e: unknown) => {
+        console.error('Could not read what is known of a recovery card.', e)
+        set(share, { card: null })
+      })
     },
     dueIn(share) {
       const last = askedAt.get(share)
       return last === undefined ? 0 : last + ASK_EVERY_MS - performance.now()
+    },
+    cardDueIn(share) {
+      const { card } = of(share)
+      if (card?.kind !== 'in-use') return null
+      const left = card.endsAt - now()
+      return left > 0 ? left : null
     },
   }
 }

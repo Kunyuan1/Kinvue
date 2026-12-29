@@ -3669,33 +3669,41 @@ the window once the card was found. Not run on macOS or Linux, nor with a screen
 card's screens. The phone already knew that one was in use or called off (KV-332, KV-336).
 
 - **While one is in use** it says when sharing ends, by this phone's own clock and zone; that a
-  card did it, and what that is; that new check-ins can still come until then, and that the
-  phone deletes what it has after; and that only the check-in computer can call it off. There is
-  no button, so it says why. Who used it is not known, so it is not guessed at, but asking the
+  card did it, and what that is; that the card does not stop new check-ins before then, and that
+  the phone deletes what it has after; and that only the check-in computer can call it off. There
+  is no button, so it says why. Who used it is not known, so it is not guessed at, but asking the
   person is suggested: a card found and used to cut them off should reach every caregiver (T14).
 - **It is said from what the phone keeps**, not from the relay's last answer: before there is
   one, with no signal, after a restart, and when the check-ins will not open. The card is kept
   with the share's keys, so it is read apart from them. For the last of those the relay also
   tells a phone of a card in use at `GET /v1/standing`, all that such a phone asks.
-- **Past the time, it is not dropped.** With no answer since, or none that shows sharing ended,
-  the phone says that it was set to end, and that it could not check that it did, or that it was
-  called off. Dropping it would read as called off, which only the device's signature says.
+- **Past the time, it is not dropped**, which would read as called off, and only the device's
+  signature says that. It says that sharing was set to end, and that it keeps asking. **That
+  something may be wrong waits for an answer** (review of #345): only once the relay has answered
+  since, five minutes past the end as its clock may be that far behind, and has not shown that
+  sharing ended, does the phone say it could not check, and to tell whoever looks after the
+  relay. An app opened after the end has not asked yet, and no signal is no fault of the relay's.
+  While it is being looked at, the phone asks as the time comes, and five minutes later as ever.
 - **Called off, it says so until the caregiver closes it**: they may have made plans on the
-  first. A phone never told of the countdown says nothing, and once sharing has ended only that
-  is said (KV-31).
+  first. It does not go by itself once the day has passed, since one who saw only the countdown
+  would never hear, so a person's line says there is a message to close (review of #345). A phone
+  never told of the countdown says nothing, and once sharing has ended only that is said (KV-31).
 - **Above everything else about the check-ins**, on the latest ones and on the history, and after
-  the day's verdicts on each person's line where several are followed. Drawn in ink and not in
-  amber, which on that screen is a verdict about the person.
+  the day's verdicts on each person's line where several are followed. Read out apart from the
+  other notes, so that neither is said again for the other (review of #345). Drawn in ink and not
+  in amber, which on that screen is a verdict about the person.
 
 *Its limits:*
 
 - **A phone nobody opens says nothing.** There is no push for this: what is pushed is #43's.
 - **A relay can keep the countdown from a phone** (above), which then says nothing of it.
+- **A phone whose check-ins do not open never says that it could not check**: what the relay
+  answers it is not an answer about check-ins. It says that they do not open, and keeps asking.
 
 *Seen outside the tests:* the screens in a browser at a phone's size, over a real relay, with two
-people followed: a card used, called off and closed, another used, and then the relay stopped and
-the kept time moved into the past. Not seen on a phone, in the Android app, or with a screen
-reader.
+people followed: a card used, called off and closed, another used, and then the relay stopped,
+with the kept time in the past, and again a few seconds ahead, to see it come. Not seen on
+a phone, in the Android app, or with a screen reader.
 
 **The first screens (KV-318).** Built 2026-12-27, the second part of #42: pairing, and the
 latest check-ins of each person followed. History, trends, and a view of several people came

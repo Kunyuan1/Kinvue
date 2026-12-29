@@ -40,9 +40,9 @@ export function WhatIsWrong({
           {failed}
         </p>
       )}
+      <CardNotice on={on} now={now} about={about} />
       {/* Always there, so what arrives in it is spoken. */}
       <div role="status" className="mt-3 space-y-3">
-        <CardNotice on={on} now={now} about={about} />
         {[over, relay, ...notes].map(
           (words) =>
             words !== null && (

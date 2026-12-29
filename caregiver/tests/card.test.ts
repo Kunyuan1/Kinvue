@@ -1,12 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { CARD_WAIT_MS, cardEndingBytes, cardEndsAt, type CardProof, MAX_VOID_CARDS } from '@kinvue/core/sync/card'
-import { REQUEST_WINDOW_MS, ROUTES } from '@kinvue/core/sync/protocol'
+import { REQUEST_WINDOW_MS, ROUTES, STANDING, type StandingSent } from '@kinvue/core/sync/protocol'
 import { CARD_USED, DEVICE, VIEWER, VIEWER_ENDED } from '@kinvue/core/sync/vectors'
 import { cardKeyOf, createCardClient, makeCard } from '../../app/main/recovery-card'
 import { signCard } from '../../app/main/envelope-seal'
 import { newSecrets, publicKeys, random32 } from '../crypto'
 import { type CaregiverClient, createCaregiverClient } from '../phone'
-import { endedBy, endingSoon, newlyVoid } from '../relay-client'
+import { endedBy, endingSoon, MAX_STANDING_BYTES, newlyVoid } from '../relay-client'
 import { createShareStore, type LiveShare } from '../shares'
 import { deviceKeys, type Household, household, phone, sealAll } from './helpers'
 
@@ -88,6 +88,16 @@ describe('a card the check-in device has signed as void (KV-336)', () => {
     const others = Array.from({ length: MAX_VOID_CARDS }, () => ({ ...voidCard, card: VIEWER.key }))
     expect(await newlyVoid(mailbox([...others, voidCard]), whose)).toEqual([proof.card])
     expect(await newlyVoid(mailbox([voidCard, ...others]), whose)).toEqual([])
+  })
+
+  it('leaves room in a standing for as many as there can be, with a card in use (review of #345)', () => {
+    // Cut short it would be no answer, to the one phone that asks for nothing else (KV-344).
+    const fullest: StandingSent = {
+      ...STANDING,
+      card: { ...proof, at: Number.MAX_SAFE_INTEGER },
+      voidCards: Array.from({ length: MAX_VOID_CARDS }, () => voidCard),
+    }
+    expect(JSON.stringify(fullest).length).toBeLessThanOrEqual(MAX_STANDING_BYTES)
   })
 
   it('is not one by another device’s word, or in an answer that is no mailbox', async () => {

@@ -2,6 +2,15 @@ import { useCallback, useEffect, useSyncExternalStore } from 'react'
 import type { CaregiverClient, ShareListed } from '../phone'
 import { ASK_EVERY_MS, type ShareState, type ShareStates } from './share-states'
 
+/** The longest a timer runs for: past it, a browser fires at once. */
+const MAX_TIMER_MS = 2 ** 31 - 1
+
+/**
+ * Only while it is seen (review of #319): what a hidden app fetched at 3 in the morning the
+ * person's list would show as fetched then, with nobody looking.
+ */
+const seen = (): boolean => document.visibilityState === 'visible'
+
 /** One share while it is on the screen. */
 export interface OnScreen extends ShareState {
   ask: () => Promise<void>
@@ -28,9 +37,6 @@ export function useShare(client: CaregiverClient, states: ShareStates, share: Sh
   useEffect(() => {
     if (ended) return
     states.open(id)
-    // Only while it is seen (review of #319): what a hidden app fetched at 3 in the morning
-    // the person's list would show as fetched then, with nobody looking.
-    const seen = (): boolean => document.visibilityState === 'visible'
     let timer: ReturnType<typeof setTimeout>
     // Not at once when another screen has just asked: it is due when it would have been.
     const whenDue = (): void => {
@@ -49,6 +55,25 @@ export function useShare(client: CaregiverClient, states: ShareStates, share: Sh
       document.removeEventListener('visibilitychange', back)
     }
   }, [states, id, ended])
+
+  // As a recovery card's countdown runs out, so what is said of it does not stay in the future
+  // until the next ask happens by (review of #345). The ask after it, five minutes on, is late
+  // enough for the relay's clock to have come to it too (`cardStage`).
+  const endsAt = state.card?.kind === 'in-use' ? state.card.endsAt : null
+  useEffect(() => {
+    if (ended || endsAt === null) return
+    let timer: ReturnType<typeof setTimeout>
+    const next = (): void => {
+      const due = states.cardDueIn(id)
+      if (due === null) return
+      timer = setTimeout(() => {
+        if (seen()) void states.ask(id)
+        next()
+      }, Math.min(Math.ceil(due), MAX_TIMER_MS))
+    }
+    next()
+    return () => clearTimeout(timer)
+  }, [states, id, ended, endsAt])
 
   const ask = useCallback(() => states.ask(id), [states, id])
   const toldCalledOff = useCallback(() => states.toldCalledOff(id), [states, id])
