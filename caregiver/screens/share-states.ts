@@ -1,4 +1,4 @@
-import type { CaregiverClient, ShareShown } from '../phone'
+import type { CardSaid, CaregiverClient, ShareShown } from '../phone'
 import type { Received } from '../receive'
 import { storageWords } from './words'
 
@@ -17,6 +17,8 @@ export interface ShareState {
   answer: { was: Received; at: number } | null
   /** The relay says it has ended, unsigned (`CaregiverClient.saidEnded`): not for one answer. */
   saidEnded: boolean
+  /** That a recovery card is in use, or was called off; null when there is nothing to say of one. */
+  card: CardSaid | null
   /** The phone's own storage failing, in words. */
   failed: string | null
   asking: boolean
@@ -33,14 +35,19 @@ export interface ShareStates {
   /** Reads what is held, unless it has been. */
   open(share: string): void
   ask(share: string): Promise<void>
+  /** The caregiver has closed that a card was called off. Rejects when that could not be kept. */
+  toldCalledOff(share: string): Promise<void>
   /** How long until this share is next to be asked after: 0 or less when it is due. */
   dueIn(share: string): number
+  /** How long until a recovery card's countdown runs out, or null when none is running. */
+  cardDueIn(share: string): number | null
 }
 
 const NOTHING_YET: ShareState = {
   held: null,
   answer: null,
   saidEnded: false,
+  card: null,
   failed: null,
   asking: false,
 }
@@ -59,6 +66,11 @@ export function createShareStates(client: CaregiverClient, now: () => number): S
     for (const changed of listeners) changed()
   }
 
+  /** Drawn as soon as it is read, so nothing read before it was closed is drawn after. */
+  const readCard = async (share: string): Promise<void> => {
+    set(share, { card: await client.card(share) })
+  }
+
   const askOnce = async (share: string): Promise<void> => {
     askedAt.set(share, performance.now())
     set(share, { asking: true })
@@ -70,12 +82,20 @@ export function createShareStates(client: CaregiverClient, now: () => number): S
       console.error('Could not receive check-ins.', e)
       change.failed = storageWords(e)
     }
+    // By itself: said also when the check-ins will not open, or the relay did not answer.
+    try {
+      await readCard(share)
+    } catch (e) {
+      console.error('Could not read what is known of a recovery card.', e)
+      // The first to fail is what is said (review of #345): the later ones may say less of it.
+      change.failed ??= storageWords(e)
+    }
     // Read whatever became of asking: what is held is shown beside what went wrong.
     try {
       change.held = await client.read(share)
     } catch (e) {
       console.error('Could not read what is held.', e)
-      change.failed = storageWords(e)
+      change.failed ??= storageWords(e)
     }
     set(share, change)
   }
@@ -88,6 +108,8 @@ export function createShareStates(client: CaregiverClient, now: () => number): S
     },
     open(share) {
       if (of(share).held !== null) return
+      // As below: `ask` says when it cannot be read.
+      readCard(share).catch(() => undefined)
       void client
         .read(share)
         .then((held) => {
@@ -103,9 +125,23 @@ export function createShareStates(client: CaregiverClient, now: () => number): S
       running.set(share, asked)
       return asked
     },
+    async toldCalledOff(share) {
+      await client.toldCalledOff(share)
+      // It is closed, whatever becomes of reading it again (review of #345): the next ask does.
+      await readCard(share).catch((e: unknown) => {
+        console.error('Could not read what is known of a recovery card.', e)
+        set(share, { card: null })
+      })
+    },
     dueIn(share) {
       const last = askedAt.get(share)
       return last === undefined ? 0 : last + ASK_EVERY_MS - performance.now()
+    },
+    cardDueIn(share) {
+      const { card } = of(share)
+      if (card?.kind !== 'in-use') return null
+      const left = card.endsAt - now()
+      return left > 0 ? left : null
     },
   }
 }

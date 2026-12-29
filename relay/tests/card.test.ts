@@ -226,7 +226,9 @@ describe('using it', () => {
     const envelopes = [{ viewer: ann.key, stream: 1, sealed: sealed('one') }]
     expect((await ask(device, 'POST', ROUTES.envelopes, { envelopes })).status).toBe(200)
     expect((await mailbox(ann)).json).toMatchObject({ envelopes: [{ stream: 1 }] })
-    expect((await ask(ann, 'GET', ROUTES.standing)).json).toEqual(STANDING)
+    // And to one that does not fetch, its check-ins shut (KV-344).
+    const asked = (await ask(ann, 'GET', ROUTES.standing)).json
+    expect(asked).toEqual({ ...STANDING, card: proofFor(ann, at) })
   })
 
   it('counts from the first use: again, it changes nothing', async () => {

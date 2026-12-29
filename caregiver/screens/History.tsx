@@ -78,7 +78,7 @@ export default function History({
         </div>
       ) : (
         <>
-          <WhatIsWrong on={on}>
+          <WhatIsWrong on={on} now={now} about={WHOSE}>
             {checkIns !== null && first === undefined && <p>{noneWords(deleted)}</p>}
           </WhatIsWrong>
           {checkIns !== null && first !== undefined && (

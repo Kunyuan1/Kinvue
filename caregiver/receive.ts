@@ -64,17 +64,6 @@ export type Received =
       added: number
       trouble: Trouble | null
       ack: Acked
-      /**
-       * Every share from that computer ends then: a recovery card is in use (KV-332). Checked
-       * as an ending is. Said until then even if the relay stops saying it: only the check-in
-       * device can call it off (KV-336).
-       */
-      endsAt?: number
-      /**
-       * That was said here, and the check-in device has signed that it is called off (KV-336).
-       * Said each time until the caregiver has been told (`toldCalledOff`).
-       */
-      calledOff?: true
     }
 
 /** Whether the relay knows what this phone holds, so the check-in device can let it go. */
@@ -146,17 +135,6 @@ async function cardsAfter(
   return { voidCards, countdown: (await endingSoon(answer, { ...whose, voidCards })) ?? countdown }
 }
 
-/** What there is to say of a countdown: when every share ends, or that it was called off. */
-export function countdownSaid(
-  { voidCards, countdown }: Cards,
-  now: number,
-): { endsAt?: number; calledOff?: true } {
-  if (countdown === null) return {}
-  if (voidCards.includes(countdown.card)) return { calledOff: true }
-  // Past it with the share still going, the relay is not ending it, and nothing signed says why.
-  return now < countdown.endsAt ? { endsAt: countdown.endsAt } : {}
-}
-
 export async function receiveOnce(steps: {
   share: LiveShare
   relay: ViewerRelay
@@ -175,20 +153,19 @@ export async function receiveOnce(steps: {
   // open is found again by whoever reads it.
   const whose = { ...(await whoseOf(share)), voidCards: share.voidCards }
   /** Keeps what `answer` tells of the cards, before anything is said of it or taken from one. */
-  const learnOfCards = async (answer: RelayAnswer): Promise<Cards> => {
+  const learnOfCards = async (answer: RelayAnswer): Promise<void> => {
     const cards = await cardsAfter(answer, share, whose)
     whose.voidCards = cards.voidCards
     const { voidCards, countdown } = share
     if (JSON.stringify(cards) !== JSON.stringify({ voidCards, countdown })) await heardOfCards(cards)
-    return cards
   }
   let held: Held
   try {
     held = await store.load(whose)
   } catch (err) {
     const said = await relay.standing()
-    // Told of void cards here too, since the mailbox is not asked for while the file stays shut
-    // (review of #339).
+    // Told of cards here too, void ones (review of #339) and one in use (KV-344), since the
+    // mailbox is not asked for while the file stays shut.
     if (said !== null) await learnOfCards(said)
     const over = said === null ? null : await endedBy(said, whose, now())
     if (over !== null) return { kind: over }
@@ -203,10 +180,10 @@ export async function receiveOnce(steps: {
   if (isRefusal(answer, 401, 'clock')) return { kind: 'clock' }
   const waiting = answer.status === 200 ? mailboxOf(answer.body) : null
   if (waiting === null) return { kind: 'refused', status: answer.status }
-  const ending = countdownSaid(await learnOfCards(answer), now())
+  await learnOfCards(answer)
   // Nothing waits, which says nothing about what stopped the last one.
   if (waiting.length === 0) {
-    return { kind: 'received', added: 0, trouble: held.trouble, ack: 'done', ...ending }
+    return { kind: 'received', added: 0, trouble: held.trouble, ack: 'done' }
   }
 
   // What was deleted goes before anything is kept, so what is acknowledged below is held
@@ -227,7 +204,7 @@ export async function receiveOnce(steps: {
   const through = Math.min(taken.envelopes.length, (trouble?.stream ?? Infinity) - 1)
   const all = through === taken.envelopes.length
   if (!waiting.some((w) => w.stream <= through)) {
-    return { kind: 'received', added, trouble, ack: all ? 'done' : 'owed', ...ending }
+    return { kind: 'received', added, trouble, ack: all ? 'done' : 'owed' }
   }
   const acked = await relay.ack(through)
   // Ended as they came: what was just kept goes too, if the check-in device signed it. If
@@ -236,5 +213,5 @@ export async function receiveOnce(steps: {
   if (since !== null) return { kind: since }
   const refused = acked !== null && acked.status !== 204 && acked.status < 500
   const ack = refused ? 'refused' : all && acked?.status === 204 ? 'done' : 'owed'
-  return { kind: 'received', added, trouble, ack, ...ending }
+  return { kind: 'received', added, trouble, ack }
 }

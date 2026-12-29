@@ -72,7 +72,7 @@ export default function Followed({
         </div>
       ) : null}
 
-      <WhatIsWrong on={on}>
+      <WhatIsWrong on={on} now={now} about={heading}>
         {older !== null && <p>{older}</p>}
         {/* Here only while what is drawn is not the last that came: the history says it always. */}
         {latest !== undefined && deleted.latest && <p>{deletedWords(deleted.count)}</p>}

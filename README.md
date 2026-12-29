@@ -449,6 +449,10 @@ caregiver/               `@kinvue/caregiver`: the caregiver's client (#42), for 
                          the screens over it come and go
     useShare.ts          one share while it is on a screen: asked after when it is due
     Delivery.tsx         whatever went wrong with that, said beside the check-ins
+    card-stage.ts        whether a recovery card's countdown is still to come, due, or past
+                         with the relay not showing that sharing ended (KV-344)
+    CardNotice.tsx       that a recovery card will end sharing, and when, or that this was
+                         called off (KV-344)
     Ended.tsx            sharing that has ended, and taking it off the list
     StopFollowing.tsx    the way out when only the relay says it has (KV-317)
     Pair.tsx             a pairing, from what was read out to both people's yes
@@ -1020,9 +1024,10 @@ them checkable:
   **If this computer is lost, stolen or broken** (KV-340, #45), a recovery card kept on
   paper ends sharing without it. It is made here, by the cared-for person, and
   shown once, in a window of its own, to print or copy by hand: this computer keeps no
-  copy, though a printer or its queue may. If one is used, everyone with access is told,
-  and sharing ends for all of them 72 hours later unless it is cancelled at this computer,
-  whose dashboard says so at the top.
+  copy, though a printer or its queue may. If one is used, sharing ends for everyone 72 hours
+  later unless it is cancelled at this computer, whose dashboard says so at the top. Each
+  caregiver's phone says when it will end, or that it was called off, once it is opened
+  and reaches the relay (KV-344).
 
   **To use a card** (KV-342), install Kinvue on any computer. *Use a recovery card* is on its
   first screen, and under Sharing on one already set up. Type the code and the relay's

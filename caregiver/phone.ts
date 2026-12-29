@@ -2,9 +2,9 @@ import { NAME_PROBLEM } from '@kinvue/core/session/people'
 import { createCheckInStore, type Shown, shownIn, type Trouble, whoseOf } from './check-ins'
 import { oneAtATime, type Phone } from './keeping'
 import { createViewerPairing, type ViewerPairing } from './pairing'
-import { countdownSaid, type Received, receiveOnce } from './receive'
+import { type Received, receiveOnce } from './receive'
 import { createViewerRelay } from './relay-client'
-import { createShareStore } from './shares'
+import { type Cards, createShareStore } from './shares'
 
 /**
  * The caregiver's client, without its screens (KV-315, #42): pairing, receiving, and
@@ -38,6 +38,23 @@ export type ShareShown =
   | { ended: true }
   | ({ ended: false; trouble: Trouble | null } & Shown)
 
+/** What there is to tell the caregiver of the household's recovery card (KV-344). */
+export type CardSaid =
+  /**
+   * One is in use, and every share from that computer ends then (KV-332). Checked as an ending
+   * is. Said even if the relay stops saying it, and past that time while the share still
+   * stands: only the check-in device can call it off (KV-336), and nothing signed says it has.
+   */
+  | { kind: 'in-use'; endsAt: number }
+  /** That was said here, and the check-in device has signed that it is called off (KV-336). */
+  | { kind: 'called-off' }
+
+function cardSaid({ voidCards, countdown }: Cards): CardSaid | null {
+  if (countdown === null) return null
+  if (voidCards.includes(countdown.card)) return { kind: 'called-off' }
+  return { kind: 'in-use', endsAt: countdown.endsAt }
+}
+
 /** `NAME_PROBLEM`'s speaks of a computer, where people pick themselves from a list. */
 const TAKEN = 'You already follow someone by that name. Try another, such as a surname.'
 
@@ -50,6 +67,11 @@ export interface CaregiverClient {
   receive(share: string): Promise<Received>
   /** What is held for one share. Asks nobody. */
   read(share: string): Promise<ShareShown>
+  /**
+   * What to say of a recovery card, or null: kept with the share's keys, so it is known with no
+   * answer from the relay, and while the check-ins do not open. Asks nobody.
+   */
+  card(share: string): Promise<CardSaid | null>
   /**
    * The caregiver has been told that a recovery card's countdown was called off (KV-336), so it
    * is not said again. Asks nobody.
@@ -164,10 +186,15 @@ export function createCaregiverClient(options: {
         const held = await store.load(await whoseOf(share))
         return { ended: false, trouble: held.trouble, ...shownIn(held) }
       }),
+    card: (id) =>
+      inTurn(id, async () => {
+        const share = await found(id)
+        return share.ended ? null : cardSaid(share)
+      }),
     toldCalledOff: (id) =>
       inTurn(id, async () => {
         const share = await found(id)
-        if (share.ended || countdownSaid(share, now()).calledOff !== true) return
+        if (share.ended || cardSaid(share)?.kind !== 'called-off') return
         await shares.heardOfCards(id, { voidCards: share.voidCards, countdown: null })
       }),
     forget: (id) =>

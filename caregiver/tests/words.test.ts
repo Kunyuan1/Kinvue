@@ -1,14 +1,19 @@
 import { describe, expect, it } from 'vitest'
+import { REQUEST_WINDOW_MS } from '@kinvue/core/sync/protocol'
 import type { Aside, Trouble } from '../check-ins'
 import { NewerKeptError } from '../keeping'
 import type { Received } from '../receive'
+import { cardStage } from '../screens/card-stage'
 import {
   answerWords,
   asideWords,
+  atAGlance,
   betweenWords,
   byDay,
   called,
+  calledOffWords,
   dayWords,
+  inUseWords,
   latestDay,
   notToday,
   startWords,
@@ -177,5 +182,75 @@ describe('the history’s days (KV-321)', () => {
     )
     expect(called({ ...share, pairedAt: null })).toBe('Someone you follow')
     expect(called({ ...share, name: 'Mum', pairedAt: '2026-12-18T12:00:00Z' })).toBe('Mum')
+  })
+})
+
+describe('a recovery card (KV-344)', () => {
+  const ENDS = new Date(2027, 0, 1, 15, 40).getTime()
+
+  it('says when sharing ends, what this phone does then, and who alone can call it off', () => {
+    const words = inUseWords(ENDS, 'to-come').join(' ')
+    expect(words).toContain('is set to end on')
+    expect(words).toContain(new Date(ENDS).toLocaleDateString(undefined, { day: 'numeric', month: 'long' }))
+    expect(words).toContain(new Date(ENDS).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' }))
+    expect(words).toContain('this phone deletes the check-ins')
+    expect(words).toContain('Only their check-in computer can call it off')
+  })
+
+  it('never says it ended, or was called off, once the time has only passed', () => {
+    for (const stage of ['due', 'unsettled'] as const) {
+      const words = inUseWords(ENDS, stage).join(' ')
+      expect(words).toContain('was set to end on')
+      expect(words).not.toMatch(/is set to end|has ended\.$/)
+    }
+    expect(inUseWords(ENDS, 'unsettled').join(' ')).toContain('could not check that it ended')
+  })
+
+  it('finds nothing wrong until the relay has answered since the end, by its own clock too (review of #345)', () => {
+    const stage = (now: number, kind?: 'received' | 'ended-unconfirmed' | 'unreachable', at = now) =>
+      cardStage(ENDS, {
+        answer:
+          kind === undefined
+            ? null
+            : { at, was: kind === 'received' ? { kind, added: 0, trouble: null, ack: 'done' } : { kind } },
+      }, now)
+    const sure = ENDS + REQUEST_WINDOW_MS
+    expect(stage(ENDS - 1, 'received')).toBe('to-come')
+    // Opened days after, and not asked yet; or what is known came before the end.
+    expect(stage(sure + 86_400_000)).toBe('due')
+    expect(stage(sure + 86_400_000, 'received', ENDS - 1)).toBe('due')
+    // The relay's clock may be that far behind this phone's.
+    expect(stage(sure - 1, 'received')).toBe('due')
+    // No signal says nothing about the ending.
+    expect(stage(sure, 'unreachable')).toBe('due')
+    expect(stage(sure, 'received')).toBe('unsettled')
+    expect(stage(sure, 'ended-unconfirmed')).toBe('unsettled')
+    expect(inUseWords(ENDS, 'due').join(' ')).not.toMatch(/could not|tell whoever/)
+  })
+
+  it('guesses at nobody, and is no alarm about the person', () => {
+    for (const words of [
+      ...inUseWords(ENDS, 'to-come'),
+      ...inUseWords(ENDS, 'due'),
+      ...inUseWords(ENDS, 'unsettled'),
+      ...calledOffWords,
+    ]) {
+      expect(words).not.toMatch(/lost|stolen|removed you|urgent|emergency|warning|!/i)
+    }
+  })
+
+  it('is on the one line there is for each person, whatever else is, until sharing has ended', () => {
+    const nothing = { held: null, answer: null, failed: null, card: null }
+    const inUse = { kind: 'in-use', endsAt: ENDS } as const
+    const day = new Date(ENDS).toLocaleDateString(undefined, { day: 'numeric', month: 'long' })
+    expect(atAGlance(nothing, 0)).toBe('Being read')
+    expect(atAGlance({ ...nothing, failed: 'x', card: inUse }, ENDS - 1)).toBe(
+      `Could not be read. Sharing is set to end on ${day}`,
+    )
+    expect(atAGlance({ ...nothing, card: inUse }, ENDS)).toBe(`Being read. Sharing was set to end on ${day}`)
+    expect(atAGlance({ ...nothing, card: { kind: 'called-off' } }, 0)).toBe(
+      'Being read. Sharing is no longer set to end, with a message to close',
+    )
+    expect(atAGlance({ ...nothing, held: { ended: true }, card: inUse }, 0)).toBe('Sharing has ended')
   })
 })

@@ -3,8 +3,10 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { presentAll, scoreSession } from '@kinvue/core/scoring'
 import { trendOf } from '@kinvue/core/trend'
+import { CARD_WAIT_MS } from '@kinvue/core/sync/card'
 import { checkInMessage } from '@kinvue/core/sync/message'
 import { toShared } from '@kinvue/core/share'
+import { cardKeyOf, createCardClient, makeCard } from '../../app/main/recovery-card'
 import { newSecrets, publicKeys, random32 } from '../crypto'
 import { createCaregiverClient } from '../phone'
 import App from '../screens/App'
@@ -139,4 +141,52 @@ it('pairs, names someone, and shows their latest check-in as their own computer 
   await act(async () => press('Ask for new check-ins'))
   expect(await screen.findByText(`${NAME}: sharing with this phone has ended.`)).toBeTruthy()
   expect(screen.queryByText(shown!.summary)).toBeNull()
+})
+
+it('says when a recovery card will end sharing, that it was called off, and then only that it ended (KV-344)', async () => {
+  const kept = phone()
+  const secrets = await newSecrets()
+  const { key, receiveKey } = await publicKeys(secrets)
+  await createShareStore(kept.secrets).add({
+    id: '11111111-2222-4333-8444-555555555555', ended: false, name: NAME, pairedAt: null, address: home.base,
+    device: home.keys, secrets, filesKey: await random32(), voidCards: [], countdown: null,
+  })
+  await home.relay.enrolViewer(key, receiveKey, home.clock.at)
+  const messages = history(1).map((r) => checkInMessage(toShared(r, { shareId: 's', painNote: false })!))
+  const envelopes = await sealAll(home.sealer, { key, receiveKey }, messages)
+  await home.client.postEnvelopes(envelopes.map(({ stream, sealed }) => ({ viewer: key, stream, sealed })))
+  const now = (): number => home.clock.at
+  /** The household's card, used by whoever typed it in: the desktop's own code. */
+  const useACard = async (): Promise<void> => {
+    const made = await makeCard(home.client, null)
+    if (made.outcome !== 'made') throw new Error(made.outcome)
+    const card = await cardKeyOf(made.code)
+    if (card === null) throw new Error('not a card')
+    await createCardClient({ address: home.base, card, now }).use()
+  }
+  const ask = async (): Promise<void> => {
+    fireEvent.click(await screen.findByRole('button', { name: 'Ask for new check-ins' }))
+  }
+
+  render(<App client={createCaregiverClient({ phone: kept, now, thisMachine: true })} now={now} />)
+  await waitFor(() => expect(document.querySelectorAll('article')).toHaveLength(1))
+  await useACard()
+  await ask()
+  expect(await screen.findByText(/is set to end on/)).toBeTruthy()
+  expect(document.querySelectorAll('article')).toHaveLength(1)
+
+  await home.client.cancelCard(await home.relay.cardStanding(home.clock.at))
+  await ask()
+  expect(await screen.findByText(/no longer set to end/)).toBeTruthy()
+  press('Close this message')
+  await waitFor(() => expect(screen.queryByText(/set to end/)).toBeNull())
+
+  await useACard()
+  await ask()
+  expect(await screen.findByText(/is set to end on/)).toBeTruthy()
+  home.clock.at += CARD_WAIT_MS
+  await ask()
+  expect(await screen.findByText(`${NAME}: sharing with this phone has ended.`)).toBeTruthy()
+  expect(document.body.textContent).not.toContain('card')
+  expect(kept.files.kept.size).toBe(0)
 })

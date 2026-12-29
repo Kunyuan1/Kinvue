@@ -67,7 +67,7 @@ export interface ViewerRelay {
   /**
    * GET /v1/standing: what the relay takes this phone for (`standingOf`), asked without
    * fetching anything, so it leaves no time in the person's list of when each phone fetched
-   * (KV-311). Told of void cards as a mailbox tells them (`newlyVoid`).
+   * (KV-311). Told of recovery cards as a mailbox tells them (`endingSoon`, `newlyVoid`).
    */
   standing(): Promise<RelayAnswer | null>
 }
@@ -76,7 +76,7 @@ export interface ViewerRelay {
 export const MAX_MAILBOX_BYTES =
   MAX_WAITING_PER_VIEWER * (MAX_SEALED_CHARS + 256) + MAX_VOID_CARDS * 256 + 1024
 
-/** A standing at its fullest: with every void card a relay hands on (review of #339). */
+/** A standing at its fullest: a card in use, and every void one a relay hands on (review of #339). */
 export const MAX_STANDING_BYTES = MAX_VOID_CARDS * 256 + 1024
 
 /** Every other answer is a few hundred bytes. */
@@ -202,8 +202,8 @@ async function cardUse(proof: unknown, whose: Whose): Promise<CardInUse | null> 
 }
 
 /**
- * The recovery card in use that will end this share, as a mailbox says it, or null when it does
- * not, or cannot show it.
+ * The recovery card in use that will end this share, as a mailbox or a standing says it, or null
+ * when it does not, or cannot show it.
  */
 export async function endingSoon(answer: RelayAnswer, whose: Whose): Promise<CardInUse | null> {
   if (answer.status !== 200 || !isObject(answer.body)) return null
@@ -211,8 +211,8 @@ export async function endingSoon(answer: RelayAnswer, whose: Whose): Promise<Car
 }
 
 /**
- * The cards a mailbox, or a standing, shows to be void that `whose` does not know of yet, by key (KV-336). One
- * the check-in device did not sign for is passed over, as an announcement that does not check
+ * The cards a mailbox, or a standing, shows to be void that `whose` does not know of yet, by key
+ * (KV-336). One the check-in device did not sign for is passed over, as an announcement that does not check
  * is: the relay could otherwise void the card in the person's hand.
  */
 export async function newlyVoid(answer: RelayAnswer, whose: Whose): Promise<string[]> {
