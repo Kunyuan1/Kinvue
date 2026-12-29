@@ -82,6 +82,11 @@ public class PageTest {
         untilThePageTakesItselfToBe("hidden");
     }
 
+    private static void isOpenInFront() throws Exception {
+        assertTrue("locked; " + Phone.went(), Phone.app().lock.isOpen());
+        assertTrue("behind; " + Phone.went(), Phone.inFront);
+    }
+
     @Test
     public void leavesOnBackThoughThePageIsBusy() throws Exception {
         Phone.unlock();
@@ -95,13 +100,15 @@ public class PageTest {
         Phone.until("it is locked", () -> !Phone.app().lock.isOpen());
         long took = SystemClock.elapsedRealtime() - pressed;
         assertTrue("after " + took + "ms", took < 9000);
+        // It locks a moment before it leaves, and opened again in between it would be sent behind
+        // then, as Back asked (KV-334).
+        Phone.until("the app is behind", () -> !Phone.inFront);
         // The page's own answer, when it comes, sends nobody away again.
         Phone.openTheApp();
         Phone.unlock();
         Phone.until("the page is done", () -> Phone.inPage("1").equals("1"));
         SystemClock.sleep(1000);
-        assertTrue(Phone.app().lock.isOpen());
-        assertTrue(Phone.inFront);
+        isOpenInFront();
     }
 
     @Test
@@ -114,8 +121,7 @@ public class PageTest {
         Phone.until("the form is shown", () -> words().contains("Start pairing"));
         Phone.press("KEYCODE_BACK");
         Phone.until("the list is back", () -> words().contains("does not follow anyone yet"));
-        assertTrue(Phone.app().lock.isOpen());
-        assertTrue(Phone.inFront);
+        isOpenInFront();
         Phone.press("KEYCODE_BACK");
         Phone.until("the app is behind", () -> !Phone.inFront);
         assertFalse(Phone.app().lock.isOpen());

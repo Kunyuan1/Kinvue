@@ -35,11 +35,13 @@ final class Phone {
     static volatile boolean inFront;
     /** Whether Android has put it away, which can be a while after another is in front. */
     static volatile boolean putAway;
-    /** What the screen went through, for a test that fails to say. */
+    /** What the screen and the lock went through, for a test that fails to say. */
     private static final StringBuffer WENT = new StringBuffer();
 
     static {
         ((Application) TEST.getTargetContext().getApplicationContext()).registerActivityLifecycleCallbacks(new Watch());
+        AppLock lock = app().lock;
+        lock.watch(WENT, () -> WENT.append(lock.isOpen() ? " opened@" : " locked@").append(SystemClock.elapsedRealtime()));
     }
 
     static CaregiverApp app() {
@@ -209,10 +211,14 @@ final class Phone {
         return answer.get();
     }
 
+    static String went() throws IOException {
+        return focus() + "; at " + SystemClock.elapsedRealtime() + WENT;
+    }
+
     static void until(String what, Callable<Boolean> so) throws Exception {
         long end = SystemClock.elapsedRealtime() + 30_000;
         while (!so.call()) {
-            if (SystemClock.elapsedRealtime() > end) throw new AssertionError("never came: " + what + "; " + focus() + "; at " + SystemClock.elapsedRealtime() + WENT);
+            if (SystemClock.elapsedRealtime() > end) throw new AssertionError("never came: " + what + "; " + went());
             SystemClock.sleep(100);
         }
     }

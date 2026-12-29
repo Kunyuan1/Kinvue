@@ -20,18 +20,18 @@ public class AppLockTest {
         lock.whenOpen(this, () -> ran.add("a"));
         lock.whenOpen(this, () -> ran.add("b"));
         assertEquals(List.of(), ran);
-        lock.opened();
+        lock.opened(0);
         assertEquals(List.of("a", "b"), ran);
         lock.whenOpen(this, () -> ran.add("c"));
         assertEquals(List.of("a", "b", "c"), ran);
         // Each once, however often it is opened.
-        lock.opened();
+        lock.opened(0);
         assertEquals(List.of("a", "b", "c"), ran);
     }
 
     @Test
     public void locksAgainOnlyAfterLongerAway() {
-        lock.opened();
+        lock.opened(0);
         lock.left(1_000);
         assertTrue(lock.returned(1_000 + GRACE));
         // Counted from this leaving, not the last one.
@@ -46,13 +46,13 @@ public class AppLockTest {
 
     @Test
     public void locksAtOnceWhenTheScreenGoesDarkHoweverSoonItIsBack() {
-        lock.opened();
+        lock.opened(0);
         lock.left(1_000);
         lock.lock();
         assertFalse(lock.returned(1_001));
         lock.whenOpen(this, () -> ran.add("a"));
         assertEquals(List.of(), ran);
-        lock.opened();
+        lock.opened(0);
         assertEquals(List.of("a"), ran);
     }
 
@@ -60,8 +60,21 @@ public class AppLockTest {
     public void isNotLockedByTheUnlocksOwnScreen() {
         // The PIN is asked for by a screen over this one, however long it takes.
         lock.left(0);
-        lock.opened();
-        assertTrue(lock.returned(10 * GRACE));
+        lock.opened(10 * GRACE);
+        assertTrue(lock.returned(10 * GRACE + 1));
+    }
+
+    @Test
+    public void locksAfterItsMinuteWhenUnlockedBehindAnotherApp() {
+        lock.left(0);
+        lock.opened(2_000);
+        assertFalse(lock.returned(2_001 + GRACE));
+        // And come back to in time, the next leaving is counted from itself.
+        lock.left(500_000);
+        lock.opened(502_000);
+        assertTrue(lock.returned(502_000 + GRACE));
+        lock.left(900_000);
+        assertTrue(lock.returned(900_000 + GRACE));
     }
 
     @Test
@@ -79,7 +92,7 @@ public class AppLockTest {
         lock.watch(gone, () -> ran.add("gone told"));
         lock.watch(here, () -> ran.add("here told"));
         lock.forget(gone);
-        lock.opened();
+        lock.opened(0);
         lock.lock();
         assertEquals(List.of("here told", "here", "here told"), ran);
     }
@@ -92,8 +105,8 @@ public class AppLockTest {
         lock.left(0);
         lock.returned(1_000_000);
         assertEquals(List.of(), ran);
-        lock.opened();
-        lock.opened();
+        lock.opened(0);
+        lock.opened(0);
         lock.left(0);
         lock.returned(1);
         assertEquals(List.of("open", "and here"), ran);

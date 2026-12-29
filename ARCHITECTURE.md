@@ -3165,9 +3165,11 @@ client and its screens, in `caregiver/shell/` (the page) and `caregiver/android/
   (review of #328). It locks when the app starts and on coming back after more than a minute in
   another app, because a pairing's code is read out over a call on this same phone. It locks at
   once when the screen goes dark, when Back leaves the app, and when the app is opened from the
-  start though it had gone on running (reviews of #328). While it is locked the page is covered and
-  out of sight, so a screen reader does not find it, and paused, which is how it knows it is hidden
-  and asks the relay for nothing (KV-329), and **what it asks to read from the phone waits**.
+  start though it had gone on running (reviews of #328). An unlock given while the app is behind
+  another counts as leaving then, and has the same minute (KV-334). While it is locked the page is
+  covered and out of sight, so a screen reader does not find it, and paused, which is how it knows
+  it is hidden and asks the relay for nothing (KV-329), and **what it asks to read from the phone
+  waits**.
   Writes, removals and requests do not, so a change to what is kept that had read it before the lock
   closed is finished, and one that had not waits. On a phone with no screen lock the app does not
   open, and says to set one.
@@ -3235,7 +3237,10 @@ in CI** (KV-329), at 11 and at 17, the oldest the app takes and the one it is bu
 *What running it found.* **A locked page did not know it was hidden**, so with the phone's screen on
 it would have gone on asking the relay behind the lock. Taking a webview out of sight tells its
 page nothing; pausing it does, and stops nothing under way. And the app opened again quickly after
-Back stayed covered and did not ask for the unlock, since Android had not yet put it away.
+Back stayed covered and did not ask for the unlock, since Android had not yet put it away. **An app
+could be unlocked behind another, and then stay open with no limit** (KV-334). Android takes the PIN
+prompt down when the app is left, but one put up in the same moment stayed, over the home screen, and
+took the PIN there; the lock had taken any unlock to mean that nobody had left.
 
 *Not seen:* a phone, rather than an emulator; a fingerprint or a face, since only the PIN is given;
 a screen reader; the **release** build opening, since only that one is shrunk, and the tests run

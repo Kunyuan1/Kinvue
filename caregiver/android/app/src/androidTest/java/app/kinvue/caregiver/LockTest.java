@@ -128,7 +128,7 @@ public class LockTest {
         assertNotSame(was, Phone.screen);
         assertTrue(Phone.isCovered());
         Phone.onScreen(() -> {
-            lock.opened();
+            lock.opened(SystemClock.elapsedRealtime());
             return null;
         });
         assertFalse(Phone.isCovered());

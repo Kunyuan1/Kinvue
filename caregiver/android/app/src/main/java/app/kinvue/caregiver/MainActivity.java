@@ -146,7 +146,7 @@ public class MainActivity extends BridgeActivity {
                 @Override
                 public void onAuthenticationSucceeded(BiometricPrompt.AuthenticationResult result) {
                     question.takenDown(false);
-                    lock.opened();
+                    lock.opened(SystemClock.elapsedRealtime());
                 }
 
                 @Override

@@ -49,20 +49,22 @@ final class AppLock {
     }
 
     /**
-     * The phone's own unlock was given: whoever watches is told, when it had been locked, and what
-     * waited runs, in the order it was asked.
+     * The phone's own unlock was given at {@code now}: whoever watches is told, when it had been
+     * locked, and what waited runs, in the order it was asked.
      */
-    void opened() {
-        List<Given> now = new ArrayList<>();
+    void opened(long now) {
+        List<Given> told = new ArrayList<>();
         synchronized (this) {
-            if (!open) now.addAll(watching);
+            if (!open) told.addAll(watching);
             open = true;
-            // The unlock can be a screen of the system's, over this one. That was not leaving.
-            leftAt = HERE;
-            now.addAll(waiting);
+            // The unlock can be a screen of the system's, over this one, and however long that took
+            // was not leaving. But it can be given with the app behind another as well, so it is
+            // away until it is come back to, and from now (KV-334).
+            if (leftAt != HERE) leftAt = now;
+            told.addAll(waiting);
             waiting.clear();
         }
-        for (Given each : now) each.then().run();
+        for (Given each : told) each.then().run();
     }
 
     /** Locks it. Whoever watches is told, when it had been open. */
