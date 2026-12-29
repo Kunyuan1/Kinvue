@@ -1,3 +1,4 @@
+import { cardBytes } from '@kinvue/core/sync/card'
 import { endingBytes } from '@kinvue/core/sync/ending'
 import { createHash } from 'node:crypto'
 import sodium from 'libsodium-wrappers'
@@ -160,8 +161,9 @@ async function signText(secrets: DeviceSecrets, text: string): Promise<string> {
 /**
  * A request's signature, base64url as `HEADERS.signature` carries it (KV-282): the
  * device's Ed25519 key over `requestBytes`. Takes the request, not its text, so the
- * device's key signs only three things, each naming itself on its first line: a request, an
- * envelope (`sealEnvelope`) and an ending (`signEnding`). None can be read as another.
+ * device's key signs only four things, each naming itself on its first line: a request, an
+ * envelope (`sealEnvelope`), an ending (`signEnding`) and a recovery card (`signCard`). None
+ * can be read as another.
  */
 export const signRequest = (secrets: DeviceSecrets, request: SignedRequest): Promise<string> =>
   signText(secrets, requestBytes(request))
@@ -174,16 +176,25 @@ export const signEnding = async (secrets: DeviceSecrets, viewer: string): Promis
   signText(secrets, endingBytes(viewer))
 
 /**
+ * That the recovery card with this key may end this device's shares (KV-332), signed for the
+ * viewers' phones to check on the day it does.
+ */
+export const signCard = async (secrets: DeviceSecrets, card: string): Promise<string> =>
+  signText(secrets, cardBytes(card))
+
+/**
  * What signs the check-in device's requests to the relay: its public keys, a request's
- * signature (KV-282), and a viewer's ending (KV-317). The key store hands one out over the secrets it holds
- * (`DeviceKeyStore.signer`), so the relay client signs without holding a secret of its own
- * (review of #284).
+ * signature (KV-282), a viewer's ending (KV-317), and its recovery card (KV-332). The key
+ * store hands one out over the secrets it holds (`DeviceKeyStore.signer`), so the relay
+ * client signs without holding a secret of its own (review of #284).
  */
 export interface DeviceSigner {
   keys(): Promise<Keys>
   sign(request: SignedRequest): Promise<string>
   /** That this viewer's sharing has ended, by their key. */
   signEnding(viewer: string): Promise<string>
+  /** That a recovery card may end this device's shares, by its key. */
+  signCard(card: string): Promise<string>
 }
 
 /**

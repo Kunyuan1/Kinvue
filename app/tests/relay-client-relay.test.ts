@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { ENROL_TOKEN_TTL_MS, REQUEST_WINDOW_MS, ROUTES } from '@kinvue/core/sync/protocol'
 import { createRelayServer, MAX_FAILED_ATTEMPTS } from '../../relay/server'
 import { createRelayStore, type RelayStore } from '../../relay/store'
-import { type DeviceSecrets, publicKeys, signEnding, signRequest } from '../main/envelope-seal'
+import { type DeviceSecrets, publicKeys, signCard, signEnding, signRequest } from '../main/envelope-seal'
 import {
   createRelayClient,
   createRelayTransport,
@@ -57,6 +57,7 @@ const transportOf = (keys: DeviceSecrets, now = () => relayClock): RelayTranspor
       keys: () => publicKeys(keys),
       sign: (request) => signRequest(keys, request),
       signEnding: (viewer) => signEnding(keys, viewer),
+      signCard: (c) => signCard(keys, c),
     },
     now,
     fetch: (input, init) => {
@@ -120,6 +121,7 @@ describe('against the relay', () => {
           keys: () => publicKeys(keys),
           sign: (request) => signRequest(keys, request),
           signEnding: (viewer) => signEnding(keys, viewer),
+          signCard: (c) => signCard(keys, c),
         },
         now: () => relayClock,
         fetch: async (input, init) => {

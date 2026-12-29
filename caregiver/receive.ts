@@ -8,7 +8,7 @@ import {
   withoutDeleted,
 } from './check-ins'
 import { openEnvelope, publicKeys, sha256Hex } from './crypto'
-import { endedBy, isRefusal, type ViewerRelay } from './relay-client'
+import { endedBy, endingSoon, isRefusal, type ViewerRelay } from './relay-client'
 import type { LiveShare } from './shares'
 
 /**
@@ -33,7 +33,7 @@ import type { LiveShare } from './shares'
  */
 
 export type Received =
-  /** Sharing has ended (KV-31), and the check-in device signed that it did: what is held goes. */
+  /** Sharing has ended (KV-31), and what says so is signed (`endedBy`): what is held goes. */
   | { kind: 'ended' }
   /**
    * The relay says it has, without that signature (KV-317). Nothing is deleted, since whoever
@@ -52,7 +52,17 @@ export type Received =
    * The relay handed over what waits. `added` are new here; `trouble` is what stopped it,
    * or one before it that nothing since has put right.
    */
-  | { kind: 'received'; added: number; trouble: Trouble | null; ack: Acked }
+  | {
+      kind: 'received'
+      added: number
+      trouble: Trouble | null
+      ack: Acked
+      /**
+       * Every share from that computer ends then: a recovery card is in use (KV-332). Checked
+       * as an ending is. Left out when none is, as after it was cancelled.
+       */
+      endsAt?: number
+    }
 
 /** Whether the relay knows what this phone holds, so the check-in device can let it go. */
 export type Acked =
@@ -112,8 +122,10 @@ export async function receiveOnce(steps: {
   share: LiveShare
   relay: ViewerRelay
   store: CheckInStore
+  /** This phone's clock, in milliseconds. */
+  now: () => number
 }): Promise<Received> {
-  const { share, relay, store } = steps
+  const { share, relay, store, now } = steps
   // First, so a file that will not open stops here with nothing fetched: fetched and not
   // kept, a delivery would be in the person's list of them and nowhere on this phone. But a
   // file nobody can read is still a copy, so it goes if sharing has ended (T12), which the
@@ -126,50 +138,52 @@ export async function receiveOnce(steps: {
     held = await store.load(whose)
   } catch (err) {
     const said = await relay.standing()
-    const over = said === null ? null : await endedBy(said, whose)
+    const over = said === null ? null : await endedBy(said, whose, now())
     if (over !== null) return { kind: over }
     throw err
   }
 
   const answer = await relay.mailbox()
   if (answer === null || answer.status >= 500) return { kind: 'unreachable' }
-  const over = await endedBy(answer, whose)
+  const over = await endedBy(answer, whose, now())
   if (over !== null) return { kind: over }
   if (isRefusal(answer, 401, 'notEnrolled')) return { kind: 'not-known' }
   if (isRefusal(answer, 401, 'clock')) return { kind: 'clock' }
   const waiting = answer.status === 200 ? mailboxOf(answer.body) : null
   if (waiting === null) return { kind: 'refused', status: answer.status }
+  const soon = await endingSoon(answer, whose)
+  const ending = soon === null ? {} : { endsAt: soon }
   // Nothing waits, which says nothing about what stopped the last one.
   if (waiting.length === 0) {
-    return { kind: 'received', added: 0, trouble: held.trouble, ack: 'done' }
+    return { kind: 'received', added: 0, trouble: held.trouble, ack: 'done', ...ending }
   }
 
   // What was deleted goes before anything is kept, so what is acknowledged below is held
   // without it (KV-325).
-  const now = await withoutDeleted(await take(share, held, waiting))
-  const added = now.envelopes.length - held.envelopes.length
+  const taken = await withoutDeleted(await take(share, held, waiting))
+  const added = taken.envelopes.length - held.envelopes.length
   // What stopped an earlier one stands until something new is taken or the envelope it names
   // checks: copies of others already held say nothing about it, and a relay that could clear
   // the record that way could hide what it had tried (review of #316).
   const before = held.trouble
   const mended = before === null || added > 0 || waiting.some((w) => w.stream === before.stream)
-  const trouble = now.trouble ?? (mended ? null : before)
+  const trouble = taken.trouble ?? (mended ? null : before)
   const same = trouble?.stream === before?.stream && trouble?.what === before?.what
-  if (added > 0 || !same) await store.save(whose, { ...now, trouble })
+  if (added > 0 || !same) await store.save(whose, { ...taken, trouble })
 
   // Up to the last one held, and never past one that failed: a changed copy of one already
   // held stays at the relay, to be seen again, rather than being cleared by saying we have it.
-  const through = Math.min(now.envelopes.length, (trouble?.stream ?? Infinity) - 1)
-  const all = through === now.envelopes.length
+  const through = Math.min(taken.envelopes.length, (trouble?.stream ?? Infinity) - 1)
+  const all = through === taken.envelopes.length
   if (!waiting.some((w) => w.stream <= through)) {
-    return { kind: 'received', added, trouble, ack: all ? 'done' : 'owed' }
+    return { kind: 'received', added, trouble, ack: all ? 'done' : 'owed', ...ending }
   }
   const acked = await relay.ack(through)
   // Ended as they came: what was just kept goes too, if the check-in device signed it. If
   // not it stays, and so does what stopped the delivery, which is kept with it.
-  const since = acked === null ? null : await endedBy(acked, whose)
+  const since = acked === null ? null : await endedBy(acked, whose, now())
   if (since !== null) return { kind: since }
   const refused = acked !== null && acked.status !== 204 && acked.status < 500
   const ack = refused ? 'refused' : all && acked?.status === 204 ? 'done' : 'owed'
-  return { kind: 'received', added, trouble, ack }
+  return { kind: 'received', added, trouble, ack, ...ending }
 }

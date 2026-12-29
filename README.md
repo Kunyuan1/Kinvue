@@ -233,6 +233,10 @@ app/                     the desktop app (its package is still named `kinvue`, b
                          the OS's own key and read only then, written once and never
                          replaced; signs for the relay client and seals for the
                          outbox without handing them out (KV-280, KV-282, KV-304)
+    recovery-card.ts     the recovery card: made, its code handed back once and kept
+                         nowhere, and used from any computer by typing it, to see who
+                         has access or end every share after 72 hours; no screen yet
+                         (KV-332, #45)
     relay-address.ts     where the household's relay is: sealed under the OS's own key
                          and read only then, never written over a file that will not
                          open (KV-290)
@@ -353,6 +357,8 @@ core/                    `@kinvue/core`. Plain TypeScript, no dependencies: no E
                          refusals a client reads (KV-39, KV-282)
   sync/envelope.ts       what an envelope signs, how each links to the one before,
                          and how what is sealed is laid out (KV-231)
+  sync/card.ts           the recovery card: its code, what the check-in device signs for
+                         it, what it signs to end a share, and its 72 hours (KV-332)
   sync/ending.ts         what the check-in device signs when a viewer's sharing ends,
                          which their phone checks before it deletes (KV-317)
   sync/message.ts        what an envelope's record holds: a check-in as it left for
@@ -605,7 +611,7 @@ KINVUE_RELAY_DATA=/var/lib/kinvue/relay.json node main.js start
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `KINVUE_RELAY_DATA` | — | The file it keeps: keys, sealed envelopes it cannot open, and when each viewer fetched (KV-33). Required, and absolute: `npm run relay` runs in `relay/`, so a relative path would name a different file depending on how it was started. `relay-data/` in a checkout is ignored by git. |
+| `KINVUE_RELAY_DATA` | — | The file it keeps: keys, sealed envelopes it cannot open, when each viewer fetched, and the recovery card's public key (KV-33, KV-332). Required, and absolute: `npm run relay` runs in `relay/`, so a relative path would name a different file depending on how it was started. `relay-data/` in a checkout is ignored by git. |
 | `KINVUE_RELAY_HOST` | `127.0.0.1` | Where it listens. Anything but this machine needs a certificate, or it refuses to start. |
 | `KINVUE_RELAY_PORT` | `8787` | Its port. |
 | `KINVUE_RELAY_TLS_CERT`, `KINVUE_RELAY_TLS_KEY` | — | Its certificate and key, PEM. Both or neither. Without them it serves plain HTTP on loopback, for a reverse proxy in front of it to serve HTTPS. |
@@ -617,7 +623,7 @@ KINVUE_RELAY_DATA=/var/lib/kinvue/relay.json node main.js start
   says where; it is shown itself only to someone at a terminal, never into a log. One is
   outstanding at a time. Missed the window? `kill -USR2 <pid>` has the running relay
   issue another, or restart it. Once a device is enrolled, no token enrols another
-  (replacing one is #45's recovery card).
+  until a recovery card has ended every share (KV-332; no screen makes or uses one yet).
 - **One relay per file:** a second one started on the same file refuses. A lock left by a
   crash or a power cut is taken over; one it cannot read is not, and the message says
   what to do.
@@ -687,6 +693,8 @@ ends of the protocol read it, or in `relay/server.ts` for what only the relay en
 | `MAX_DELIVERIES_KEPT_PER_VIEWER` | `core/sync/protocol.ts` | 256 fetch times per viewer, the newest kept; a fetch is recorded only when it hands over something new (KV-224) |
 | `ENROL_TOKEN_TTL_MS` · `PAIRING_TTL_MS` | `core/sync/protocol.ts` | 15 min for the device's token · 10 min for an open pairing |
 | `REQUEST_WINDOW_MS` | `core/sync/protocol.ts` | 5 min — how far a signed request's time may be from the relay's |
+| `MAX_VIEWERS` | `core/sync/card.ts` | 400 — the most people a relay lets in, all that one use of a recovery card has room to sign for (KV-332) |
+| `CARD_WAIT_MS` | `core/sync/card.ts` | 72 hours — from a recovery card's use to every share ending. The relay counts it, and each phone again before it deletes (KV-332) |
 | `MAX_FAILED_ATTEMPTS` in `ATTEMPT_WINDOW_MS` | `relay/server.ts` | 10 failures in 10 min from one address at the open routes (the device's token; joining a pairing, and revealing in one), then refused until the window passes. Behind a reverse proxy that is one limit for everyone, unless `KINVUE_RELAY_TRUSTED_PROXY` names it |
 | `MAX_ADDRESSES_COUNTED` | `relay/server.ts` | 10000 addresses the attempt ledger counts apart, an IPv6 address by its /64. Past it, a new address is counted with every other new one, as one: bounded memory, fail-closed |
 | `MAX_CONNECTIONS` | `relay/server.ts` | 64 open at once |

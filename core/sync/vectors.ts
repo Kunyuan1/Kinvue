@@ -123,6 +123,29 @@ export const VIEWER_ENDED = {
 }
 
 /**
+ * A recovery card `DEVICE` made, and used to end `VIEWER`'s sharing (KV-332): its characters
+ * are the first 26 of the alphabet, so anyone can see it was never anyone's. The hashes are
+ * from `node:crypto` and Python's hashlib, the signatures from `node:crypto` and libsodium,
+ * and each pair agrees.
+ */
+export const CARD_USED = {
+  shown: '0123-4567-89AB-CDEF-GHJK-MNPQ-RS0V',
+  random: '0123456789ABCDEFGHJKMNPQRS',
+  check: '0V',
+  /** SHA-256 of `cardSeedInput`, hex. */
+  seed: '5f11187aa2d38edcfff4647c73b6693e1e8ed0b083a9622fb73927c9e00a8979',
+  vouchLines: ['kinvue-card/1', '1tWpbItxxHOpQSJT9Kxb-lw13ZYDGEG5pjF0NN1ilKA'],
+  endingLines: ['kinvue-card-ending/1', VIEWER.key, '1764580440000'],
+  /** What the relay hands `VIEWER`: `DEVICE`'s signature, then the card's. */
+  proof: {
+    card: '1tWpbItxxHOpQSJT9Kxb-lw13ZYDGEG5pjF0NN1ilKA',
+    vouch: 'HOC3LrMPSQXIJszCTtw63giQbAp5tiwLaChU75xXjJ3wbSQNZlFjJ5XPYm6YiDTN9K2DfIStoD9n15stbQg7Cg',
+    at: 1764580440000,
+    ending: 'vAi2cuC8la3q0VEAy4JcFRyb-Xqe0TKPWTQ8_IzXa559TVIrx2jNkc8TPhTJ1Z4oxFKZWf_Ou4RFaR6JhO9QDA',
+  },
+}
+
+/**
  * A pairing between `DEVICE` and `VIEWER` (KV-276): each side's random value, the viewer's
  * commitment and the code both screens show. Computed with `node:crypto` and checked with
  * a second implementation (Python's hashlib) before being written here. The values are

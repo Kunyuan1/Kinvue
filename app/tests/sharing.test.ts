@@ -112,6 +112,9 @@ function relay() {
     confirmPairing: () => Promise.reject(new Error('the stand-in pairing does this')),
     closePairing: () => Promise.reject(new Error('the stand-in pairing does this')),
     postEnvelopes: () => Promise.reject(new Error('sharing does not post')),
+    setCard: () => Promise.reject(new Error('sharing makes no card yet')),
+    card: () => Promise.reject(new Error('sharing makes no card yet')),
+    cancelCard: () => Promise.reject(new Error('sharing makes no card yet')),
     endViewer: (key) => {
       r.asks.push(`${asker} end`)
       r.ended.push(key)

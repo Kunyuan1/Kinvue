@@ -1,0 +1,245 @@
+import { randomBytes } from 'node:crypto'
+import { mkdtemp, rm } from 'node:fs/promises'
+import type { Server } from 'node:http'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { CARD_WAIT_MS, cardBytes, cardEndingBytes, readCard } from '@kinvue/core/sync/card'
+import { REFUSED, REQUEST_WINDOW_MS, ROUTES } from '@kinvue/core/sync/protocol'
+import { CARD_USED, DEVICE, VIEWER } from '@kinvue/core/sync/vectors'
+import { signedBy } from '../../relay/keys'
+import { createRelayServer } from '../../relay/server'
+import { createRelayStore, type RelayStore } from '../../relay/store'
+import { listening } from '../../relay/tests/helpers'
+import { type DeviceSecrets, publicKeys, signCard, signEnding, signRequest } from '../main/envelope-seal'
+import { cardKeyOf, cardStandingOf, createCardClient, makeCard } from '../main/recovery-card'
+import { createRelayClient, createRelayTransport, type RelayClient } from '../main/relay-client'
+
+/** The recovery card on a computer (KV-332): against the vector, and against the real relay. */
+
+const { shown, proof } = CARD_USED
+const fresh = (): DeviceSecrets => ({
+  signSeed: new Uint8Array(randomBytes(32)),
+  receiveSecret: new Uint8Array(randomBytes(32)),
+})
+
+describe('a card’s code, typed', () => {
+  it('is the vector’s key, and signs what the vector’s card did', async () => {
+    const card = await cardKeyOf(shown.toLowerCase())
+    expect(card?.key).toBe(proof.card)
+    expect(await card?.sign(cardEndingBytes(VIEWER.key, proof.at))).toBe(proof.ending)
+  })
+
+  it('is no card’s with a character changed or two swapped, for the check catches it', async () => {
+    expect(await cardKeyOf(shown.replace('4', '5'))).toBeNull()
+    expect(await cardKeyOf(shown.replace('23', '32'))).toBeNull()
+    expect(await cardKeyOf('not a card')).toBeNull()
+  })
+
+  it('is vouched for by the check-in device, to the vector’s signature', async () => {
+    const secrets = {
+      signSeed: Buffer.from(DEVICE.signSeed, 'hex'),
+      receiveSecret: Buffer.from(DEVICE.receiveSecret, 'hex'),
+    }
+    expect(await signCard(secrets, proof.card)).toBe(proof.vouch)
+    await expect(signCard(secrets, 'card')).rejects.toThrow('not a key')
+  })
+})
+
+describe('against the relay', () => {
+  let dir: string
+  let store: RelayStore
+  let server: Server
+  let address: string
+  let clock: number
+  let device: RelayClient
+  let secrets: DeviceSecrets
+  let ana: { key: string; receiveKey: string }
+  /** Run before a request goes, by its route: a throw is an answer that never came. */
+  let before: (route: string) => Promise<void> | void
+  /** What comes back in place of the relay's answer, to a request it did take. */
+  let instead: (() => Response | Promise<never>) | null
+
+  const asked: typeof fetch = async (input, init) => {
+    await before(`${init?.method ?? ''} ${new URL(String(input)).pathname}`)
+    const answer = await fetch(input, init)
+    return instead === null ? answer : instead()
+  }
+
+  beforeEach(async () => {
+    dir = await mkdtemp(join(tmpdir(), 'kinvue-card-'))
+    store = createRelayStore(join(dir, 'relay.json'))
+    clock = Date.now()
+    before = () => undefined
+    instead = null
+    server = createRelayServer({ store, now: () => clock })
+    address = await listening(server)
+    secrets = fresh()
+    device = createRelayClient(
+      createRelayTransport({
+        address,
+        signer: {
+          keys: () => publicKeys(secrets),
+          sign: (request) => signRequest(secrets, request),
+          signEnding: (viewer) => signEnding(secrets, viewer),
+          signCard: (card) => signCard(secrets, card),
+        },
+        now: () => clock,
+        fetch: asked,
+      }),
+    )
+    await device.enrol(await store.issueToken(clock))
+    ana = await publicKeys(fresh())
+    await store.enrolViewer(ana.key, ana.receiveKey, clock)
+  })
+  afterEach(async () => {
+    await new Promise((resolve) => server.close(resolve))
+    await rm(dir, { recursive: true, force: true })
+  })
+
+  /** The card the relay has, as a screen would have shown it before another is made. */
+  const there = async () => (await store.cardStanding(clock)).card
+  const made = async (): Promise<string> => {
+    const card = await makeCard(device, await there())
+    if (card.outcome !== 'made') throw new Error(card.outcome)
+    return card.code
+  }
+  const inHand = async (code: string, now = () => clock) => {
+    const card = await cardKeyOf(code)
+    if (card === null) throw new Error('not a card')
+    return createCardClient({ address, card, now, fetch: asked })
+  }
+
+  it('makes one a fresh time each, whose key the relay has and whose code it does not', async () => {
+    const code = await made()
+    expect(readCard(code)).not.toBeNull()
+    const card = await cardKeyOf(code)
+    const standing = cardStandingOf(await device.card())
+    expect(standing?.card).toBe(card?.key)
+    expect(JSON.stringify(standing)).not.toContain(readCard(code)?.random)
+    expect(await made()).not.toBe(code)
+  })
+
+  it.each<[string, () => Response | Promise<never>]>([
+    ['never came', () => Promise.reject(new TypeError('network'))],
+    ['was a proxy’s, that lost the relay’s', () => new Response(null, { status: 502 })],
+  ])('gives the code of the card the relay took when its answer %s, once asked again', async (_, lost) => {
+    const first = await made()
+    instead = lost
+    const card = await makeCard(device, await there())
+    if (card.outcome !== 'unreachable') throw new Error(card.outcome)
+    // The relay took it: the card before is void, and this one's code is not shown yet.
+    expect(await store.roleOf((await cardKeyOf(first))?.key ?? '')).toBeNull()
+    const taken = (await store.cardStanding(clock)).card
+    expect(taken).not.toBeNull()
+    const still = await card.again()
+    expect(still.outcome).toBe('unreachable')
+    instead = null
+    const again = await card.again()
+    if (again.outcome !== 'made') throw new Error(again.outcome)
+    expect((await cardKeyOf(again.code))?.key).toBe(taken)
+    expect((await store.cardStanding(clock)).card).toBe(taken)
+  })
+
+  it.each([true, false])(
+    'voids no later card when an old ask is sent again (the relay had taken it: %s)',
+    async (taken) => {
+      const first = await there()
+      const fail = () => {
+        throw new TypeError('network')
+      }
+      if (taken) instead = fail
+      else before = fail
+      const lost = await makeCard(device, first)
+      if (lost.outcome !== 'unreachable') throw new Error(lost.outcome)
+      expect((await there()) !== first).toBe(taken)
+      instead = null
+      before = () => undefined
+      const printed = await made()
+      expect(await lost.again()).toEqual({ outcome: 'changed' })
+      expect(await (await inHand(printed)).standing()).toMatchObject({ outcome: 'standing' })
+    },
+  )
+
+  it('shows who has access, and changes nothing by it', async () => {
+    const card = await inHand(await made())
+    const answer = await card.standing()
+    expect(answer).toMatchObject({
+      outcome: 'standing',
+      standing: { use: null, viewers: [{ viewer: ana.key, enrolledAt: clock, fetchedAt: null }] },
+    })
+    expect(cardStandingOf(await device.card())?.use).toBeNull()
+  })
+
+  it('ends every share, with what each phone checks, once its 72 hours are over', async () => {
+    const card = await inHand(await made())
+    const used = await card.use()
+    const use = { at: clock, endsAt: clock + CARD_WAIT_MS }
+    expect(used).toMatchObject({ outcome: 'standing', standing: { use } })
+    // Asked again it is the same use, however much later, and nothing more is signed.
+    clock += 60_000
+    before = (route) => expect(route).not.toBe(`POST ${ROUTES.cardUse}`)
+    expect(await card.use()).toMatchObject({ outcome: 'standing', standing: { use } })
+    clock = use.endsAt
+    expect(await card.standing()).toMatchObject({ outcome: 'standing', standing: { use, viewers: [] } })
+    expect(await device.enrolled()).toBe(false)
+    expect(await device.card()).toEqual({ status: 410, body: { error: REFUSED.retired } })
+    const given = await store.cardProofOf(ana.key)
+    if (given === null) throw new Error('nothing signed')
+    const { key } = await publicKeys(secrets)
+    expect(signedBy(key, cardBytes(given.card), given.vouch)).toBe(true)
+    expect(signedBy(given.card, cardEndingBytes(ana.key, use.at), given.ending)).toBe(true)
+  })
+
+  it('signs again for someone let in while it was signing', async () => {
+    const card = await inHand(await made())
+    const ben = await publicKeys(fresh())
+    let once = true
+    before = async (route) => {
+      if (route !== `POST ${ROUTES.cardUse}` || !once) return
+      once = false
+      await store.enrolViewer(ben.key, ben.receiveKey, clock)
+    }
+    expect(await card.use()).toMatchObject({ outcome: 'standing', standing: { use: { at: clock } } })
+    expect(await store.cardProofOf(ben.key)).not.toBeNull()
+  })
+
+  it('is cancelled by the check-in device, and is then not known', async () => {
+    const card = await inHand(await made())
+    await card.use()
+    expect(await makeCard(device, await there())).toEqual({ outcome: 'in-use' })
+    expect((await device.openPairing())?.status).toBe(409)
+    expect((await device.cancelCard())?.status).toBe(204)
+    expect(await card.standing()).toEqual({ outcome: 'not-known' })
+    expect(await card.use()).toEqual({ outcome: 'not-known' })
+    expect((await device.openPairing())?.status).toBe(201)
+  })
+
+  it('says what else stood in the way, and gives no code for a card the relay may not have', async () => {
+    const code = await made()
+    const wrongClock = await inHand(code, () => clock + REQUEST_WINDOW_MS + 60_000)
+    expect(await wrongClock.use()).toEqual({ outcome: 'clock' })
+    before = () => {
+      throw new TypeError('network')
+    }
+    expect(await (await inHand(code)).use()).toEqual({ outcome: 'unreachable' })
+    expect(await makeCard(device, await there())).toMatchObject({ outcome: 'unreachable' })
+    before = () => undefined
+    expect(await makeCard(createRelayClient(createRelayTransport({
+      address,
+      signer: {
+        keys: () => publicKeys(secrets),
+        sign: (request) => signRequest(secrets, request),
+        signEnding: (viewer) => signEnding(secrets, viewer),
+        signCard: (card) => signCard(fresh(), card),
+      },
+      now: () => clock,
+    })), await there())).toEqual({ outcome: 'refused', status: 422 })
+  })
+
+  it('takes an answer that is no standing for none', async () => {
+    expect(cardStandingOf(null)).toBeNull()
+    expect(cardStandingOf({ status: 200, body: { card: 'x' } })).toBeNull()
+    expect(cardStandingOf({ status: 500, body: { card: null, use: null, viewers: [] } })).toBeNull()
+  })
+})

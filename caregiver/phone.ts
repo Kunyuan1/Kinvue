@@ -16,9 +16,10 @@ import { createShareStore } from './shares'
  * then on no copy of them can be read. An app killed before the file is gone removes it the
  * next time the share is asked about, by a screen reading it included.
  *
- * **It has ended when the check-in device signed that it did** (KV-317), never because the
- * relay says so. Said without that signature, everything stays, and whether to go on holding
- * it is the caregiver's to say (`stopFollowing`).
+ * **It has ended when the check-in device signed that it did** (KV-317), or a recovery card it
+ * vouched for did (KV-332), never because the relay says so. Said without that signature,
+ * everything stays, and whether to go on holding it is the caregiver's to say
+ * (`stopFollowing`).
  */
 
 /** A share, as a screen lists it. */
@@ -73,7 +74,8 @@ export function createCaregiverClient(options: {
   /** See `relayAddress`. Left out, https alone. */
   thisMachine?: boolean
 }): CaregiverClient {
-  const { phone, now } = options
+  const { phone } = options
+  const now = options.now ?? Date.now
   const shares = createShareStore(phone.secrets)
   const store = createCheckInStore(phone.files)
   /** One queue a share, so a relay that does not answer holds up only its own. */
@@ -130,7 +132,7 @@ export function createCaregiverClient(options: {
             now,
             thisMachine: options.thisMachine,
           })
-          const received = await receiveOnce({ share, relay, store })
+          const received = await receiveOnce({ share, relay, store, now })
           if (received.kind === 'ended-unconfirmed') unsigned.add(id)
           if (received.kind === 'received') unsigned.delete(id)
           if (received.kind !== 'ended') return received
