@@ -1,6 +1,6 @@
 /**
  * Where the phone keeps things (KV-315), as two places the shell fills (#179): `secrets`
- * with the Keychain or Keystore through its plugin, `files` with the app's own storage.
+ * with the Keystore through its plugin, `files` with the app's own storage.
  * Nothing here knows which plugin that is, so everything above it runs in plain Node in
  * the tests, and a change of plugin is a change of one file.
  */
