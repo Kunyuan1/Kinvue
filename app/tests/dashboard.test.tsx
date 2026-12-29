@@ -3262,7 +3262,7 @@ describe('a recovery card that was used (KV-340)', () => {
     listPeople.mockResolvedValue({ people: [ANN], demo: false, checkedIn: true })
     listSessions.mockResolvedValue(history(3).map((r) => ({ ...r, personId: ANN.id })))
     recoveryCard.mockResolvedValueOnce({ step: 'used', at: Date.now(), endsAt: Date.now() + 72 * 3_600_000 })
-    recoveryCard.mockResolvedValue({ step: 'none', unfinished: false })
+    recoveryCard.mockResolvedValue({ step: 'none', unfinished: null })
     const cancelRecoveryCard = vi.fn(() => Promise.resolve({ ok: true, words: 'Cancelled. Sharing goes on.' }))
     Object.assign(window.kinvue, { cancelRecoveryCard })
     render(<App />)

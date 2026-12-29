@@ -239,6 +239,8 @@ app/                     the desktop app (its package is still named `kinvue`, b
                          no screen yet (KV-332, #45)
     card-page.ts         the card as it is shown and printed: plain HTML, no script; no
                          Electron (KV-340)
+    card-place.ts        which card's window opens, hides, comes back or goes, so none
+                         offers a void card to print; no Electron (KV-340)
     card-window.ts       the window main shows it in, once, which the dashboard's page
                          cannot read (KV-340)
     relay-address.ts     where the household's relay is: sealed under the OS's own key

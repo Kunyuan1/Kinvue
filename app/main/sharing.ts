@@ -1,6 +1,7 @@
 import { shareSetStart } from '@kinvue/core/share'
 import type { SessionRecord } from '@kinvue/core/session/types'
 import { isObject, type Keys, REFUSED } from '@kinvue/core/sync/protocol'
+import type { CardStanding } from '@kinvue/core/sync/card'
 import type {
   AccessNow,
   ApproveResult,
@@ -27,7 +28,7 @@ import {
 } from './device-pairing'
 import { APPROVAL_PROBLEM, type ApprovedViewer, type ViewerStore, type ViewersStatus } from './device-viewers'
 import type { DeviceSigner } from './envelope-seal'
-import type { CardPlace } from './card-page'
+import type { OpenedPlace } from './card-place'
 import { fetchedIn } from './fetched'
 import { cardStandingOf, type MadeCard, makeCard } from './recovery-card'
 import { createCallQueue } from './call-queue'
@@ -230,8 +231,18 @@ export interface Sharing {
   relayToSend(): Promise<RelayClient | 'later' | null>
 }
 
-/** Opens somewhere the page cannot read, to show a card in. Null when it could not be. */
-export type OpenCard = () => Promise<CardPlace | null>
+/** Opens somewhere the page cannot read, to show a card in. */
+export type OpenCard = () => Promise<OpenedPlace>
+
+/** Whether the relay kept here can be asked now. */
+type RelayNow =
+  | { step: 'ready'; address: string; signer: DeviceSigner }
+  /** No relay was ever kept, or no keys were made to ask one with. */
+  | { step: 'none' }
+  /** The files are there and will not open yet: locked, or a key store slow to start. */
+  | { step: 'later' }
+  /** Nor will they later, on their own: said in words. */
+  | { step: 'cannot'; words: string }
 
 export type WhileNoViewers<T> = { done: true; value: T } | { done: false; holds: true | null }
 
@@ -300,13 +311,20 @@ const NOT_READY = 'Sharing is not set up on this computer yet, so a pairing cann
 /** A removal asked for someone not on the list now: removed already, or never there. */
 const NOT_LISTED = 'That is not someone on the list of who has access now, so nobody was removed.'
 
-/** How long a card the relay did not answer for is kept to be finished (review of #341). */
-export const UNFINISHED_MS = 15 * 60 * 1000
+/**
+ * How long a card the relay did not answer for is kept to be finished (reviews of #341): past an
+ * outage, and past a night. The relay may have it, and the card before be void, so one let go
+ * of early leaves a card nobody can use. Not for ever, as it is a code that ends every share;
+ * though this process holds the device's own keys all along, which can do that and more.
+ */
+export const UNFINISHED_MS = 24 * 60 * 60 * 1000
 
 /** For a relay kept here that this computer cannot ask: its keys or address will not open yet. */
 const CARD_NOT_ASKED =
   'This computer cannot ask the relay about the recovery card just now, so whether there is one ' +
   'is not known here.'
+
+const CARD_CANNOT_ASK = 'So whether there is a recovery card is not known here.'
 
 const CARD_ENDED = 'A recovery card has ended sharing with everyone, so there is nothing to do here.'
 
@@ -317,6 +335,10 @@ const CARD_NO_RELAY = 'There is no relay to ask just now, so nothing was changed
 
 const CARD_NO_WINDOW =
   'The window for the card could not be opened, so none was made. One made before still works.'
+
+const CARD_PRINTING =
+  'The card made before is still being printed, so no new one was made, and that one still ' +
+  'works. Finish or cancel printing it, or close its window, and then make the new one.'
 
 const CARD_NOT_FINISHED =
   'The window for the card could not be opened, so nobody has its code yet. Finish making it ' +
@@ -356,7 +378,7 @@ const cardEnded = (answer: RelayAnswer | null): boolean =>
   answer?.status === 410 && errorOf(answer.body) === REFUSED.retired
 
 /** The relay's answer about the card, as the page is told it: never the card's key. */
-function cardNowOf(answer: RelayAnswer | null, unfinished: boolean): CardNow {
+function cardNowOf(answer: RelayAnswer | null, unfinished: number | null): CardNow {
   const standing = cardStandingOf(answer)
   if (standing !== null) {
     const { card, use } = standing
@@ -529,12 +551,20 @@ export function createSharing(options: SharingOptions): Sharing {
   let unfinished: {
     address: string
     again: () => Promise<MadeCard>
+    /** When it is let go of. */
+    until: number
     timer: ReturnType<typeof setTimeout>
   } | null = null
   /** Lets go of an unfinished card, and with it the last copy here of its code. */
   const letGo = (): void => {
     if (unfinished !== null) clearTimeout(unfinished.timer)
     unfinished = null
+  }
+  /** The unfinished card for the relay at `address`, while it is kept. */
+  const toFinish = (address: string): typeof unfinished => {
+    // By the clock too: a timer stands still while the computer sleeps.
+    if (unfinished !== null && now() >= unfinished.until) letGo()
+    return unfinished?.address === address ? unfinished : null
   }
   /** A card was made or cancelled, or may have been: nobody is given an answer from before. */
   const cardTurned = (): void => {
@@ -699,6 +729,23 @@ export function createSharing(options: SharingOptions): Sharing {
     }
   }
 
+  /** The relay kept here and the keys to sign to it with, read once for all who ask (#341). */
+  const relayNow = async (): Promise<RelayNow> => {
+    const k = await keys.load()
+    const r = await relay.load()
+    if (r === 'locked' || r === 'unread') return { step: 'later' }
+    if (r === 'none') return { step: 'none' }
+    if (r === 'unreadable') return { step: 'cannot', words: addressWords(r) }
+    const address = relay.address()
+    const problem = address === null ? null : addressProblem(address)
+    if (problem !== null) return { step: 'cannot', words: problem }
+    const signer = keys.signer()
+    if (address !== null && signer !== null) return { step: 'ready', address, signer }
+    if (k === 'none') return { step: 'none' }
+    if (k === 'no-key-store') return { step: 'cannot', words: NOT_OFFERED[k] }
+    return k === 'unreadable' ? { step: 'cannot', words: keysWords(k) } : { step: 'later' }
+  }
+
   /**
    * The relay to ask to end a share, or null when there is none it can be asked of now.
    *
@@ -712,12 +759,9 @@ export function createSharing(options: SharingOptions): Sharing {
    * enough wherever sharing is offered; KV-296's dialog stops the page doing it alone.
    */
   const relayToAsk = async (asker: 'page' | 'removal'): Promise<RelayClient | null> => {
-    await keys.load()
-    if ((await relay.load()) !== 'ready') return null
-    const address = relay.address()
-    const signer = keys.signer()
-    if (address === null || signer === null || addressProblem(address) !== null) return null
-    const client = clientFor(address, signer)
+    const at = await relayNow()
+    if (at.step !== 'ready') return null
+    const client = clientFor(at.address, at.signer)
     return asker === 'removal' ? (current?.removal ?? client) : client
   }
 
@@ -738,17 +782,29 @@ export function createSharing(options: SharingOptions): Sharing {
     return shown(state, keptAs)
   }
 
+  /**
+   * The card's standing, read before it is replaced or cancelled, or why not in words. It is the
+   * relay's last word on whether one was used, as an ask of the page's is (review of #341).
+   */
+  const cardStanding = async (client: RelayClient): Promise<CardStanding | string> => {
+    const said = await client.card()
+    const standing = cardStandingOf(said)
+    if (standing === null && !cardEnded(said)) return CARD_UNKNOWN
+    cardTurned()
+    const use = standing?.use ?? null
+    cardUsed = use === null ? null : { step: 'used', at: use.at, endsAt: use.endsAt }
+    return standing ?? CARD_ENDED
+  }
+
   /** Where the card stands, asked now. Not known whenever it could not be asked. */
   const askCard = async (): Promise<CardNow> => {
     try {
-      const client = await relayToAsk('page')
-      if (client !== null) {
-        return cardNowOf(await client.card(), unfinished?.address === client.address)
-      }
-      // No relay was ever kept, or no keys were made to ask one with. Anything else, a file
-      // locked or not read yet among them, is not an answer (review of #341).
-      const never = (await relay.load()) === 'none' || (await keys.load()) === 'none'
-      return never ? { step: 'not-set-up' } : { step: 'unknown', words: CARD_NOT_ASKED }
+      const at = await relayNow()
+      if (at.step === 'none') return { step: 'not-set-up' }
+      if (at.step === 'later') return { step: 'unknown', words: CARD_NOT_ASKED }
+      if (at.step === 'cannot') return { step: 'cannot-ask', words: `${at.words} ${CARD_CANNOT_ASK}` }
+      const answer = await clientFor(at.address, at.signer).card()
+      return cardNowOf(answer, toFinish(at.address)?.until ?? null)
     } catch (err) {
       console.error('Could not ask the relay about the recovery card.', err)
       return { step: 'unknown', words: CARD_UNKNOWN }
@@ -874,10 +930,11 @@ export function createSharing(options: SharingOptions): Sharing {
           // The keys first, at the start of setting up (KV-280): nothing is kept without them.
           if (keys.status() === 'none') await keys.create()
           await relay.set(typed)
-          // What the relay before this one said of a card is not this one's.
+          // What the relay before this one said of a card is not this one's, nor is one unfinished.
           if (!same) {
             cardTurned()
             cardUsed = null
+            letGo()
           }
         } catch (err) {
           return { ok: false, words: err instanceof Error ? err.message : String(err) }
@@ -1094,7 +1151,7 @@ export function createSharing(options: SharingOptions): Sharing {
         const next = await askCard()
         // Asked before a card was made or cancelled: the page asks again after either.
         if (turn !== cardTurns) return next
-        if (next.step === 'unknown') return cardUsed ?? next
+        if (next.step === 'unknown' || next.step === 'cannot-ask') return cardUsed ?? next
         cardUsed = next.step === 'used' ? next : null
         return next
       })().finally(() => {
@@ -1110,12 +1167,11 @@ export function createSharing(options: SharingOptions): Sharing {
           const client = await relayToAsk('page')
           if (client === null) return { ok: false, words: CARD_NO_RELAY }
           const { address } = client
-          const finishing = unfinished?.address === address
-          let make = unfinished !== null && finishing ? unfinished.again : null
+          let make = toFinish(address)?.again ?? null
+          const finishing = make !== null
           if (make === null) {
-            const said = await client.card()
-            const standing = cardStandingOf(said)
-            if (standing === null) return { ok: false, words: cardEnded(said) ? CARD_ENDED : CARD_UNKNOWN }
+            const standing = await cardStanding(client)
+            if (typeof standing === 'string') return { ok: false, words: standing }
             if (standing.use !== null) return { ok: false, words: CARD_USED }
             const replacing = standing.card !== null
             const answer = await confirm({ kind: 'card', address, replacing })
@@ -1124,6 +1180,7 @@ export function createSharing(options: SharingOptions): Sharing {
             make = () => makeCard(client, standing.card)
           }
           const place = await open()
+          if (place === 'printing') return { ok: false, words: CARD_PRINTING }
           if (place === null) {
             return { ok: false, words: finishing ? CARD_NOT_FINISHED : CARD_NO_WINDOW }
           }
@@ -1140,12 +1197,13 @@ export function createSharing(options: SharingOptions): Sharing {
             // Counted from each ask: someone trying again is still there to finish it.
             const timer = setTimeout(letGo, UNFINISHED_MS)
             timer.unref()
-            unfinished = { address, again: made.again, timer }
+            unfinished = { address, again: made.again, until: now() + UNFINISHED_MS, timer }
           }
           if (made.outcome !== 'made') {
-            // With no answer, or another there, the one shown before may be void by now.
-            place.drop(made.outcome === 'refused')
             const ended = made.outcome === 'refused' && made.status === 410
+            // With no answer, or another there, the one shown before may be void by now; and once
+            // sharing has ended no card does anything.
+            place.drop(made.outcome === 'refused' && !ended)
             return { ok: false, words: ended ? CARD_ENDED : CARD_NOT_MADE[made.outcome] }
           }
           const madeOn = dayOf({ capturedAt: new Date(now()).toISOString() })
@@ -1167,9 +1225,8 @@ export function createSharing(options: SharingOptions): Sharing {
         inWords(async (): Promise<CardResult> => {
           const client = await relayToAsk('page')
           if (client === null) return { ok: false, words: CARD_NO_RELAY }
-          const said = await client.card()
-          const standing = cardStandingOf(said)
-          if (standing === null) return { ok: false, words: cardEnded(said) ? CARD_ENDED : CARD_UNKNOWN }
+          const standing = await cardStanding(client)
+          if (typeof standing === 'string') return { ok: false, words: standing }
           const { use } = standing
           if (use === null) return { ok: false, words: CARD_CANCEL['not-used'] }
           const answer = await confirm({
@@ -1180,8 +1237,9 @@ export function createSharing(options: SharingOptions): Sharing {
           if (answer !== 'yes') return { ok: false, words: refused('card-cancel', answer) }
           const came = await client.cancelCard(standing)
           cardTurned()
-          if (came.outcome === 'cancelled') cardUsed = null
           const ended = came.outcome === 'refused' && came.status === 410
+          // `not-used` is the relay's word too: cancelled by an ask whose answer was lost.
+          if (ended || came.outcome === 'cancelled' || came.outcome === 'not-used') cardUsed = null
           return {
             ok: came.outcome === 'cancelled',
             words: ended ? CARD_ENDED : CARD_CANCEL[came.outcome],
@@ -1190,22 +1248,15 @@ export function createSharing(options: SharingOptions): Sharing {
       ),
 
     relayToSend: async () => {
-      // As `relayToAsk`, but telling a store not readable yet from one that holds nothing,
-      // so the sender tries again soon after a slow start (review of #305).
-      const k = await keys.load()
-      const r = await relay.load()
-      if (r === 'locked' || r === 'unread') return 'later'
-      if (r !== 'ready') return null
-      const address = relay.address()
-      if (address === null || addressProblem(address) !== null) return null
-      const signer = keys.signer()
-      if (signer !== null) {
-        if (sending?.address !== address) {
-          sending = { address, client: connect(address, signer, 'outbox') }
-        }
-        return sending.client
+      // Told apart from no relay, so the sender tries again soon after a slow start (review of
+      // #305).
+      const at = await relayNow()
+      if (at.step === 'later') return 'later'
+      if (at.step !== 'ready') return null
+      if (sending?.address !== at.address) {
+        sending = { address: at.address, client: connect(at.address, at.signer, 'outbox') }
       }
-      return k === 'unread' || k === 'not-yet' || k === 'locked' ? 'later' : null
+      return sending.client
     },
 
     // Next too: it asks the relay nothing, and is not refused for a backlog.

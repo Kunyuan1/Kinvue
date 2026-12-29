@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import ts from 'typescript'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import {
   cardAnswer,
   CARD_CLOSE_URL,
@@ -11,12 +11,12 @@ import {
   CARD_URL,
 } from '../main/card-page'
 import { resolveAppPage } from '../main/app-page'
-import { isAppUrl } from '../main/security'
+import { keepToPage } from '../main/security'
 
 /**
  * The recovery card as main shows it (KV-340): what the paper says, that the page can do
- * nothing, and that its window is made so. What the window does when it is run is seen in the
- * built app; its settings are read from its source here, as the dashboard's are.
+ * nothing, and that its window is made so: its settings are read from its source, as the
+ * dashboard's are. Which window opens, hides and goes is `card-place.test.ts`'s.
  */
 
 const CARD: CardShown = {
@@ -69,7 +69,7 @@ describe('the card', () => {
 
 describe('what the window is answered', () => {
   it('is the page at its own address, kept nowhere and allowed nothing but its style', async () => {
-    const answer = cardAnswer(CARD_URL, 'the page')
+    const answer = cardAnswer('the page')
     expect(answer.status).toBe(200)
     expect(await answer.text()).toBe('the page')
     expect(answer.headers.get('cache-control')).toBe('no-store')
@@ -78,10 +78,8 @@ describe('what the window is answered', () => {
     )
   })
 
-  it('is nothing anywhere else, or once no card is shown', () => {
-    expect(cardAnswer(CARD_PRINT_URL, 'the page').status).toBe(404)
-    expect(cardAnswer(`${CARD_URL}other`, 'the page').status).toBe(404)
-    expect(cardAnswer(CARD_URL, null).status).toBe(404)
+  it('is nothing where there is no page', () => {
+    expect(cardAnswer(null).status).toBe(404)
   })
 })
 
@@ -108,6 +106,10 @@ describe('the window, read from its source', () => {
     expect(settings.has('preload')).toBe(false)
   })
 
+  it('is made unseen: it has no card yet', () => {
+    expect(source.text).toMatch(/new BrowserWindow\(\{\s*parent,\s*show: false,/)
+  })
+
   it('keeps its session in memory: a partition named persist: is written to disk', () => {
     expect(settings.get('session')).toBe('cardSession()')
     expect(constants.get('own')).toBe('session.fromPartition(PARTITION)')
@@ -119,24 +121,17 @@ describe('the window, read from its source', () => {
     expect(source.text).not.toContain("on('will-navigate'")
     expect(source.text).toMatch(/on\('will-frame-navigate', \(details\) => \{\s*details\.preventDefault\(\)/)
   })
-  // Review of #341: hidden before the relay is asked, and closed unless it still works.
-  it('opens unseen, and hides the card before as it does', () => {
-    expect(settings.get('show')).toBe('false')
-    const opened = source.text.indexOf('before.window.hide()')
-    expect(opened).toBeGreaterThan(source.text.indexOf('await window.loadURL(CARD_URL)'))
-    expect(opened).toBeLessThan(source.text.indexOf('async show(made)'))
-    expect(source.text).toContain('if (!beforeWorks) before.window.destroy()')
-  })
-
   // Review of #341: the buttons stand on two listeners of one event, in two files.
   it('has its presses refused by main’s guard too, at the same event', () => {
-    const index = readFileSync(join(__dirname, '../main/index.ts'), 'utf8')
-    expect(index).toMatch(
-      /contents\.on\("will-frame-navigate", \(details\) => \{\s*if \(!isAppUrl\(details\.url, page\)\) details\.preventDefault\(\);/,
-    )
     for (const dev of ['', 'http://localhost:5173/']) {
       const { page } = resolveAppPage(dev, 'app://kinvue/index.html')
-      for (const url of [CARD_URL, CARD_PRINT_URL, CARD_CLOSE_URL]) expect(isAppUrl(url, page)).toBe(false)
+      const listeners = new Map<string, (details: { url: string; preventDefault: () => void }) => void>()
+      keepToPage({ on: (event: string, listener) => listeners.set(event, listener) }, page)
+      for (const url of [`${CARD_URL}1`, CARD_PRINT_URL, CARD_CLOSE_URL]) {
+        const preventDefault = vi.fn()
+        listeners.get('will-frame-navigate')?.({ url, preventDefault })
+        expect(preventDefault).toHaveBeenCalledTimes(1)
+      }
     }
   })
 })

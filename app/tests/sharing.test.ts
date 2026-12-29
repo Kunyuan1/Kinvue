@@ -263,7 +263,13 @@ async function setUp(
   }
   // KV-340. The window main draws a card in: the cards it was given, whether it could
   // open and draw, and each time it was told there was none: whether the one before works.
-  const window = { shown: [] as CardShown[], dropped: [] as boolean[], opens: true, draws: true }
+  const window = {
+    shown: [] as CardShown[],
+    dropped: [] as boolean[],
+    opens: true,
+    printing: false,
+    draws: true,
+  }
   const sharing = {
     ...made,
     setRelay: (typed: unknown, c: Confirm = confirm) => made.setRelay(typed, c),
@@ -273,6 +279,7 @@ async function setUp(
     makeCard: (c: Confirm = confirm) =>
       made.makeCard(c, () => {
         r.asks.push('open')
+        if (window.printing) return Promise.resolve('printing')
         return Promise.resolve(
           window.opens
             ? {
@@ -1671,9 +1678,9 @@ describe('the recovery card (KV-340)', () => {
   describe('where it stands', () => {
     it('says none, one made, and one used with when sharing ends', async () => {
       const t = await enrolled()
-      expect(await t.sharing.card()).toEqual({ step: 'none', unfinished: false })
+      expect(await t.sharing.card()).toEqual({ step: 'none', unfinished: null })
       t.r.card = standing(CARD)
-      expect(await t.sharing.card()).toEqual({ step: 'made', unfinished: false })
+      expect(await t.sharing.card()).toEqual({ step: 'made', unfinished: null })
       t.r.card = standing(CARD, USE)
       expect(await t.sharing.card()).toEqual({ step: 'used', at: USE.at, endsAt: USE.endsAt })
     })
@@ -1708,6 +1715,36 @@ describe('the recovery card (KV-340)', () => {
       expect(u.r.asks).toEqual([])
       os.s.reachable = true
       expect(await u.sharing.card()).toMatchObject({ step: 'none' })
+    })
+
+    // Review of #341: said as "just now", it was asked again every five minutes for ever.
+    it('cannot be asked, and says why, while the address or the keys will never open', async () => {
+      for (const which of ['relay', 'keys'] as const) {
+        const t = await enrolled()
+        await writeFile(t.paths[which], 'not what this app wrote')
+        const u = await setUp({ dir: dirname(t.paths.relay) })
+        expect(await u.sharing.card()).toMatchObject({
+          step: 'cannot-ask',
+          words: expect.stringMatching(/will not open here.*not known here/),
+        })
+        expect(await u.sharing.relayToSend()).toBeNull()
+        expect(u.r.asks).toEqual([])
+      }
+    })
+
+    // Review of #341: a cancel whose answer was lost landed all the same.
+    it.each([
+      ['as main reads it', (t: Awaited<ReturnType<typeof enrolled>>) => (t.r.card = standing(null))],
+      ['as it is cancelled', (t: Awaited<ReturnType<typeof enrolled>>) => (t.r.cancels = { outcome: 'not-used' })],
+      ['as sharing has ended', (t: Awaited<ReturnType<typeof enrolled>>) => (t.r.card = { status: 410, body: { error: REFUSED.retired } })],
+    ])('stops saying one was used once cancelling hears that none is: %s', async (_when, says) => {
+      const t = await enrolled()
+      t.r.card = standing(CARD, USE)
+      await t.sharing.card()
+      says(t)
+      expect(await t.sharing.cancelCard()).toMatchObject({ ok: false })
+      t.r.card = null
+      expect(await t.sharing.card()).toMatchObject({ step: 'unknown' })
     })
 
     it('goes on saying one was used until the relay says otherwise', async () => {
@@ -1834,7 +1871,7 @@ describe('the recovery card (KV-340)', () => {
       t.r.takesCard = { status: 409, body: { error } }
       expect(await t.sharing.makeCard()).toEqual({ ok: false, words: expect.stringMatching(words) })
       expect(t.window.shown).toEqual([])
-      expect(await t.sharing.card()).toMatchObject({ unfinished: false })
+      expect(await t.sharing.card()).toMatchObject({ unfinished: null })
     })
 
     it('offers the same card again after no answer, asking nothing more, and shows it once taken', async () => {
@@ -1844,7 +1881,7 @@ describe('the recovery card (KV-340)', () => {
       expect(t.window.shown).toEqual([])
       // The relay did take it: made, by its account, with nobody holding its code.
       t.r.card = standing(t.r.cardsSent[0]?.key ?? null)
-      expect(await t.sharing.card()).toEqual({ step: 'made', unfinished: true })
+      expect(await t.sharing.card()).toEqual({ step: 'made', unfinished: NOW + UNFINISHED_MS })
       expect(await t.sharing.makeCard()).toMatchObject({ ok: false })
       t.r.takesCard = { status: 204, body: null }
       expect(await t.sharing.makeCard()).toMatchObject({ ok: true })
@@ -1853,7 +1890,7 @@ describe('the recovery card (KV-340)', () => {
       expect(t.asked.filter((a) => a.kind === 'card')).toHaveLength(1)
       expect(t.window.shown).toHaveLength(1)
       // Let go of: the next is a new card, asked about again.
-      expect(await t.sharing.card()).toEqual({ step: 'made', unfinished: false })
+      expect(await t.sharing.card()).toEqual({ step: 'made', unfinished: null })
       await t.sharing.makeCard()
       expect(t.asked.filter((a) => a.kind === 'card')).toHaveLength(2)
       expect(t.r.cardsSent[3]?.key).not.toBe(t.r.cardsSent[0]?.key)
@@ -1867,14 +1904,32 @@ describe('the recovery card (KV-340)', () => {
         t.r.takesCard = null
         await t.sharing.makeCard()
         vi.advanceTimersByTime(UNFINISHED_MS - 1)
-        expect(await t.sharing.card()).toMatchObject({ unfinished: true })
+        expect(await t.sharing.card()).toMatchObject({ unfinished: NOW + UNFINISHED_MS })
         vi.advanceTimersByTime(1)
-        expect(await t.sharing.card()).toMatchObject({ unfinished: false })
+        expect(await t.sharing.card()).toMatchObject({ unfinished: null })
         await t.sharing.makeCard()
         expect(t.asked.filter((a) => a.kind === 'card')).toHaveLength(2)
       } finally {
         vi.useRealTimers()
       }
+    })
+
+    it('lets go of it by the clock, when the computer slept past the time', async () => {
+      const t = await enrolled()
+      t.r.takesCard = null
+      await t.sharing.makeCard()
+      t.clock.at = NOW + UNFINISHED_MS
+      expect(await t.sharing.card()).toMatchObject({ unfinished: null })
+    })
+
+    // Review of #341: left, its code stayed in memory for a relay nobody would ask again.
+    it('lets go of it with the relay it was for', async () => {
+      const t = await enrolled()
+      t.r.takesCard = null
+      await t.sharing.makeCard()
+      expect(await t.sharing.setRelay('https://another.example')).toMatchObject({ ok: true })
+      expect(await t.sharing.setRelay(RELAY)).toMatchObject({ ok: true })
+      expect(await t.sharing.card()).toMatchObject({ unfinished: null })
     })
 
     it('lets go of an unfinished card the relay then refuses', async () => {
@@ -1883,7 +1938,7 @@ describe('the recovery card (KV-340)', () => {
       await t.sharing.makeCard()
       t.r.takesCard = { status: 409, body: { error: REFUSED.cardChanged } }
       expect(await t.sharing.makeCard()).toMatchObject({ ok: false })
-      expect(await t.sharing.card()).toMatchObject({ unfinished: false })
+      expect(await t.sharing.card()).toMatchObject({ unfinished: null })
     })
 
     // Review of #341: made first, a window that would not open left nobody with a card.
@@ -1900,7 +1955,7 @@ describe('the recovery card (KV-340)', () => {
       await t.sharing.makeCard()
       t.window.opens = false
       expect(await t.sharing.makeCard()).toMatchObject({ ok: false, words: expect.stringMatching(/nobody has its code yet/) })
-      expect(await t.sharing.card()).toMatchObject({ unfinished: true })
+      expect(await t.sharing.card()).toMatchObject({ unfinished: NOW + UNFINISHED_MS })
     })
 
     // Review of #341: left open, the card before could be printed once it was void.
@@ -1917,6 +1972,16 @@ describe('the recovery card (KV-340)', () => {
       expect(await comesTo({ status: 409, body: { error: REFUSED.cardInUse } })).toEqual([false])
       expect(await comesTo(null)).toEqual([false])
       expect(await comesTo({ status: 204, body: null })).toEqual([])
+      // Sharing has ended: a card that does nothing is not offered to print again.
+      expect(await comesTo({ status: 410, body: { error: REFUSED.retired } })).toEqual([false])
+    })
+
+    // Review of #341: finished later, that dialog would put a void card on paper.
+    it('makes none while the card before is still being printed', async () => {
+      const t = await enrolled()
+      t.window.printing = true
+      expect(await t.sharing.makeCard()).toEqual({ ok: false, words: expect.stringMatching(/still being printed.*still works/) })
+      expect(t.r.cardsSent).toEqual([])
     })
 
     it('says nobody has the code when the window could not be drawn', async () => {

@@ -244,11 +244,14 @@ export type CardNow =
   | { step: 'not-set-up' }
   /** Not known, and said as that: never as there being no card. */
   | { step: 'unknown'; words: string }
+  /** Nor will it be by asking again: this computer's own files will not open (review of #341). */
+  | { step: 'cannot-ask'; words: string }
   /**
    * None, or one made. `unfinished`: the relay did not answer while one was being made here,
-   * so it may have it, and nobody has its code until it is finished.
+   * so it may have it, and nobody has its code until it is finished. It can be until the time
+   * given; null when there is none to finish.
    */
-  | { step: 'none' | 'made'; unfinished: boolean }
+  | { step: 'none' | 'made'; unfinished: number | null }
   /** One was used: every share ends at `endsAt`, unless it is cancelled here. */
   | { step: 'used'; at: number; endsAt: number }
   /** One ended every share, and this computer's place at the relay with them. */

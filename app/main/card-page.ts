@@ -15,6 +15,7 @@ import { CARD_WAIT_MS } from '@kinvue/core/sync/card'
 
 /** The card's own scheme, answered only in its window's session, and only from memory. */
 export const CARD_SCHEME = 'kinvue-card'
+/** Each window's page is at this and a number of its own (`card-place.ts`). */
 export const CARD_URL = `${CARD_SCHEME}://card/`
 /** What the page's two buttons lead to: read by the window, and never loaded. */
 export const CARD_PRINT_URL = `${CARD_SCHEME}://print/`
@@ -25,14 +26,6 @@ export interface CardShown {
   code: string
   address: string
   madeOn: string
-}
-
-/** Somewhere to show a card, opened before the card is made (review of #341). */
-export interface CardPlace {
-  /** Shows it. Whether it could be: when not, nobody has its code. */
-  show(card: CardShown): Promise<boolean>
-  /** There is no card to show. `beforeWorks`: the one shown before still does, so it is back. */
-  drop(beforeWorks: boolean): void
 }
 
 /** The page while there is no card yet, in a window nobody sees. */
@@ -117,9 +110,9 @@ ${note === null ? '' : `<p class="note" role="status"><strong>${NOTE[note]}</str
 `
 }
 
-/** The answer to a request in the card's window: the page, at its own address, or nothing. */
-export function cardAnswer(url: string, page: string | null): Response {
-  if (url !== CARD_URL || page === null) return new Response('Not found', { status: 404 })
+/** The answer to a request in the card's window: the page at the address asked for, or nothing. */
+export function cardAnswer(page: string | null): Response {
+  if (page === null) return new Response('Not found', { status: 404 })
   return new Response(page, {
     headers: {
       'content-type': 'text/html; charset=utf-8',

@@ -28,25 +28,36 @@ const NOT_ASKED: CardNow = {
   words: 'Whether there is a recovery card could not be asked just now.',
 }
 
-/** Where the card stands, or null until it is first known; asking again; and one cancelled. */
+/** Where the card stands, or null until it is first known; asking again; and cancelling its use. */
 export interface AskedCard {
   card: CardNow | null
   ask: () => void
-  /** Main cancelled the one in use: not said as used while it is asked about again. */
-  cancelled: () => void
+  /** Cancels the use of one, and asks again. One call for both its buttons (review of #341). */
+  cancel: () => Promise<CardResult>
+  cancelling: boolean
 }
 
-/** When to ask again: as sharing is due to end too, so no line says it will once it has. */
+/**
+ * When to ask again. Also as sharing is due to end, and as main lets go of an unfinished card,
+ * so that nothing here goes on saying what is no longer so.
+ */
 function askAgainIn(card: CardNow | null): number {
   if (card?.step === 'unknown') return CARD_RETRY_MS
-  if (card?.step !== 'used') return CARD_ASK_MS
-  const left = card.endsAt - Date.now()
+  const over =
+    card?.step === 'used'
+      ? card.endsAt
+      : card?.step === 'none' || card?.step === 'made'
+        ? card.unfinished
+        : null
+  if (over === null) return CARD_ASK_MS
+  const left = over - Date.now()
   return left > 0 ? Math.min(left, CARD_ASK_MS) : CARD_RETRY_MS
 }
 
 /**
  * Asked once for the whole dashboard: the line at its top and the sharing section agree. That
- * one was used is remembered by main while the relay is silent, not here (review of #341).
+ * one was used is remembered by main while the relay is silent, not here (review of #341): here
+ * only when main itself did not answer.
  */
 export function useRecoveryCard(): AskedCard {
   const [card, setCard] = useState<CardNow | null>(null)
@@ -59,12 +70,18 @@ export function useRecoveryCard(): AskedCard {
     }
     window.kinvue.recoveryCard().then(say, (e: unknown) => {
       console.error('Could not ask about the recovery card.', e)
-      say(NOT_ASKED)
+      if (asks.current === mine) setCard((was) => (was?.step === 'used' ? { ...was } : NOT_ASKED))
     })
   }, [])
-  const cancelled = useCallback((): void => {
-    setCard({ step: 'none', unfinished: false })
+  const [cancelling, setCancelling] = useState(false)
+  const cancel = useCallback(async (): Promise<CardResult> => {
+    setCancelling(true)
+    const result = await resultOf(window.kinvue.cancelRecoveryCard())
+    setCancelling(false)
+    // Not said as used while it is asked about again.
+    if (result.ok) setCard({ step: 'none', unfinished: null })
     ask()
+    return result
   }, [ask])
   useEffect(() => {
     ask()
@@ -77,7 +94,7 @@ export function useRecoveryCard(): AskedCard {
     const timer = setTimeout(ask, askAgainIn(card))
     return () => clearTimeout(timer)
   }, [ask, card])
-  return { card, ask, cancelled }
+  return { card, ask, cancel, cancelling }
 }
 
 /** What a step with the card came to; a call that never reached main changed nothing. */
@@ -93,21 +110,12 @@ const ENDED =
 
 /** The way to cancel a card that was used, and what that means. */
 function CancelUse({
-  asked: { ask, cancelled },
+  asked: { cancel, cancelling },
   onDone,
 }: {
   asked: AskedCard
   onDone: (result: CardResult) => void
 }) {
-  const [busy, setBusy] = useState(false)
-  const cancel = async (): Promise<void> => {
-    setBusy(true)
-    const result = await resultOf(window.kinvue.cancelRecoveryCard())
-    setBusy(false)
-    if (result.ok) cancelled()
-    else ask()
-    onDone(result)
-  }
   return (
     <>
       <p className="mt-2 text-(--color-muted)">
@@ -116,8 +124,8 @@ function CancelUse({
       </p>
       <button
         type="button"
-        disabled={busy}
-        onClick={() => void cancel()}
+        disabled={cancelling}
+        onClick={() => void cancel().then(onDone)}
         className={`mt-3 ${BUTTON}`}
       >
         Cancel, and go on sharing&hellip;
@@ -190,6 +198,8 @@ export function RecoveryCard({ asked }: { asked: AskedCard }) {
             </button>
           </>
         )
+      case 'cannot-ask':
+        return <p className="mt-2 text-(--color-muted)">{card.words}</p>
       case 'used':
         return (
           // Here as well as at the top, which says to look here if it cannot be shown.
@@ -220,7 +230,7 @@ export function RecoveryCard({ asked }: { asked: AskedCard }) {
                   'again. If it is not on paper somewhere safe, make a new one: the one before ' +
                   'then stops working.'}
             </p>
-            {card.unfinished && (
+            {card.unfinished !== null && (
               <p className="mt-2">
                 The relay did not answer while a card was being made, so nobody has its code yet.
                 Finish making it soon, and before closing Kinvue.
@@ -232,7 +242,7 @@ export function RecoveryCard({ asked }: { asked: AskedCard }) {
               onClick={() => void make()}
               className={`mt-3 ${BUTTON}`}
             >
-              {card.unfinished
+              {card.unfinished !== null
                 ? 'Finish making the card'
                 : card.step === 'none'
                   ? 'Make a recovery card…'
