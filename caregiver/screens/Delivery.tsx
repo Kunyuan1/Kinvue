@@ -1,19 +1,27 @@
+import CardNotice from './CardNotice'
 import { BUTTON, NOTE } from './sizes'
 import type { OnScreen } from './useShare'
 import { answerWords, asideWords, troubleWords } from './words'
 
 /**
  * What went wrong with getting check-ins here, said above them on every screen that shows
- * any: nothing that goes wrong takes the cards away, and nothing is left unsaid (T13).
+ * any: nothing that goes wrong takes the cards away, and nothing is left unsaid (T13). First,
+ * that sharing is set to end, which is the one with a day to it (KV-344).
  */
 export function WhatIsWrong({
-  on: { held, answer, saidEnded, failed },
+  on,
+  now,
+  about,
   children,
 }: {
   on: OnScreen
+  now: () => number
+  /** The heading that names whose. */
+  about: string
   /** More to say in the same place, about what is held. */
   children?: React.ReactNode
 }): React.JSX.Element {
+  const { held, answer, saidEnded, failed } = on
   const relay = answer === null ? null : answerWords(answer.was)
   // Said until the relay takes it back, beside whatever it has come to since (KV-317).
   const over =
@@ -34,6 +42,7 @@ export function WhatIsWrong({
       )}
       {/* Always there, so what arrives in it is spoken. */}
       <div role="status" className="mt-3 space-y-3">
+        <CardNotice on={on} now={now} about={about} />
         {[over, relay, ...notes].map(
           (words) =>
             words !== null && (

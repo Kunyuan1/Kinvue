@@ -3,7 +3,7 @@ import { IN_YOUR_ZONE, knownZone, localDateOf, zoneUnreadable } from '@kinvue/co
 import { asRecord, type SharedRecord } from '@kinvue/core/share'
 import type { Aside, Trouble } from '../check-ins'
 import { NewerKeptError } from '../keeping'
-import type { ShareListed } from '../phone'
+import type { CardSaid, ShareListed } from '../phone'
 import type { Received } from '../receive'
 import type { ShareState } from './share-states'
 
@@ -20,15 +20,57 @@ export const FRAMING = 'Not a diagnosis, and not an emergency alert.'
 /** Whose a share is, in a sentence, until the caregiver has named them. */
 export const SOMEONE = 'Someone you follow'
 
-/** Said of someone not named yet: two of them are otherwise the same on the screen. */
-export const pairedWords = (pairedAt: string): string =>
-  `Paired with this phone on ${new Date(pairedAt).toLocaleString(undefined, {
+/** A moment, in this phone's own zone, as the caregiver's own clock will show it. */
+const momentWords = (at: number | string): string =>
+  new Date(at).toLocaleString(undefined, {
     weekday: 'long',
     day: 'numeric',
     month: 'long',
     hour: 'numeric',
     minute: '2-digit',
-  })}.`
+  })
+
+/** Said of someone not named yet: two of them are otherwise the same on the screen. */
+export const pairedWords = (pairedAt: string): string =>
+  `Paired with this phone on ${momentWords(pairedAt)}.`
+
+/**
+ * That a recovery card is in use (KV-344): when sharing ends, what this phone does then, and who
+ * can call it off. Whoever used it is not known, so it is not guessed at; a card found and used
+ * to cut the person off is why it is worth asking (T14). Past the time, it is not dropped, which
+ * would read as called off: only the check-in computer's signature says that (KV-336). A
+ * paragraph each, the day first.
+ */
+export const inUseWords = (endsAt: number, now: number): string[] =>
+  now < endsAt
+    ? [
+        `Sharing with this phone is set to end on ${momentWords(endsAt)}.`,
+        'Someone used a recovery card: a printed card that ends sharing with everyone, without the ' +
+          'check-in computer. Only their check-in computer can call it off, not this phone. If ' +
+          'you did not know about this, it is worth asking them.',
+        'New check-ins can still come until then. When sharing ends, this phone deletes the ' +
+          'check-ins it has from them.',
+      ]
+    : [
+        `Sharing with this phone was set to end on ${momentWords(endsAt)}, because a recovery card was used.`,
+        'This phone has not been able to check that it ended, or been told that it was called off. ' +
+          'It keeps the check-ins it has, and keeps asking. If this stays, tell whoever looks ' +
+          'after the relay.',
+      ]
+
+/** Not that sharing goes on, which the relay may be saying otherwise of beside this (KV-317). */
+export const calledOffWords = [
+  'Sharing with this phone is no longer set to end.',
+  'A recovery card had been used to end it for everyone, and their check-in computer has called ' +
+    'that off.',
+]
+
+/** The same, where there is only a line to say it in. */
+function cardAtAGlance(card: CardSaid, now: number): string {
+  if (card.kind === 'called-off') return 'Sharing is no longer set to end'
+  const day = new Date(card.endsAt).toLocaleDateString(undefined, { day: 'numeric', month: 'long' })
+  return `Sharing ${now < card.endsAt ? 'is' : 'was'} set to end on ${day}`
+}
 
 /**
  * Whose a share is, where there is only a line to say it in. With the time, as above: two
@@ -259,14 +301,23 @@ export const startWords = (first: Taken, now: number): string =>
  * One line for one person, where several are followed (KV-321). Every verdict of the day, in
  * the order they were given, since the latest alone would hide a morning that looked
  * different. None from an earlier day, which is not news of today, and never a verdict alone
- * when there may be a later one that has not come.
+ * when there may be a later one that has not come. That sharing is set to end is said after,
+ * and even when the check-ins could not be read (KV-344).
  */
 export function atAGlance(
+  state: Pick<ShareState, 'held' | 'answer' | 'failed' | 'card'>,
+  now: number,
+): string {
+  if (state.held?.ended === true) return 'Sharing has ended'
+  const { card } = state
+  return `${dayAtAGlance(state, now)}${card === null ? '' : `. ${cardAtAGlance(card, now)}`}`
+}
+
+function dayAtAGlance(
   { held, answer, failed }: Pick<ShareState, 'held' | 'answer' | 'failed'>,
   now: number,
 ): string {
-  if (held === null) return failed === null ? 'Being read' : 'Could not be read'
-  if (held.ended) return 'Sharing has ended'
+  if (held === null || held.ended) return failed === null ? 'Being read' : 'Could not be read'
   const day = latestDay(held.checkIns)
   const latest = day[0]
   const unsure =

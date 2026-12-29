@@ -55,6 +55,8 @@ function stand() {
     rename: vi.fn<CaregiverClient['rename']>(async () => ({ ok: true })),
     receive: vi.fn<(id: string) => Promise<Received>>(async () => RECEIVED),
     read: vi.fn<(id: string) => Promise<ShareShown>>(async () => holding(TODAY)),
+    card: vi.fn<CaregiverClient['card']>(async () => null),
+    toldCalledOff: vi.fn<CaregiverClient['toldCalledOff']>(async () => undefined),
     forget: vi.fn<(id: string) => Promise<void>>(async () => undefined),
     saidEnded: vi.fn<(id: string) => boolean>(() => false),
     stopFollowing: vi.fn<(id: string) => Promise<void>>(async () => undefined),
@@ -175,6 +177,114 @@ describe('sharing the relay says has ended, unsigned (KV-317)', () => {
     client.saidEnded.mockReturnValue(false)
     await open()
     expect(screen.queryByRole('button', { name: 'Stop following' })).toBeNull()
+  })
+})
+
+describe('a recovery card in use (KV-344)', () => {
+  const DAY = 24 * 60 * 60 * 1000
+  const inUse = { kind: 'in-use', endsAt: NOW + 2 * DAY } as const
+  const status = (): string => screen.getByRole('status').textContent
+  const CLOSE = 'Close this message'
+
+  it('is said first, above the check-ins, which stay, with nothing to press', async () => {
+    client.receive.mockResolvedValue({ kind: 'unreachable' })
+    client.card.mockResolvedValue(inUse)
+    await open()
+    expect(status()).toMatch(/^Sharing with this phone is set to end on/)
+    expect(status()).toContain('could not be reached')
+    expect(screen.getByText('Looks normal')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: CLOSE })).toBeNull()
+  })
+
+  it('is said before the relay has answered, and where the history is', async () => {
+    client.receive.mockReturnValue(new Promise(() => undefined))
+    client.card.mockResolvedValue(inUse)
+    await open()
+    expect(status()).toContain('is set to end on')
+    await press('History and trends')
+    expect(status()).toContain('is set to end on')
+  })
+
+  it('is said by the next ask, when the card is used while the app is open', async () => {
+    await open()
+    expect(status()).toBe('')
+    client.card.mockResolvedValue(inUse)
+    await pass(ASK_EVERY_MS)
+    expect(status()).toContain('is set to end on')
+  })
+
+  it('is said when what this phone keeps of the check-ins will not open', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    client.receive.mockRejectedValue(new Error('shut'))
+    client.read.mockRejectedValue(new Error('shut'))
+    client.card.mockResolvedValue(inUse)
+    await open()
+    expect(status()).toContain('is set to end on')
+    expect(screen.getByRole('alert').textContent).toContain('could not be read')
+  })
+
+  it('is not dropped once the time has passed, and says what is not known', async () => {
+    client.card.mockResolvedValue({ kind: 'in-use', endsAt: NOW })
+    await open()
+    expect(status()).toContain('was set to end on')
+    expect(status()).toContain('has not been able to check')
+  })
+
+  it('that ended sharing leaves only that it ended (KV-31)', async () => {
+    client.card.mockResolvedValue(inUse)
+    await open()
+    client.receive.mockResolvedValue({ kind: 'ended' })
+    client.read.mockResolvedValue({ ended: true })
+    client.card.mockResolvedValue(null)
+    await press('Ask for new check-ins')
+    expect(status()).toBe('Mum: sharing with this phone has ended.')
+    expect(document.body.textContent).not.toContain('card')
+  })
+
+  it('that was called off is said until the caregiver closes it, and the focus stays with them', async () => {
+    client.card.mockResolvedValue({ kind: 'called-off' })
+    await open()
+    await pass(ASK_EVERY_MS)
+    expect(status()).toContain('no longer set to end')
+    expect(client.toldCalledOff).not.toHaveBeenCalled()
+    client.toldCalledOff.mockImplementation(async () => void client.card.mockResolvedValue(null))
+    await press(CLOSE)
+    expect(client.toldCalledOff).toHaveBeenCalledExactlyOnceWith(MUM.id)
+    expect(status()).not.toContain('set to end')
+    expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Mum' }))
+  })
+
+  it('stays when closing it could not be kept, and says so', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    client.card.mockResolvedValue({ kind: 'called-off' })
+    client.toldCalledOff.mockRejectedValueOnce(new Error('disk full'))
+    await open()
+    await press(CLOSE)
+    expect(status()).toContain('no longer set to end')
+    expect(status()).toContain('That did not work just now')
+    await press(CLOSE)
+    expect(client.toldCalledOff).toHaveBeenCalledTimes(2)
+  })
+
+  it('does not come back when an ask that began before it was closed ends after', async () => {
+    client.card.mockResolvedValue({ kind: 'called-off' })
+    await open()
+    let read: (held: ShareShown) => void = () => undefined
+    client.read.mockReturnValueOnce(new Promise((resolve) => (read = resolve)))
+    await press('Ask for new check-ins')
+    client.card.mockResolvedValue(null)
+    await press(CLOSE)
+    await act(async () => read(holding(TODAY)))
+    expect(status()).not.toContain('set to end')
+  })
+
+  it('is on the line of the one it is about, where several are followed', async () => {
+    shares = [MUM, { ...MUM, id: 'b', name: 'Dad' }]
+    client.card.mockImplementation(async (id) => (id === 'b' ? inUse : null))
+    await open()
+    const [mum, dad] = within(screen.getByRole('navigation')).getAllByRole('button')
+    expect(mum?.textContent).not.toContain('Sharing')
+    expect(dad?.textContent).toMatch(/Looks normal\. Sharing is set to end on/)
   })
 })
 

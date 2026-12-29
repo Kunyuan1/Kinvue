@@ -16,3 +16,9 @@ export const FIELD =
 
 /** Something to know, beside the cards rather than about the person: a line, not a colour. */
 export const NOTE = 'rounded-lg border border-(--color-line) p-4 text-(--color-muted)'
+
+/**
+ * Something with a day to it (KV-344): told from a note by its edge and its ink. Not amber, which
+ * on this screen is a verdict about the person, whose card is right below.
+ */
+export const NOTICE = 'rounded-lg border-2 border-(--color-ink) p-4'

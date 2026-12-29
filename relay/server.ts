@@ -887,9 +887,10 @@ export function createRelayServer({
     }
     if (path === ROUTES.standing && req.method === 'GET') {
       only(role, 'viewer')
-      const voidCards = await store.voidCards()
+      const [card, voidCards] = [await store.cardProofOf(key), await store.voidCards()]
       const standing: StandingSent = {
         ...STANDING,
+        ...(card === null ? {} : { card }),
         ...(voidCards.length === 0 ? {} : { voidCards }),
       }
       send(res, 200, standing)

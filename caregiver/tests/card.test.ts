@@ -114,13 +114,9 @@ describe('the whole way, over the relay', () => {
     if (made.outcome !== 'made') throw new Error(made.outcome)
     return inHand(made.code)
   }
-  const received = (added: number, more = {}) => ({
-    kind: 'received',
-    added,
-    trouble: null,
-    ack: 'done',
-    ...more,
-  })
+  const received = (added: number) => ({ kind: 'received', added, trouble: null, ack: 'done' })
+  const inUse = (endsAt: number) => ({ kind: 'in-use', endsAt })
+  const calledOff = { kind: 'called-off' }
 
   beforeEach(async () => {
     home = await household()
@@ -152,14 +148,19 @@ describe('the whole way, over the relay', () => {
     // From here the check-in device is gone, and only the card and the relay are left.
     const endsAt = home.clock.at + CARD_WAIT_MS
     expect(await client.receive(SHARE)).toEqual(received(2))
+    expect(await client.card(SHARE)).toBeNull()
     await used.use()
-    expect(await client.receive(SHARE)).toEqual(received(0, { endsAt }))
+    expect(await client.receive(SHARE)).toEqual(received(0))
+    expect(await client.card(SHARE)).toEqual(inUse(endsAt))
     expect(kept.files.kept.size).toBe(1)
 
     home.clock.at = endsAt - 1
-    expect(await client.receive(SHARE)).toEqual(received(0, { endsAt }))
+    expect(await client.receive(SHARE)).toEqual(received(0))
+    expect(await client.card(SHARE)).toEqual(inUse(endsAt))
     home.clock.at = endsAt
     expect(await client.receive(SHARE)).toEqual({ kind: 'ended' })
+    // Ended, that is all that is said of it (KV-31).
+    expect(await client.card(SHARE)).toBeNull()
     expect(kept.files.kept.size).toBe(0)
     expect(await client.shares()).toEqual([{ id: SHARE, ended: true, name: 'Mum', pairedAt: null }])
 
@@ -195,15 +196,21 @@ describe('the whole way, over the relay', () => {
   it('says it was called off once the check-in device cancels it, until the caregiver is told', async () => {
     const used = await card()
     await used.use()
-    expect(await client.receive(SHARE)).toEqual(received(2, { endsAt: home.clock.at + CARD_WAIT_MS }))
+    await client.receive(SHARE)
+    expect(await client.card(SHARE)).toEqual(inUse(home.clock.at + CARD_WAIT_MS))
     await cancel()
-    expect(await client.receive(SHARE)).toEqual(received(0, { calledOff: true }))
+    await client.receive(SHARE)
+    expect(await client.card(SHARE)).toEqual(calledOff)
     // Not lost with the app, nor by the day it was to end.
     home.clock.at += CARD_WAIT_MS
     client = again()
-    expect(await client.receive(SHARE)).toEqual(received(0, { calledOff: true }))
+    expect(await client.card(SHARE)).toEqual(calledOff)
+    await client.receive(SHARE)
+    expect(await client.card(SHARE)).toEqual(calledOff)
     await client.toldCalledOff(SHARE)
-    expect(await client.receive(SHARE)).toEqual(received(0))
+    expect(await client.card(SHARE)).toBeNull()
+    await client.receive(SHARE)
+    expect(await client.card(SHARE)).toBeNull()
     expect(kept.files.kept.size).toBe(1)
   })
 
@@ -214,9 +221,11 @@ describe('the whole way, over the relay', () => {
     home.clock.at += 1000
     await (await card()).use()
     const endsAt = home.clock.at + CARD_WAIT_MS
-    expect(await client.receive(SHARE)).toEqual(received(0, { endsAt }))
+    await client.receive(SHARE)
+    expect(await client.card(SHARE)).toEqual(inUse(endsAt))
     await cancel()
-    expect(await client.receive(SHARE)).toEqual(received(0, { calledOff: true }))
+    await client.receive(SHARE)
+    expect(await client.card(SHARE)).toEqual(calledOff)
   })
 
   it('hears of a void card while its check-ins do not open, and keeps them from it after', async () => {
@@ -238,6 +247,7 @@ describe('the whole way, over the relay', () => {
     await used.use()
     await cancel()
     expect(await client.receive(SHARE)).toEqual(received(2))
+    expect(await client.card(SHARE)).toBeNull()
   })
 
   it('goes on saying when it ends if the relay only stops saying so', async () => {
@@ -246,12 +256,38 @@ describe('the whole way, over the relay', () => {
     await used.use()
     await client.receive(SHARE)
     const silent = again((path) => (path === ROUTES.envelopes ? json(200, { envelopes: [] }) : null))
-    expect(await silent.receive(SHARE)).toEqual(received(0, { endsAt }))
+    expect(await silent.receive(SHARE)).toEqual(received(0))
+    expect(await silent.card(SHARE)).toEqual(inUse(endsAt))
     await silent.toldCalledOff(SHARE)
-    expect(await silent.receive(SHARE)).toEqual(received(0, { endsAt }))
-    // The day has come and it has not ended: nothing signed says why, so nothing is said.
+    expect(await silent.card(SHARE)).toEqual(inUse(endsAt))
+    // The day has come and it has not ended. Nothing signed says why, so it is not dropped, which
+    // would read as called off (KV-344).
     home.clock.at = endsAt
     expect(await silent.receive(SHARE)).toEqual(received(0))
+    expect(await silent.card(SHARE)).toEqual(inUse(endsAt))
+  })
+
+  it('hears of a card first used while its check-ins do not open (KV-344)', async () => {
+    await client.receive(SHARE)
+    kept.files.kept.set(`check-ins-${SHARE}`, '{}')
+    await (await card()).use()
+    await expect(client.receive(SHARE)).rejects.toThrow()
+    expect(await client.card(SHARE)).toEqual(inUse(home.clock.at + CARD_WAIT_MS))
+  })
+
+  it('says it with no relay, and when the check-ins do not open (KV-344)', async () => {
+    await (await card()).use()
+    const endsAt = home.clock.at + CARD_WAIT_MS
+    await client.receive(SHARE)
+    kept.files.kept.set(`check-ins-${SHARE}`, '{}')
+    const alone = createCaregiverClient({
+      phone: kept,
+      thisMachine: true,
+      now: () => home.clock.at,
+      fetch: () => Promise.reject(new TypeError('no network')),
+    })
+    await expect(alone.read(SHARE)).rejects.toThrow()
+    expect(await alone.card(SHARE)).toEqual(inUse(endsAt))
   })
 
   it('keeps everything from a relay that kept a cancelled card’s signatures', async () => {

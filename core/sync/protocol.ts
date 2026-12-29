@@ -359,14 +359,15 @@ export const ENDED = { status: 'ended' } as const
  */
 export type Ended = typeof ENDED & { ending?: string; card?: CardProof }
 
-/** GET /v1/standing's answer to a viewer, sent with any void cards (`StandingSent`). */
+/** GET /v1/standing's answer to a viewer, sent with what there is of recovery cards (`StandingSent`). */
 export const STANDING = { status: 'viewer' } as const
 
 /**
- * `STANDING` as it is sent: with the void cards a mailbox comes with, for a phone whose check-ins
- * do not open, which asks this and fetches nothing (review of #339).
+ * `STANDING` as it is sent: with what a mailbox says of recovery cards, the one in use (KV-344)
+ * and the void ones, for a phone whose check-ins do not open, which asks this and fetches
+ * nothing (review of #339).
  */
-export type StandingSent = typeof STANDING & Pick<Mailbox, 'voidCards'>
+export type StandingSent = typeof STANDING & Pick<Mailbox, 'card' | 'voidCards'>
 
 /** How the relay refuses a request: a status, and this body. */
 export interface Refused {

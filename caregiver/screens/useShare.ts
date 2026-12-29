@@ -5,6 +5,7 @@ import { ASK_EVERY_MS, type ShareState, type ShareStates } from './share-states'
 /** One share while it is on the screen. */
 export interface OnScreen extends ShareState {
   ask: () => Promise<void>
+  toldCalledOff: () => Promise<void>
   ended: boolean
 }
 
@@ -50,5 +51,6 @@ export function useShare(client: CaregiverClient, states: ShareStates, share: Sh
   }, [states, id, ended])
 
   const ask = useCallback(() => states.ask(id), [states, id])
-  return { ...state, ask, ended }
+  const toldCalledOff = useCallback(() => states.toldCalledOff(id), [states, id])
+  return { ...state, ask, toldCalledOff, ended }
 }

@@ -5,10 +5,13 @@ import type { Received } from '../receive'
 import {
   answerWords,
   asideWords,
+  atAGlance,
   betweenWords,
   byDay,
   called,
+  calledOffWords,
   dayWords,
+  inUseWords,
   latestDay,
   notToday,
   startWords,
@@ -177,5 +180,49 @@ describe('the history’s days (KV-321)', () => {
     )
     expect(called({ ...share, pairedAt: null })).toBe('Someone you follow')
     expect(called({ ...share, name: 'Mum', pairedAt: '2026-12-18T12:00:00Z' })).toBe('Mum')
+  })
+})
+
+describe('a recovery card (KV-344)', () => {
+  const ENDS = new Date(2027, 0, 1, 15, 40).getTime()
+
+  it('says when sharing ends, what this phone does then, and who alone can call it off', () => {
+    const words = inUseWords(ENDS, ENDS - 1).join(' ')
+    expect(words).toContain('is set to end on')
+    expect(words).toContain(new Date(ENDS).toLocaleDateString(undefined, { day: 'numeric', month: 'long' }))
+    expect(words).toContain(new Date(ENDS).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' }))
+    expect(words).toContain('this phone deletes the check-ins')
+    expect(words).toContain('Only their check-in computer can call it off')
+  })
+
+  it('never says it ended, or was called off, once the time has only passed', () => {
+    for (const now of [ENDS, ENDS + 30 * 86_400_000]) {
+      const words = inUseWords(ENDS, now).join(' ')
+      expect(words).toContain('was set to end on')
+      expect(words).toContain('has not been able to check that it ended')
+      expect(words).toContain('keeps the check-ins it has')
+      expect(words).not.toContain('is set to end')
+    }
+  })
+
+  it('guesses at nobody, and is no alarm about the person', () => {
+    for (const words of [...inUseWords(ENDS, 0), ...inUseWords(ENDS, ENDS), ...calledOffWords]) {
+      expect(words).not.toMatch(/lost|stolen|removed you|urgent|emergency|warning|!/i)
+    }
+  })
+
+  it('is on the one line there is for each person, whatever else is, until sharing has ended', () => {
+    const nothing = { held: null, answer: null, failed: null, card: null }
+    const inUse = { kind: 'in-use', endsAt: ENDS } as const
+    const day = new Date(ENDS).toLocaleDateString(undefined, { day: 'numeric', month: 'long' })
+    expect(atAGlance(nothing, 0)).toBe('Being read')
+    expect(atAGlance({ ...nothing, failed: 'x', card: inUse }, ENDS - 1)).toBe(
+      `Could not be read. Sharing is set to end on ${day}`,
+    )
+    expect(atAGlance({ ...nothing, card: inUse }, ENDS)).toBe(`Being read. Sharing was set to end on ${day}`)
+    expect(atAGlance({ ...nothing, card: { kind: 'called-off' } }, 0)).toBe(
+      'Being read. Sharing is no longer set to end',
+    )
+    expect(atAGlance({ ...nothing, held: { ended: true }, card: inUse }, 0)).toBe('Sharing has ended')
   })
 })
