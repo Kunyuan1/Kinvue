@@ -2,7 +2,7 @@ import type { Keeping, Phone } from '../keeping'
 
 /**
  * The shell, stood in for by a browser on this computer (KV-318), so the screens can be
- * tried before there is one (#179). **Never a phone's**: `secrets` belongs in the Keychain or
+ * tried before there is one (#179). **Never a phone's**: `secrets` belongs in the phone's
  * Keystore, and here it is `localStorage`, which any script on the page can read. Lint keeps
  * everything outside this folder from importing it.
  */
