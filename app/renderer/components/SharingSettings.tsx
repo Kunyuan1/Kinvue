@@ -87,6 +87,9 @@ export default function SharingSettings({
   const [access, setAccess] = useState<AccessNow | null>(null)
   const [pairing, setPairing] = useState<PairingShown>({ step: 'none' })
   const [failed, setFailed] = useState(false)
+  /** What clearing the list came to: said here, since asking again may draw another part of this. */
+  const [cleared, setCleared] = useState<string | null>(null)
+  const top = useRef<HTMLHeadingElement>(null)
   const { ask: askCard } = card
   // Who has access is read by `load` and after each change, which can overlap: only the
   // latest asked is drawn, so an answer from before a change never comes in over the one
@@ -141,6 +144,7 @@ export default function SharingSettings({
     [load, askCard],
   )
   const askAgain = (): void => {
+    setCleared(null)
     void load()
     askCard()
   }
@@ -154,6 +158,26 @@ export default function SharingSettings({
   useEffect(() => {
     void load()
   }, [load])
+
+  // Not cleared, where sharing stands is asked again (review of #343): the words say to remove
+  // people under “Who has access”, which is drawn only once this knows the relay is silent, or
+  // says something else.
+  const clear = async (): Promise<void> => {
+    setCleared(null)
+    let ok = false
+    try {
+      const result = await window.kinvue.clearEnded()
+      ok = result.ok
+      setCleared(result.ok ? 'The list is cleared.' : result.words)
+    } catch (e) {
+      console.error('Could not ask to clear who had access.', e)
+      setCleared(UNREACHABLE)
+    }
+    onChanged()
+    if (!ok) await load()
+    // The button pressed may be gone: the focus is given to what stays, not lost.
+    top.current?.focus()
+  }
 
   // A change made here is counted by the page as one made elsewhere is, so both are read
   // for once, by this (review of #314).
@@ -172,7 +196,7 @@ export default function SharingSettings({
       aria-labelledby="sharing-heading"
       className="mt-10 border-t border-(--color-line) pt-6 text-sm"
     >
-      <h2 id="sharing-heading" className="text-base font-semibold">
+      <h2 id="sharing-heading" ref={top} tabIndex={-1} className="text-base font-semibold">
         Sharing check-ins
       </h2>
       {failed ? (
@@ -188,6 +212,10 @@ export default function SharingSettings({
         <>
           <p className="mt-2 text-(--color-muted)">
             {(STATUS[status.step] as (s: SharingStatus) => string)(status)}
+          </p>
+          {/* Here whatever the step, so what arrives in it is said. */}
+          <p aria-live="polite" className={cleared === null ? 'sr-only' : 'mt-2'}>
+            {cleared}
           </p>
           {status.step === 'not-offered' && status.why === 'not-yet' && (
             // Main's words say to try again in a minute (KV-290): the way to, here.
@@ -219,7 +247,7 @@ export default function SharingSettings({
               />
             </>
           )}
-          {status.step === 'ended' && <HadAccess access={access} people={people} onChanged={onChanged} />}
+          {status.step === 'ended' && <HadAccess access={access} people={people} clear={clear} />}
           {status.step !== 'ready' &&
             status.step !== 'unreachable' &&
             status.step !== 'ended' &&
@@ -467,40 +495,26 @@ function Access({
 function HadAccess({
   access,
   people,
-  onChanged,
+  clear,
 }: {
   access: AccessNow | null
   people: PersonShown[]
-  onChanged: () => void
+  /** Asks to clear the list, and says what that came to: never rejects. */
+  clear: () => Promise<void>
 }) {
   const [busy, setBusy] = useState(false)
-  const [said, setSaid] = useState<string | null>(null)
-  const heading = useRef<HTMLHeadingElement>(null)
   if (access === null) return null
   if (!access.known) return <p className="mt-3 text-(--color-elevated)">{access.words}</p>
 
-  const clear = async (): Promise<void> => {
+  const press = async (): Promise<void> => {
     setBusy(true)
-    setSaid(null)
-    try {
-      const result = await window.kinvue.clearEnded()
-      setSaid(result.ok ? 'The list is cleared.' : result.words)
-    } catch (e) {
-      console.error('Could not ask to clear who had access.', e)
-      setSaid(UNREACHABLE)
-    } finally {
-      setBusy(false)
-      onChanged()
-      // The button pressed may go with the list: the focus is given to the heading, not lost.
-      heading.current?.focus()
-    }
+    await clear()
+    setBusy(false)
   }
 
   return (
     <div className="mt-4">
-      <h3 ref={heading} tabIndex={-1} className="font-semibold">
-        Who had access
-      </h3>
+      <h3 className="font-semibold">Who had access</h3>
       {access.viewers.length === 0 ? (
         <p className="mt-2 text-(--color-muted)">Nobody is on the list now.</p>
       ) : (
@@ -522,16 +536,13 @@ function HadAccess({
           <button
             type="button"
             disabled={busy}
-            onClick={() => void clear()}
+            onClick={() => void press()}
             className={`mt-3 ${BUTTON}`}
           >
             Clear this list&hellip;
           </button>
         </>
       )}
-      <p aria-live="polite" className="mt-2 min-h-5">
-        {said}
-      </p>
     </div>
   )
 }

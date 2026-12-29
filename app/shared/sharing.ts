@@ -72,10 +72,12 @@ export interface OfferShown {
 /**
  * Who has access: the viewers, or that this computer cannot tell. Never an empty list when
  * it cannot, which would say nobody has access when nobody can say who does (KV-286).
- * `offers` holds one for each person someone is listed for (KV-313).
+ * `offers` holds one for each person someone is listed for (KV-313). `over` is that the relay
+ * last said a recovery card ended every share (KV-342): who had access, then, until the list is
+ * cleared.
  */
 export type AccessNow =
-  | { known: true; viewers: ViewerShown[]; offers: OfferShown[] }
+  | { known: true; over: boolean; viewers: ViewerShown[]; offers: OfferShown[] }
   | { known: false; words: string }
 
 /** When one viewer's phone fetched check-ins, as the relay recorded it (KV-311). */

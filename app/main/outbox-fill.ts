@@ -58,8 +58,12 @@ export type Filled =
  * One pass. Throws only when the streams of viewers no longer sent to could not be
  * dropped; a viewer whose stream could not be filled is told to `failed`, and the rest are
  * still filled.
+ *
+ * While the relay says sharing has `ended` (review of #343), no check-in is given: it would wait
+ * for a relay that takes nothing. Deleted ones are still taken out, and still said to phones,
+ * since that is the relay's word alone and may stop being so.
  */
-export async function fillOnce(steps: FillSteps): Promise<Filled> {
+export async function fillOnce(steps: FillSteps, ended = false): Promise<Filled> {
   await steps.viewers.load()
   // Not told who has access: nothing is given, and nothing dropped.
   const list = steps.viewers.list()
@@ -88,6 +92,7 @@ export async function fillOnce(steps: FillSteps): Promise<Filled> {
         const told = (await steps.deleted(v.personId)).filter((id) => !here.has(id))
         deleted += await steps.outbox.followDeleted(v.shareId, told)
       }
+      if (ended) continue
       const from = v.from ?? v.approvedAt
       const items = shareSince(records, v.personId, sharingWith(v), from).map((r) => ({
         id: r.id,
@@ -114,22 +119,27 @@ export async function fillOnce(steps: FillSteps): Promise<Filled> {
 /**
  * Passes one at a time, and never one too few: a fill asked for while a pass runs gets a
  * pass that starts after it — the running one may have read the history before the
- * check-in that asked was saved — and every fill asked for meanwhile shares that one. The
- * promise is of that pass, and never rejects.
+ * check-in that asked was saved — and every fill asked for meanwhile shares that one, which
+ * gives if any of them would (`fillOnce`'s `ended`). The promise is of that pass, and never
+ * rejects.
  */
-export function createOutboxFiller(steps: FillSteps): { fill(): Promise<void> } {
+export function createOutboxFiller(steps: FillSteps): { fill(ended?: boolean): Promise<void> } {
   let tail: Promise<void> = Promise.resolve()
   let waiting: Promise<void> | null = null
+  let gives = false
   const pass = async (): Promise<void> => {
     waiting = null
+    const ended = !gives
+    gives = false
     try {
-      await fillOnce(steps)
+      await fillOnce(steps, ended)
     } catch (err) {
       steps.failed(err)
     }
   }
   return {
-    fill() {
+    fill(ended = false) {
+      gives ||= !ended
       if (waiting !== null) return waiting
       const next = tail.then(pass)
       waiting = next

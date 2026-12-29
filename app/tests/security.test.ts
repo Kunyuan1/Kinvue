@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs'
+import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import ts from 'typescript'
 import { pathToFileURL } from 'node:url'
@@ -202,6 +202,57 @@ describe('the main process turns the sandbox on', () => {
         ts.isPropertyAssignment(n) && n.name.getText(source) === 'sandbox',
     )
     expect(sandbox.map((p) => p.initializer.kind)).toEqual([ts.SyntaxKind.TrueKeyword])
+  })
+})
+
+/**
+ * A recovery card typed in reaches main as a navigation, code and all (KV-342), so one line
+ * logging a navigation's URL would write the code down (review of #343).
+ */
+describe('no navigation’s URL is logged', () => {
+  const dir = join(__dirname, '../main')
+  const calls = readdirSync(dir)
+    .filter((name) => name.endsWith('.ts'))
+    .flatMap((name) => {
+      const file = ts.createSourceFile(name, readFileSync(join(dir, name), 'utf8'), ts.ScriptTarget.Latest, true)
+      const found: { name: string; callee: string; args: string[] }[] = []
+      const walk = (node: ts.Node): void => {
+        if (ts.isCallExpression(node)) {
+          found.push({ name, callee: node.expression.getText(file), args: node.arguments.map((a) => a.getText(file)) })
+        }
+        ts.forEachChild(node, walk)
+      }
+      walk(file)
+      return found
+    })
+
+  it('is listened for only where it is read on purpose or refused: a new listener is looked at here', () => {
+    const heard = calls
+      .filter((c) => /\.(on|once|addListener)$/.test(c.callee))
+      .map((c) => `${c.name} ${(c.args[0] ?? '').replace(/["']/g, '')}`)
+      .filter((said) => / (did|will)-(?!quit|resize|move)|navigat|console-message|certificate|web-contents|login/.test(said))
+    expect(heard.sort()).toEqual([
+      'card-window.ts will-frame-navigate',
+      'index.ts did-fail-load',
+      'index.ts did-finish-load',
+      'index.ts web-contents-created',
+      'index.ts will-attach-webview',
+      // Only that the page moved on, never where to.
+      'protected-restore.ts did-navigate',
+      'protected-restore.ts did-navigate',
+      'security.ts will-frame-navigate',
+      'security.ts will-navigate',
+      'security.ts will-redirect',
+      'use-card-window.ts will-frame-navigate',
+    ])
+  })
+
+  it('is in nothing main logs', () => {
+    const logged = calls.filter((c) => c.callee.startsWith('console.'))
+    expect(logged.length).toBeGreaterThan(20)
+    expect(logged.filter((c) => /url|details|\bevent\b|\btyped\b|pressed\(/i.test(c.args.join(' ')))).toEqual([])
+    // Nothing collects them on its own, either.
+    expect(calls.filter((c) => /crashReporter|webRequest|netLog/.test(c.callee))).toEqual([])
   })
 })
 

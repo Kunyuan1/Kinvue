@@ -156,6 +156,11 @@ const { page, problem: pageProblem } = resolvedPage;
 
 // Whatever web contents exist, created now or later: the window stays on
 // Kinvue's own page (`keepToPage`), opens nothing new, and embeds nothing.
+//
+// NOTHING HERE, OR ON ANY WINDOW'S CONTENTS, MAY LOG OR KEEP A NAVIGATION'S URL
+// (review of #343). A recovery card typed in reaches main as one, code and all
+// (`use-card-window.ts`), so a line that logged it would write the code down.
+// `security.test.ts` lists every navigation listener and checks what is logged.
 app.on("web-contents-created", (_event, contents) => {
   keepToPage(contents, page);
   contents.setWindowOpenHandler(() => ({ action: "deny" }));
@@ -1048,7 +1053,7 @@ app.whenReady().then(async () => {
   // One queue for both (review of #305): a fill, which takes out deleted check-ins, never
   // runs while a pass is sealing or posting.
   const sender = createOutboxSender({
-    fill: () => filler.fill(),
+    fill: (ended) => filler.fill(ended),
     viewers: listed,
     outbox,
     relay: () => sharing.relayToSend(),

@@ -300,8 +300,16 @@ const RELAY_HELD =
   'removed: they are viewers at the relay it has now. Remove them first, under Who has access.'
 
 const NOT_ENDED =
-  'The relay does not say that a recovery card ended sharing, so the list was not cleared. ' +
+  'The relay does not say now that a recovery card ended sharing, so the list was not cleared. ' +
   'Remove people one at a time, under Who has access.'
+
+/**
+ * Its silence is not that (review of #343). Gone for good, it can never say sharing ended, and
+ * removing each person, then taking them off the list without it, is the way to an empty list.
+ */
+const NOT_ANSWERED =
+  'The relay did not answer, so the list was not cleared. Try again. If the relay is gone for ' +
+  'good, remove people one at a time, under Who has access.'
 
 const LIST_HELD =
   'Clear the list of who had access first. A new enrolment starts with nobody, and everyone on ' +
@@ -966,9 +974,19 @@ export function createSharing(options: SharingOptions): Sharing {
         if (!here.ready) {
           return { ok: false, words: 'words' in here.status ? here.status.words : NOT_READY }
         }
-        // Only those listed: one never confirmed is dropped once the relay is asked again.
-        if (sharingOver && (viewers.list()?.length ?? 0) > 0) return { ok: false, words: LIST_HELD }
-        const enrolment = await clientFor(here.address, here.signer).enrol(token)
+        const client = clientFor(here.address, here.signer)
+        // Only those listed: one never confirmed is dropped once the relay is asked again. Asked
+        // now, not remembered (review of #343): whatever the screen shows, nobody from before a
+        // card ended sharing is listed under a new enrolment.
+        if ((viewers.list()?.length ?? 0) > 0) {
+          const said = await client.deliveries()
+          if (enrolledBy(said) === null) {
+            return { ok: false, words: enrolWords('unreachable', client.address, null) }
+          }
+          sharingOver = endedByCard(said)
+          if (sharingOver) return { ok: false, words: LIST_HELD }
+        }
+        const enrolment = await client.enrol(token)
         if (enrolment.outcome !== 'enrolled') return { ok: false, words: enrolment.words }
         return { ok: true, status: await status() }
       }),
@@ -982,6 +1000,7 @@ export function createSharing(options: SharingOptions): Sharing {
         if (list === null) return { known: false, words: viewersWords(v) }
         return {
           known: true,
+          over: sharingOver,
           viewers: list.map(({ shareId: id, personId, name, painNote, approvedAt, ending }) => ({
             shareId: id,
             personId,
@@ -990,9 +1009,9 @@ export function createSharing(options: SharingOptions): Sharing {
             approvedAt,
             ending: ending !== null,
           })),
-          // Nobody listed, nothing to show anyone: the file is not read. Nor is a list of who can
-          // see their check-ins shown to anyone once nobody can (KV-342).
-          offers: list.length === 0 || sharingOver ? [] : await offers(list),
+          // Nobody listed, nothing to show anyone: the file is not read. Shown still while the
+          // relay says a card ended sharing (review of #343): its word alone stops nothing here.
+          offers: list.length === 0 ? [] : await offers(list),
         }
       })(),
 
@@ -1170,7 +1189,9 @@ export function createSharing(options: SharingOptions): Sharing {
           const client = await relayToAsk('page')
           if (client === null) return { ok: false, words: CARD_NO_RELAY }
           // Asked now, not remembered: this computer may have been enrolled again since.
-          if (!endedByCard(await client.deliveries())) return { ok: false, words: NOT_ENDED }
+          const said = await client.deliveries()
+          if (enrolledBy(said) === null) return { ok: false, words: NOT_ANSWERED }
+          if (!endedByCard(said)) return { ok: false, words: NOT_ENDED }
           const v = await viewers.load()
           const list = viewers.list()
           if (list === null) throw new Error(viewersWords(v))

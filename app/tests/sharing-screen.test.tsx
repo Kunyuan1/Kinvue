@@ -67,7 +67,7 @@ function stand() {
     setRelay: vi.fn<(typed: string) => Promise<SetUpResult>>(),
     enrolDevice: vi.fn<(typed: string) => Promise<SetUpResult>>(),
     sharingAccess: vi.fn<() => Promise<AccessNow>>(() =>
-      Promise.resolve({ known: true, offers: [], viewers: [] }),
+      Promise.resolve({ known: true, over: false, offers: [], viewers: [] }),
     ),
     sharingFetched: vi.fn<() => Promise<FetchedNow>>(() =>
       Promise.resolve({ known: true, readAt: 0, viewers: [] }),
@@ -271,7 +271,7 @@ describe('who has access', () => {
 
   it('lists each viewer, whose check-ins, the pain note and since when, and says what it is not', async () => {
     api.sharingAccess.mockResolvedValue({
-      known: true,
+      known: true, over: false,
       offers: [],
       viewers: [
         {
@@ -307,7 +307,7 @@ describe('who has access', () => {
   it('says when the list was last shown after a check-in, and when next, for each person (KV-313)', async () => {
     const offer = { last: '2026-12-01T10:00:00.000Z', next: '2026-12-29T10:00:00.000Z', due: false, show: false }
     api.sharingAccess.mockResolvedValue({
-      known: true,
+      known: true, over: false,
       offers: [{ personId: PAT.id, ...offer }],
       viewers: [viewer('s1', 'Ana')],
     })
@@ -319,8 +319,8 @@ describe('who has access', () => {
 
   it('reads the list again when it changed elsewhere on the page, and says when it changed here (KV-313)', async () => {
     api.sharingAccess
-      .mockResolvedValueOnce({ known: true, offers: [], viewers: [viewer('s1', 'Ana'), viewer('s2', 'Ben')] })
-      .mockResolvedValue({ known: true, offers: [], viewers: [viewer('s2', 'Ben')] })
+      .mockResolvedValueOnce({ known: true, over: false, offers: [], viewers: [viewer('s1', 'Ana'), viewer('s2', 'Ben')] })
+      .mockResolvedValue({ known: true, over: false, offers: [], viewers: [viewer('s2', 'Ben')] })
     const { rerender } = shown()
     await screen.findByText(/^Ana:/)
     expect(onChanged).not.toHaveBeenCalled()
@@ -335,14 +335,14 @@ describe('who has access', () => {
     let early = (_: AccessNow): void => undefined
     api.sharingAccess
       .mockReturnValueOnce(new Promise((done) => (early = done)))
-      .mockResolvedValue({ known: true, offers: [], viewers: [viewer('s2', 'Ben')] })
+      .mockResolvedValue({ known: true, over: false, offers: [], viewers: [viewer('s2', 'Ben')] })
     const { rerender } = shown()
     await vi.waitFor(() => expect(api.sharingAccess).toHaveBeenCalledTimes(1))
     // Ana removed elsewhere on the page, while the first read is still out.
     rerender(<Page people={[PAT]} more={1} />)
     await vi.waitFor(() => expect(api.sharingAccess).toHaveBeenCalledTimes(2))
     await act(async () => {
-      early({ known: true, offers: [], viewers: [viewer('s1', 'Ana'), viewer('s2', 'Ben')] })
+      early({ known: true, over: false, offers: [], viewers: [viewer('s1', 'Ana'), viewer('s2', 'Ben')] })
       await Promise.resolve()
     })
     expect(await screen.findByText(/^Ben:/)).toBeTruthy()
@@ -351,8 +351,8 @@ describe('who has access', () => {
 
   it('removes a viewer through main, says so, asks again who has access, and keeps the focus on the list (KV-300)', async () => {
     api.sharingAccess
-      .mockResolvedValueOnce({ known: true, offers: [], viewers: [viewer('s1', 'Ana')] })
-      .mockResolvedValue({ known: true, offers: [], viewers: [] })
+      .mockResolvedValueOnce({ known: true, over: false, offers: [], viewers: [viewer('s1', 'Ana')] })
+      .mockResolvedValue({ known: true, over: false, offers: [], viewers: [] })
     shown()
     const remove = await screen.findByRole('button', { name: 'Remove Ana…' })
     remove.focus()
@@ -366,8 +366,8 @@ describe('who has access', () => {
   it('lists one the relay has not answered for as being removed, never as gone, and asks it again (KV-300)', async () => {
     api.removeViewer.mockResolvedValueOnce({ ok: true, ended: false })
     api.sharingAccess
-      .mockResolvedValueOnce({ known: true, offers: [], viewers: [viewer('s1', 'Ana')] })
-      .mockResolvedValue({ known: true, offers: [], viewers: [{ ...viewer('s1', 'Ana'), ending: true }] })
+      .mockResolvedValueOnce({ known: true, over: false, offers: [], viewers: [viewer('s1', 'Ana')] })
+      .mockResolvedValue({ known: true, over: false, offers: [], viewers: [{ ...viewer('s1', 'Ana'), ending: true }] })
     shown()
     fireEvent.click(await screen.findByRole('button', { name: 'Remove Ana…' }))
     expect(await screen.findByText(/Nothing more will be sent to Ana. The relay has not ended their share yet/)).toBeTruthy()
@@ -381,8 +381,8 @@ describe('who has access', () => {
 
   it('offers taking one being removed off without the relay, through main, and says what it left (review of #301)', async () => {
     api.sharingAccess
-      .mockResolvedValueOnce({ known: true, offers: [], viewers: [{ ...viewer('s1', 'Ana'), ending: true }] })
-      .mockResolvedValue({ known: true, offers: [], viewers: [] })
+      .mockResolvedValueOnce({ known: true, over: false, offers: [], viewers: [{ ...viewer('s1', 'Ana'), ending: true }] })
+      .mockResolvedValue({ known: true, over: false, offers: [], viewers: [] })
     shown()
     fireEvent.click(await screen.findByRole('button', { name: 'Take Ana off this list without the relay…' }))
     expect(await screen.findByText('Ana is off this list. The relay did not confirm that their share ended.')).toBeTruthy()
@@ -393,7 +393,7 @@ describe('who has access', () => {
 
   it('offers taking off without the relay only for one being removed, and says a refusal in main’s words', async () => {
     api.sharingAccess.mockResolvedValue({
-      known: true,
+      known: true, over: false,
       offers: [],
       viewers: [viewer('s1', 'Ana'), { ...viewer('s2', 'Ben'), ending: true }],
     })
@@ -406,7 +406,7 @@ describe('who has access', () => {
   })
 
   it('says main’s words when nobody was removed, and that it could not ask when the call threw', async () => {
-    api.sharingAccess.mockResolvedValue({ known: true, offers: [], viewers: [viewer('s1', 'Ana')] })
+    api.sharingAccess.mockResolvedValue({ known: true, over: false, offers: [], viewers: [viewer('s1', 'Ana')] })
     api.removeViewer.mockResolvedValueOnce({ ok: false, words: 'Nobody was removed: it was not confirmed.' })
     shown()
     fireEvent.click(await screen.findByRole('button', { name: 'Remove Ana…' }))
@@ -418,7 +418,7 @@ describe('who has access', () => {
 
   it('lists who has access, and lets a removal start, while the relay cannot be reached (KV-300)', async () => {
     api.sharingStatus.mockResolvedValue({ step: 'unreachable', address: RELAY, words: 'The relay did not answer.' })
-    api.sharingAccess.mockResolvedValue({ known: true, offers: [], viewers: [viewer('s1', 'Ana')] })
+    api.sharingAccess.mockResolvedValue({ known: true, over: false, offers: [], viewers: [viewer('s1', 'Ana')] })
     shown()
     expect(await screen.findByRole('button', { name: 'Remove Ana…' })).toBeTruthy()
     // No pairing without the relay.
@@ -430,7 +430,7 @@ describe('who has access', () => {
     { step: 'will-not-open', words: 'The relay address was kept by another build.' },
   ] as const)('lists who has access, with Remove, where sharing is $step (review of #301)', async (status) => {
     api.sharingStatus.mockResolvedValue(status)
-    api.sharingAccess.mockResolvedValue({ known: true, offers: [], viewers: [viewer('s1', 'Ana')] })
+    api.sharingAccess.mockResolvedValue({ known: true, over: false, offers: [], viewers: [viewer('s1', 'Ana')] })
     shown()
     fireEvent.click(await screen.findByRole('button', { name: 'Remove Ana…' }))
     expect(await screen.findByText('Ana no longer has access.')).toBeTruthy()
@@ -472,7 +472,7 @@ describe('when each phone fetched check-ins (KV-311)', () => {
     viewers,
   })
   beforeEach(() => {
-    api.sharingAccess.mockResolvedValue({ known: true, offers: [], viewers: [ana, ben] })
+    api.sharingAccess.mockResolvedValue({ known: true, over: false, offers: [], viewers: [ana, ben] })
   })
 
   it('says it under each viewer, each time to open, and what the times are not', async () => {
@@ -558,8 +558,8 @@ describe('when each phone fetched check-ins (KV-311)', () => {
       .mockReturnValueOnce(new Promise((done) => (first = done)))
       .mockResolvedValueOnce(known([{ shareId: 's2', times: [at(26)], mayBeCut: false }]))
     api.sharingAccess
-      .mockResolvedValueOnce({ known: true, offers: [], viewers: [ana, ben] })
-      .mockResolvedValue({ known: true, offers: [], viewers: [ben] })
+      .mockResolvedValueOnce({ known: true, over: false, offers: [], viewers: [ana, ben] })
+      .mockResolvedValue({ known: true, over: false, offers: [], viewers: [ben] })
     shown()
     fireEvent.click(await screen.findByRole('button', { name: 'Remove Ana…' }))
     expect(await screen.findByText(/^Ben's phone last fetched/)).toBeTruthy()
@@ -572,7 +572,7 @@ describe('when each phone fetched check-ins (KV-311)', () => {
   })
 
   it('asks the relay nothing while nobody has access', async () => {
-    api.sharingAccess.mockResolvedValue({ known: true, offers: [], viewers: [] })
+    api.sharingAccess.mockResolvedValue({ known: true, over: false, offers: [], viewers: [] })
     shown()
     expect(await screen.findByText('Nobody yet.')).toBeTruthy()
     expect(api.sharingFetched).not.toHaveBeenCalled()
@@ -612,7 +612,7 @@ describe('a pairing', () => {
     api.pairing.mockResolvedValue(WAITING)
     shown()
     await settle()
-    await act(async () => access({ known: true, offers: [], viewers: [] }))
+    await act(async () => access({ known: true, over: false, offers: [], viewers: [] }))
     expect(await screen.findByRole('heading', { name: 'Waiting for their phone' })).toBeTruthy()
     // Nothing moved: neither focused nor said.
     expect(document.activeElement).toBe(document.body)
@@ -1206,7 +1206,7 @@ describe('the recovery card (KV-340)', () => {
 describe('once a recovery card has ended every share (KV-342)', () => {
   const OVER: SharingStatus = { step: 'ended', address: RELAY }
   const listed = (...names: string[]): AccessNow => ({
-    known: true,
+    known: true, over: true,
     offers: [],
     viewers: names.map((name) => ({
       shareId: `s-${name}`,
@@ -1243,7 +1243,7 @@ describe('once a recovery card has ended every share (KV-342)', () => {
     expect(api.clearEnded).toHaveBeenCalledTimes(1)
     screen.getByText('The list is cleared.')
     expect(clear()).toBeNull()
-    expect(document.activeElement?.textContent).toBe('Who had access')
+    expect(document.activeElement?.textContent).toBe('Sharing check-ins')
     expect(token()).not.toBeNull()
   })
 
@@ -1259,6 +1259,25 @@ describe('once a recovery card has ended every share (KV-342)', () => {
     await settle()
     screen.getByText(UNREACHABLE)
     screen.getByText("Ben: Pat's check-ins")
+  })
+
+  it.each([
+    [{ step: 'unreachable', address: RELAY, words: 'The relay did not answer.' }],
+    [READY],
+    [{ step: 'not-enrolled', address: RELAY }],
+  ] as [SharingStatus][])('shows the way out its words name when it was not cleared: %o (review of #343)', async (now) => {
+    shown()
+    await settle()
+    const words = 'The list was not cleared. Remove people one at a time, under Who has access.'
+    api.clearEnded.mockResolvedValueOnce({ ok: false, words })
+    api.sharingStatus.mockResolvedValue(now)
+    fireEvent.click(clear()!)
+    await settle()
+    screen.getByText(words)
+    screen.getByRole('heading', { name: 'Who has access' })
+    screen.getByRole('button', { name: 'Remove Ana…' })
+    expect(clear()).toBeNull()
+    expect(document.activeElement?.textContent).toBe('Sharing check-ins')
   })
 
   it('says why when who had access cannot be told, offering neither to clear nor to enrol', async () => {

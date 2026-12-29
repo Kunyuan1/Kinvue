@@ -49,10 +49,17 @@ function setUp(now = () => NOW) {
     found: standing() as CardAnswer | Promise<CardAnswer>,
     uses: standing(2, { at: NOW, endsAt: NOW + CARD_WAIT_MS }) as CardAnswer | Promise<CardAnswer>,
     pages: [] as string[],
+    /** The next page saying this is not drawn. */
+    failsToDraw: null as string | null,
   }
   const use = createCardUse({
     draw: () => {
-      r.pages.push(text(use.page()))
+      const page = text(use.page())
+      if (r.failsToDraw !== null && page.includes(r.failsToDraw)) {
+        r.failsToDraw = null
+        return Promise.reject(new Error('not drawn'))
+      }
+      r.pages.push(page)
       return Promise.resolve()
     },
     connect: ({ address }) => ({
@@ -93,7 +100,7 @@ describe('finding the card', () => {
     await find(` ${CODE.toLowerCase().replace(/-/g, ' ')} `, ` ${RELAY}/ `)
     expect(r.asked).toEqual([`standing ${RELAY}`])
     expect(r.pages[0]).toContain('Asking the relay…')
-    expect(says()).toContain('2 phones can see your check-ins')
+    expect(says()).toContain('2 phones can see the check-ins')
   })
 
   it.each<[CardAnswer, RegExp]>([
@@ -187,7 +194,7 @@ describe('using it', () => {
     r.uses = answer
     await use.pressed(USE_END_URL)
     expect(says()).toMatch(words)
-    expect(says()).toContain('2 phones can see your check-ins')
+    expect(says()).toContain('2 phones can see the check-ins')
     await use.pressed(USE_END_URL)
     expect(r.asked).toHaveLength(3)
   })
@@ -201,6 +208,57 @@ describe('using it', () => {
     expect(use.page()).toContain(`value="${RELAY}"`)
     await use.pressed(USE_END_URL)
     expect(r.asked).toHaveLength(2)
+  })
+})
+
+describe('when a step goes wrong (review of #343)', () => {
+  beforeEach(() => void vi.spyOn(console, 'error').mockImplementation(() => undefined))
+  afterEach(() => void vi.restoreAllMocks())
+
+  it('goes back to what was typed when finding fails, with nothing used', async () => {
+    const { r, use, says, find } = setUp()
+    r.found = Promise.reject(new Error('no'))
+    expect(await find()).toBe('stays')
+    expect(says()).toContain('Something went wrong on this computer. Looking for a card does not use it.')
+    expect(says()).not.toContain('was not used')
+    expect(use.page()).toContain(`value="${CODE}"`)
+    expect(r.pages.at(-1)).not.toContain('Asking the relay')
+    r.found = standing()
+    await find()
+    expect(says()).toContain('2 phones can see')
+    // What is logged has no code in it.
+    expect(JSON.stringify(vi.mocked(console.error).mock.calls)).not.toContain(CODE.slice(0, 9))
+  })
+
+  it('says a card was used though the page that says so first failed to draw', async () => {
+    const { r, use, says, find } = setUp()
+    await find()
+    r.failsToDraw = 'The card has been used'
+    await use.pressed(USE_END_URL)
+    expect(r.pages.at(-1)).toContain('The card has been used')
+    expect(says()).toContain('The card has been used')
+  })
+
+  it('says it is not known when it fails as the card is being used', async () => {
+    const { r, use, says, find } = setUp()
+    await find()
+    r.failsToDraw = 'Using the card…'
+    await use.pressed(USE_END_URL)
+    expect(says()).toContain('Not known whether the card was used')
+    await use.pressed(USE_END_URL)
+    expect(says()).toContain('The card has been used')
+  })
+
+  it('never says it was not used once a try went unanswered, even when the relay no longer knows it', async () => {
+    const { r, use, says, find } = setUp()
+    await find()
+    r.uses = { outcome: 'unreachable' }
+    await use.pressed(USE_END_URL)
+    // Taken, then cancelled at the check-in computer, which made another.
+    r.uses = { outcome: 'not-known' }
+    await use.pressed(USE_END_URL)
+    expect(says()).toContain('The relay does not know this card.')
+    expect(says()).not.toMatch(/was not used|nothing has changed/)
   })
 })
 
@@ -315,7 +373,7 @@ describe('against the relay', () => {
         }),
     })
     await use.pressed(finds(card.code, address))
-    expect(text(use.page())).toContain('1 phone can see your check-ins')
+    expect(text(use.page())).toContain('1 phone can see the check-ins')
     expect((await store.cardStanding(clock)).use).toBeNull()
     await use.pressed(USE_END_URL)
     expect(text(use.page())).toContain('Not known whether')

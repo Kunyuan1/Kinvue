@@ -439,14 +439,8 @@ describe('sendOnce: what is posted (KV-304)', () => {
     const { r, client } = relay()
     r.deliveries = 'ended'
     const s = steps(box, both, client)
-    expect(await sendOnce(s)).toEqual({
-      kind: 'sent',
-      posted: 0,
-      waiting: 2,
-      stuck: both.map(({ shareId }) => ({ shareId, why: 'ended' })),
-    })
+    expect(await sendOnce(s)).toEqual({ kind: 'ended', shareIds: both.map((v) => v.shareId) })
     expect(r.posts).toEqual([])
-    expect(s.failures).toHaveLength(2)
     // Any other 410 is no such word.
     r.deliveries = 410
     expect(await sendOnce(s)).toEqual({ kind: 'unreachable' })
@@ -652,6 +646,58 @@ describe('createOutboxSender: when it tries again (KV-304)', () => {
     }
     return { set, later, live: () => set.filter((t) => !t.cancelled) }
   }
+
+  it('is not asked again by itself once a recovery card ended every share, and says so once (review of #343)', async () => {
+    const box = await outbox()
+    const both = [viewer(1), viewer(2)]
+    await box.give({ shareId: both[0]!.shareId, key: both[0]!.viewer.key }, items('a'))
+    const { r, client } = relay()
+    r.deliveries = 'ended'
+    const s = steps(box, both, client)
+    const fills: boolean[] = []
+    s.fill = (ended) => Promise.resolve(fills.push(ended))
+    const t = timers()
+    const sender = createOutboxSender(s, t.later)
+    await sender.send()
+    await sender.send()
+    expect(t.live()).toEqual([])
+    expect(fills).toEqual([false, true])
+    expect(s.failures).toEqual(['Check-ins are not sent: the relay says a recovery card ended every share.'])
+    // Of everyone on the list, whether or not anything waits for them: a new check-in is not given.
+    const now = sender.now()
+    expect(now.stuck).toEqual({ [both[0]!.shareId]: 'ended', [both[1]!.shareId]: 'ended' })
+    expect(now.unreachableSince).toBeNull()
+  })
+
+  it('gives and sends what was kept out, in the pass that finds the relay takes it again (review of #343)', async () => {
+    const box = await outbox()
+    const ana = viewer(1)
+    const { r, client } = relay()
+    r.hold(ana.viewer.key)
+    const s = steps(box, [ana], client)
+    let made = items('a')
+    s.fill = async (ended) => {
+      if (!ended) await box.give({ shareId: ana.shareId, key: ana.viewer.key }, made)
+    }
+    const sender = createOutboxSender(s, timers().later)
+    r.deliveries = 'ended'
+    await sender.send()
+    // Collected already, so nothing at all waits: the relay is still asked.
+    await box.acknowledged(ana.shareId, 1)
+    r.ack(ana.viewer.key, 1)
+    made = items('a', 'b')
+    await sender.send()
+    expect(sender.now().stuck).toEqual({ [ana.shareId]: 'ended' })
+    expect(box.streams()![0]!.given).toEqual(['a'])
+    r.deliveries = null
+    await sender.send()
+    expect(sender.now().stuck).toEqual({ [ana.shareId]: 'ended' })
+    expect(box.streams()![0]!.given).toEqual(['a'])
+    r.deliveries = 'list'
+    await sender.send()
+    expect(r.posts.flat().map((e) => e.stream)).toEqual([2])
+    expect(sender.now().stuck).toEqual({})
+  })
 
   it('tries again soon and then less often while the relay does not answer, and says since when', async () => {
     const box = await outbox()

@@ -19,7 +19,10 @@ import {
  *   that says how many phones it ends sharing with, and when.
  * - **A mistyped code is caught here** by its check characters, before any relay is asked.
  * - **No answer is said as that.** The relay may have used the card, so it is never said to have
- *   failed; asked again, a card used already answers with that use (`createCardClient`).
+ *   failed; asked again, a card used already answers with that use (`createCardClient`). Nor is it
+ *   said to be unused by any answer after that but its use (review of #343).
+ * - **Nothing that goes wrong leaves it asking for ever** (review of #343): that page has no
+ *   buttons, so a step that fails ends on one that has, saying no more than is known.
  * - **The card is let go of** once the relay has it as used, or the window closes. Until then it
  *   is in this process's memory, as text (review of #333).
  *
@@ -37,6 +40,9 @@ const CLOCK =
   "computer's date and time, and try again."
 
 const NOT_USED = 'The card was not used, and nothing has changed.'
+
+/** Of finding alone: an earlier try, gone unanswered, may have used it. */
+const FAILED = 'Something went wrong on this computer. Looking for a card does not use it. Try again.'
 
 /** Why the relay's answer is no standing, for someone who has changed nothing. */
 function notFound(answer: Exclude<CardAnswer, { outcome: 'standing' }>): CardProblem {
@@ -143,7 +149,8 @@ export function createCardUse({
     if (answer.outcome === 'standing') return show(standing(address, answer))
     if (answer.outcome === 'not-known') {
       held = null
-      const words = `${NO_CARD} ${NOT_USED}`
+      // An earlier press that went unanswered may have used it, and that been cancelled since.
+      const words = viewers === null ? NO_CARD : `${NO_CARD} ${NOT_USED}`
       return show({ step: 'form', typed: { code: '', address }, problem: { field: null, words } })
     }
     // A 5xx is as good as no answer: a proxy gives one for an answer lost behind it. Nor is it
@@ -154,6 +161,17 @@ export function createCardUse({
     await show({ step: 'found', address, viewers, problem: `${why} ${NOT_USED}` })
   }
 
+  /** After a step that failed: off the page that only waits, and drawn again whatever it is. */
+  const recover = async (typed: CardTyped): Promise<void> => {
+    if (shown.step === 'asking') {
+      shown =
+        shown.using && held !== null
+          ? { step: 'unsure', address: held.address }
+          : { step: 'form', typed, problem: { field: null, words: FAILED } }
+    }
+    if (!gone) await draw()
+  }
+
   return {
     page: () => useCardPage(shown),
 
@@ -161,11 +179,17 @@ export function createCardUse({
       if (url.startsWith(USE_CLOSE_URL)) return 'close'
       if (busy || gone) return 'stays'
       busy = true
+      let typed: CardTyped = { code: '', address: '' }
       try {
         if (url.startsWith(USE_FIND_URL)) {
           const asked = new URL(url).searchParams
-          await find({ code: asked.get('code') ?? '', address: asked.get('address') ?? '' })
+          typed = { code: asked.get('code') ?? '', address: asked.get('address') ?? '' }
+          await find(typed)
         } else if (url.startsWith(USE_END_URL)) await end()
+      } catch (err) {
+        // Never the address pressed, which has the code in it.
+        console.error('A step of using a recovery card failed.', err)
+        await recover(typed)
       } finally {
         busy = false
       }

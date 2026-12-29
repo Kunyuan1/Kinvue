@@ -11,7 +11,8 @@ import { CARD_SCHEME, CARD_STYLE, cardAnswer, cardHours, escaped } from './card-
  * of what was typed, which the window reads as it is pressed and refuses to go to: nothing is
  * ever asked for at it, so what was typed goes no further than this process.
  *
- * Worded to the person whose check-ins are shared, as the card is.
+ * Worded to nobody in particular (review of #343): the card is its owner's, and says “your
+ * check-ins”, but whoever types it in, on another computer, may be a relative doing it for them.
  *
  * No Electron import, so the plain suite reads it.
  */
@@ -80,8 +81,8 @@ function form({ code, address }: CardTyped, problem: CardProblem | null): string
 <input id="${name}" name="${name}" value="${escaped(value)}" maxlength="300" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="${wrong ? 'problem ' : ''}${name}-hint"${wrong ? ' aria-invalid="true"' : ''}${first ? ' autofocus' : ''}>`
   }
   return `${problem === null ? heading('Use a recovery card') : '<h1>Use a recovery card</h1>'}
-<p>For when the computer that takes your check-ins is lost, stolen or broken. The card can stop everyone seeing them. It cannot let anyone new see them, and cannot show the check-ins.</p>
-<p>Nothing ends yet: first you are shown how many phones can see your check-ins.</p>
+<p>For when the computer that takes the check-ins is lost, stolen or broken. The card can stop everyone seeing them. It cannot let anyone new see them, and cannot show the check-ins.</p>
+<p>Nothing ends yet: first you are shown how many phones can see the check-ins.</p>
 ${problem === null ? '' : problemLine(problem.words)}
 <form action="${USE_FIND_URL}">
 ${field('code', 'Recovery code', `The ${String(CARD_CHARS)} letters and numbers on the card. Dashes and capitals do not matter.`, code)}
@@ -110,12 +111,12 @@ function found(address: string, viewers: CardViewer[], problem: string | null): 
       : `<p>What the relay records of ${n === 1 ? 'it' : 'each'}:</p>
 <ul>${viewers.map(viewerLine).join('')}</ul>
 <p class="hint">The relay knows no names, so this cannot say whose ${n === 1 ? 'it is' : 'they are'}.</p>`
-  return `${heading(n === 0 ? 'Nobody can see your check-ins now' : `${phones(n)} can see your check-ins`)}
+  return `${heading(n === 0 ? 'Nobody can see the check-ins now' : `${phones(n)} can see the check-ins`)}
 ${problem === null ? '' : problemLine(problem)}
 ${who}
 <h2>If you use the card</h2>
 <p>${n === 0 ? 'Sharing' : 'Everyone is told that the card was used, and when sharing ends. It'} ends ${cardHours} hours from now, for everyone. ${n === 0 ? '' : 'Their phones then delete the check-ins they have, when they next connect.'}</p>
-<p>Until then, only the computer that takes your check-ins can cancel it. Nothing here can.</p>
+<p>Until then, only the computer that takes the check-ins can cancel it. Nothing here can.</p>
 <p class="address">Relay: ${escaped(address)}</p>
 ${buttons(button(USE_END_URL, 'Use the card: end sharing for everyone'), button(USE_CLOSE_URL, 'Close, and change nothing'))}`
 }
@@ -123,10 +124,10 @@ ${buttons(button(USE_END_URL, 'Use the card: end sharing for everyone'), button(
 function used({ address, at, endsAt, over }: Extract<UseCardShown, { step: 'used' }>): string {
   const body = over
     ? `<p>The card was used on ${escaped(momentOf(at))}, and on ${escaped(momentOf(endsAt))} sharing ended for everyone. Each phone deletes the check-ins it has when it next connects. One that never connects again keeps them.</p>
-<p>The card has done all it can. To share again, the computer that takes your check-ins is enrolled with the relay once more, and each phone paired again.</p>`
+<p>The card has done all it can. To share again, the computer that takes the check-ins is enrolled with the relay once more, and each phone paired again.</p>`
     : `<p><strong>On ${escaped(momentOf(endsAt))} sharing ends for everyone.</strong> The card was used on ${escaped(momentOf(at))}, and the ${cardHours} hours are counted from then.</p>
-<p>Everyone who can see your check-ins is told as their phones connect. The relay ends sharing by itself: this computer can be turned off, and the card is not needed again.</p>
-<p>If the computer that takes your check-ins still works, it can cancel this until then. If someone else has it, they could cancel it too. Typing the card in again shows whether it still stands.</p>`
+<p>Everyone who can see the check-ins is told as their phones connect. The relay ends sharing by itself: this computer can be turned off, and the card is not needed again.</p>
+<p>If the computer that takes the check-ins still works, it can cancel this until then. If someone else has it, they could cancel it too. Typing the card in again shows whether it still stands.</p>`
   return `${heading(over ? 'Sharing has ended' : 'The card has been used')}
 ${body}
 <p class="address">Relay: ${escaped(address)}</p>

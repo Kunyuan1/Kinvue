@@ -235,7 +235,7 @@ beforeEach(() => {
       sharingStatus,
       recoveryCard,
       // Read whatever the step since KV-300's review: someone can be removed in any.
-      sharingAccess: () => Promise.resolve({ known: true, viewers: [], offers: [] }),
+      sharingAccess: () => Promise.resolve({ known: true, over: false, viewers: [], offers: [] }),
       sharingFetched: () => Promise.resolve({ known: true, readAt: 0, viewers: [] }),
       checkInDelivery,
       deletedThere,
@@ -3368,7 +3368,7 @@ describe('who can see the check-ins, shown after one without anyone asking (KV-3
       Promise.resolve(history(3).map((r) => ({ ...r, id: `${id}-${r.id}`, personId: id }))),
     )
     sharingAccess = vi.fn<() => Promise<AccessNow>>(() =>
-      Promise.resolve({ known: true, viewers: [viewer(PAT.id, 'Ana')], offers: [offer(PAT.id, true)] }),
+      Promise.resolve({ known: true, over: false, viewers: [viewer(PAT.id, 'Ana')], offers: [offer(PAT.id, true)] }),
     )
     accessShown = vi.fn<(personId: string) => Promise<void>>(() => Promise.resolve())
     submit = vi.fn<() => Promise<unknown>>(() => Promise.resolve({}))
@@ -3497,7 +3497,7 @@ describe('who can see the check-ins, shown after one without anyone asking (KV-3
     set()
     sharingStatus.mockResolvedValue({ step: 'ready', address: 'https://relay.example' })
     const removeViewer = vi.fn(() => {
-      sharingAccess.mockResolvedValue({ known: true, viewers: [], offers: [] })
+      sharingAccess.mockResolvedValue({ known: true, over: false, viewers: [], offers: [] })
       return Promise.resolve({ ok: true, ended: true })
     })
     Object.assign(window.kinvue, { removeViewer, pairing: () => Promise.resolve({ step: 'none' }) })
@@ -3519,7 +3519,7 @@ describe('who can see the check-ins, shown after one without anyone asking (KV-3
     set()
     sharingStatus.mockResolvedValue({ step: 'ready', address: 'https://relay.example' })
     const removeViewer = vi.fn(() => {
-      sharingAccess.mockResolvedValue({ known: true, viewers: [], offers: [] })
+      sharingAccess.mockResolvedValue({ known: true, over: false, viewers: [], offers: [] })
       return Promise.resolve({ ok: true, ended: true })
     })
     Object.assign(window.kinvue, { removeViewer, pairing: () => Promise.resolve({ step: 'none' }) })

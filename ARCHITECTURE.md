@@ -3606,7 +3606,9 @@ the card's screens. What the phones say of the countdown comes next.
   main's own (`app/main/use-card-window.ts`): no script, sandboxed, no preload, a session in
   memory. With no script, what is typed reaches main as the address a form's button leads to,
   read as it is pressed and refused, so nothing is ever asked for at it. Its policy lets a form
-  lead to that scheme only. The address pressed has the code in it, and is never logged.
+  lead to that scheme only. The address pressed has the code in it, and is never logged: a test
+  lists every navigation main listens for and fails if anything it logs names one (review of
+  #343).
 - **Two presses, never one.** The first finds the card and changes nothing: how many phones have
   access, since when, and when each last fetched. The second, on that page, uses it. No dialog
   of main's own follows, as one does the page's steps (KV-296), because the window is main's
@@ -3616,7 +3618,11 @@ the card's screens. What the phones say of the countdown comes next.
 - **An answer that did not come is said as not known**, never as not used, and so is a proxy's
   5xx. Asking again is safe: a card used already answers with that use, and its 72 hours still
   count from then. Only a refusal, with nothing unanswered before it, is said as nothing having
-  changed.
+  changed. Nor is a relay that no longer knows the card, after a try that went unanswered: it
+  may have been used, and that cancelled since (review of #343). A step that fails on this
+  computer ends on a page that can be pressed, saying no more than is known.
+- **Its pages say “the check-ins”, not “your”** (review of #343). The card is its owner's and
+  is worded to them, but whoever types it in, on another computer, may be a relative.
 - **It says who can still cancel**: the check-in device, whoever has it now. Typing the card in
   again shows whether its use still stands.
 - **The device it retired says who *had* access** (`ended`, `app/shared/sharing.ts`), and that
@@ -3624,7 +3630,17 @@ the card's screens. What the phones say of the countdown comes next.
   nobody off the list: a relay that lied could otherwise have the only record of who holds their
   check-ins gone. The person clears it, in main's dialog, once the relay has said so again.
   Until they do the device will not enrol again, which would list those from before as having
-  access.
+  access. Main asks the relay itself before enrolling over a list, whatever the screen shows
+  (review of #343). **A relay gone for good can never say it again.** Its silence is said as
+  that, and the way to an empty list is then the one there was: remove each person, then take
+  them off without the relay (KV-300).
+- **The outbox stops asking** (review of #343). A relay that says so takes nothing however often
+  it is asked, so it is asked again only when a check-in, a deletion or the list gives reason
+  to, and it is logged once. New check-ins are not given meanwhile, though deleted ones are
+  still taken out. Should the relay say otherwise, the same pass gives and sends them all. It is
+  not kept over a restart, whose first pass gives what is new before it asks.
+- **The list shown every four weeks (KV-313) goes on**, as who *could* see them, until it is
+  cleared (review of #343). It was stopped at first, on the relay's word alone.
 
 *Its limits:*
 
@@ -3635,8 +3651,8 @@ the card's screens. What the phones say of the countdown comes next.
 - **The code is in memory, and in that window, while it is typed**, and the card's key until it
   is used or the window closed. Whoever can read either then has the card.
 - **A relay that lies about a card ending everything** stops this device showing who has access
-  as such, and offering the list every four weeks (KV-313). The names stay on the screen, as who
-  had it.
+  as such. The names stay on the screen, and on the list shown every four weeks, as who had it,
+  and nothing new is sent to anyone while it says so.
 - **Whether the 72 hours are over is read off that computer's clock**, which the relay has
   already held to within its own few minutes.
 
@@ -3645,7 +3661,8 @@ answered by a script. On a computer never set up, the window was opened from the
 and a wrong code typed and sent by keyboard alone. On another run a card the app had made was
 typed in; two phones were found; it was used with the relay's answer lost, asked again, and said
 on the dashboard. With the relay moved past the 72 hours, the dashboard listed who had had
-access, would not enrol, and cleared the list. The code was in neither the dashboard's page nor
+access, would not enrol, and cleared the list; asked to while the relay was silent, it cleared
+nothing and showed the list with a way to remove each person. The code was in neither the dashboard's page nor
 the window once the card was found. Not run on macOS or Linux, nor with a screen reader.
 
 **The first screens (KV-318).** Built 2026-12-27, the second part of #42: pairing, and the

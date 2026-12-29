@@ -48,20 +48,31 @@ const text = (html: string): string =>
 describe('the pages', () => {
   it('say who the relay knows of, and what using the card does, before it is used', () => {
     const said = text(useCardPage(FOUND))
-    expect(said).toContain('2 phones can see your check-ins')
+    expect(said).toContain('2 phones can see the check-ins')
     expect(said).toContain(`Last fetched check-ins: ${momentOf(AT)}`)
     expect(said).toContain('no record of it fetching check-ins in the last 30 days')
     expect(said).toContain('The relay knows no names')
     expect(said).toContain('ends 72 hours from now, for everyone')
-    expect(said).toContain('only the computer that takes your check-ins can cancel it')
+    expect(said).toContain('only the computer that takes the check-ins can cancel it')
     expect(said).toContain(RELAY)
     expect(said).not.toContain('KEYOFAPHONE')
+  })
+
+  // CLAUDE.md, review of #343: another computer, and perhaps a relative's hands on it.
+  it.each(ALL)('never call the check-ins those of whoever is typing: %o', (shown) => {
+    expect(text(useCardPage(shown))).not.toMatch(/\byours?\b/i)
+  })
+
+  it('draw the last time the protocol takes', () => {
+    const last = 8.64e15 - 72 * 60 * 60 * 1000
+    expect(text(useCardPage({ ...FOUND, viewers: [{ viewer: 'v', enrolledAt: last, fetchedAt: last }] }))).toContain('275760')
+    expect(text(useCardPage({ ...USED, at: last, endsAt: 8.64e15 }))).toContain('sharing ends')
   })
 
   it('say one phone as one, and none as nobody, still offering the card', () => {
     expect(text(useCardPage({ ...FOUND, viewers: [viewer(null)] }))).toMatch(/1 phone can see.*whose it is/)
     const none = useCardPage({ ...FOUND, viewers: [] })
-    expect(text(none)).toContain('Nobody can see your check-ins now')
+    expect(text(none)).toContain('Nobody can see the check-ins now')
     expect(text(none)).not.toContain('Everyone is told')
     expect(none).toContain(USE_END_URL)
   })

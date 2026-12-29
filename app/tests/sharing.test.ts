@@ -1006,6 +1006,7 @@ describe('a pairing, and the viewer it keeps (KV-286’s order)', () => {
     expect(said).not.toContain(phone(1).receiveKey)
     expect(access).toEqual({
       known: true,
+      over: false,
       viewers: [
         {
           shareId: expect.any(String),
@@ -1131,7 +1132,7 @@ describe('calls that wait on the relay (review of #291)', () => {
       t.sharing.access(),
       new Promise((r) => setTimeout(() => r('waited'), 200)),
     ])
-    expect(now).toEqual({ known: true, viewers: [], offers: [] })
+    expect(now).toEqual({ known: true, over: false, viewers: [], offers: [] })
     expect(t.sharing.pairing()).toEqual({ step: 'none' })
     relay.release()
     await waiting
@@ -1216,7 +1217,7 @@ describe('removing a viewer (KV-300, #45)', () => {
     expect(t.asked.at(-1)).toEqual({ kind: 'removal', person: 'Pat', viewer: 'Ana' })
     expect(t.r.ended).toEqual([phone(1).key])
     expect(t.r.holds).toEqual([])
-    expect(await t.sharing.access()).toEqual({ known: true, viewers: [], offers: [] })
+    expect(await t.sharing.access()).toEqual({ known: true, over: false, viewers: [], offers: [] })
   })
 
   it('keeps them as being removed, never sent to, when the relay does not answer, and finishes at the next status', async () => {
@@ -1232,7 +1233,7 @@ describe('removing a viewer (KV-300, #45)', () => {
     t.r.ends = 'ended'
     expect(await t.sharing.status()).toEqual({ step: 'ready', address: RELAY })
     expect(t.r.ended).toEqual([phone(1).key, phone(1).key])
-    expect(await t.sharing.access()).toEqual({ known: true, viewers: [], offers: [] })
+    expect(await t.sharing.access()).toEqual({ known: true, over: false, viewers: [], offers: [] })
   })
 
   it('takes one being removed off the list once the relay no longer holds them, and has the signature that they were (review of #324)', async () => {
@@ -2110,11 +2111,12 @@ describe('once a recovery card has ended every share (KV-342)', () => {
     const t = await over()
     expect(await t.sharing.status()).toEqual({ step: 'ended', address: RELAY })
     expect(names(t)).toEqual(['Ana'])
-    // Nobody can see them now, so nobody is offered a list of who can.
-    expect(await t.sharing.access()).toMatchObject({ known: true, offers: [], viewers: [{ name: 'Ana' }] })
+    // Nor are the offers to show the person that list stopped by it (review of #343).
+    const offers = [{ personId: PERSON }]
+    expect(await t.sharing.access()).toMatchObject({ known: true, over: true, offers, viewers: [{ name: 'Ana' }] })
     t.r.over = false
     await t.sharing.status()
-    expect(await t.sharing.access()).toMatchObject({ offers: [{ personId: PERSON }] })
+    expect(await t.sharing.access()).toMatchObject({ over: false, offers })
   })
 
   it('goes on offering the list while the relay does not answer, having last said it was not over', async () => {
@@ -2122,7 +2124,7 @@ describe('once a recovery card has ended every share (KV-342)', () => {
     t.r.over = false
     t.r.enrolled = null
     expect(await t.sharing.status()).toMatchObject({ step: 'unreachable' })
-    expect(await t.sharing.access()).toMatchObject({ offers: [{ personId: PERSON }] })
+    expect(await t.sharing.access()).toMatchObject({ over: false, offers: [{ personId: PERSON }] })
   })
 
   it('enrols nobody while anyone from before is listed, then starts with nobody', async () => {
@@ -2134,6 +2136,19 @@ describe('once a recovery card has ended every share (KV-342)', () => {
     expect(t.asked.at(-1)).toEqual({ kind: 'clear', viewers: ['Ana'], address: RELAY })
     expect(await t.sharing.access()).toMatchObject({ known: true, viewers: [] })
     expect(await t.sharing.enrol('token')).toEqual({ ok: true, status: { step: 'ready', address: RELAY } })
+  })
+
+  it('asks the relay itself before enrolling over a list, whatever was last asked (review of #343)', async () => {
+    const t = await over()
+    // Nothing has asked where sharing stands since the card ended it.
+    expect(await t.sharing.enrol('token')).toEqual({ ok: false, words: expect.stringMatching(/Clear the list/) })
+    t.r.over = false
+    t.r.enrolled = null
+    expect(await t.sharing.enrol('token')).toEqual({ ok: false, words: expect.stringMatching(/did not answer/) })
+    expect(t.r.asks).not.toContain('page enrol')
+    // Not enrolled, and no card ended it: as before.
+    t.r.enrolled = false
+    expect(await t.sharing.enrol('token')).toMatchObject({ ok: true })
   })
 
   // The screen lists only those confirmed: held to anyone else, nothing on it would let go.
@@ -2158,10 +2173,16 @@ describe('once a recovery card has ended every share (KV-342)', () => {
     await t.sharing.status()
     const asked = t.asked.length
     t.r.over = false
-    for (const enrolledNow of [true, false, null]) {
+    for (const enrolledNow of [true, false]) {
       t.r.enrolled = enrolledNow
-      expect(await t.sharing.clearEnded()).toEqual({ ok: false, words: expect.stringMatching(/does not say/) })
+      expect(await t.sharing.clearEnded()).toEqual({ ok: false, words: expect.stringMatching(/does not say now/) })
     }
+    // Silence is said as that, with the way there is if it never answers again (review of #343).
+    t.r.enrolled = null
+    expect(await t.sharing.clearEnded()).toEqual({
+      ok: false,
+      words: expect.stringMatching(/^The relay did not answer, .+ Try again\. .+ gone for good, remove people one at a time/),
+    })
     expect(t.asked).toHaveLength(asked)
     expect(names(t)).toEqual(['Ana'])
   })

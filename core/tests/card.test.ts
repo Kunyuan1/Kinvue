@@ -79,6 +79,11 @@ describe('what is signed for a card', () => {
     expect(cardEndingBytes(VIEWER.key, proof.at)).toBe(CARD_USED.endingLines.join('\n'))
     expect(cardUseBytes(proof.at)).toBe(CARD_USED.useLines.join('\n'))
     expect(() => cardUseBytes(1.5)).toThrow('not a time')
+    // Review of #343: past the last date there is, a page that says it throws.
+    const last = 8.64e15 - CARD_WAIT_MS
+    expect(new Date(cardEndsAt(last)).toISOString()).toMatch(/^\+275760/)
+    expect(() => cardUseBytes(last)).not.toThrow()
+    expect(() => cardUseBytes(last + 1)).toThrow('not a time')
     expect(cardVoidBytes(proof.card)).toBe(CARD_USED.voidLines.join('\n'))
   })
 
@@ -149,7 +154,7 @@ describe('what is taken for a card’s', () => {
       Array.from({ length: MAX_VIEWERS }, (_, i) => [String(i).padStart(3, '0') + proof.card.slice(3), proof.ending]),
     )
     const signature = CARD_USED.useSignature
-    const body: UseCard = { at: Number.MAX_SAFE_INTEGER, signature, endings }
+    const body: UseCard = { at: 8.64e15 - CARD_WAIT_MS, signature, endings }
     expect(checkUseCard(body)).toBeNull()
     expect(JSON.stringify(body).length).toBeLessThanOrEqual(MAX_CARD_BODY_BYTES)
   })

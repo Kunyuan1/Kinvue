@@ -76,7 +76,7 @@ export async function openUseCard(parent: BrowserWindow): Promise<void> {
         },
         (err: unknown) => {
           // Never the address pressed, which has the code in it.
-          console.error('A step of using a recovery card failed.', err)
+          console.error('The window for using a recovery card could not be drawn.', err)
         },
       )
     })
