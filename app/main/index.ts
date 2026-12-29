@@ -66,6 +66,7 @@ import {
   type Confirm,
 } from "./confirmation";
 import { openCard } from "./card-window";
+import { openUseCard } from "./use-card-window";
 import { type Asker, createSharing, type Sharing, type OpenCard } from "./sharing";
 import { settleOnce } from "./seal-loop";
 import type { KeyStatus, SetKeyResult } from "../shared/api-key";
@@ -874,6 +875,18 @@ function registerIpc(
   handle(
     "sharing:cancelCard",
     (event): Promise<CardResult> => sharing.cancelCard(confirmIn(event)),
+  );
+  // KV-342. Using one, from any computer: typed into a window of main's own, over this one, so
+  // the page never has the code. It asks nothing of sharing here, which may not be set up.
+  handle("sharing:useCard", async (event): Promise<void> => {
+    const window = BrowserWindow.fromWebContents(event.sender);
+    if (window === null) throw new Error("There is no window to open it over.");
+    await openUseCard(window);
+  });
+  // And once one ended every share, clearing the list of who had access is confirmed too.
+  handle(
+    "sharing:clearEnded",
+    (event): Promise<ForgetResult> => sharing.clearEnded(confirmIn(event)),
   );
 
   // KV-304. Whether a check-in reached each viewer it is sent to, for the line under it on

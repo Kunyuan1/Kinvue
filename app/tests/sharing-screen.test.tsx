@@ -92,6 +92,8 @@ function stand() {
     recoveryCard: vi.fn<() => Promise<CardNow>>(() => Promise.resolve({ step: 'not-set-up' })),
     makeRecoveryCard: vi.fn<() => Promise<CardResult>>(),
     cancelRecoveryCard: vi.fn<() => Promise<CardResult>>(),
+    useRecoveryCard: vi.fn<() => Promise<void>>(() => Promise.resolve()),
+    clearEnded: vi.fn<() => Promise<ForgetResult>>(() => Promise.resolve({ ok: true })),
     forgetViewer: vi.fn<(shareId: string) => Promise<ForgetResult>>(() => Promise.resolve({ ok: true })),
   }
 }
@@ -984,11 +986,11 @@ describe('the recovery card (KV-340)', () => {
     expect(screen.queryByRole('region', { name: 'A recovery card was used' })).toBeNull()
   const button = (name: string | RegExp): HTMLElement => screen.getByRole('button', { name })
 
-  it('is not mentioned until there is a relay to ask', async () => {
+  it('is not said to be there or not until there is a relay to ask', async () => {
     shown()
     await settle()
     expect(api.recoveryCard).toHaveBeenCalledTimes(1)
-    expect(document.body.textContent).not.toMatch(/recovery card/i)
+    expect(screen.queryByRole('heading', { name: 'Recovery card' })).toBeNull()
   })
 
   it.each([
@@ -1169,7 +1171,7 @@ describe('the recovery card (KV-340)', () => {
     act(() => void vi.advanceTimersByTime(60_000))
     await settle()
     noTop()
-    expect(document.body.textContent).toContain('A recovery card ended sharing with everyone.')
+    expect(document.body.textContent).toContain('A recovery card ended sharing with everyone')
   })
 
   it('finds one used on a dashboard left open, within the hour', async () => {
@@ -1196,7 +1198,129 @@ describe('the recovery card (KV-340)', () => {
     api.recoveryCard.mockResolvedValue({ step: 'ended' })
     shown()
     await settle()
-    expect(document.body.textContent).toContain('A recovery card ended sharing with everyone.')
-    expect(screen.queryByRole('button', { name: /card/i })).toBeNull()
+    expect(document.body.textContent).toContain('A recovery card ended sharing with everyone')
+    expect(screen.queryByRole('button', { name: /(make|new|finish).*card/i })).toBeNull()
+  })
+})
+
+describe('once a recovery card has ended every share (KV-342)', () => {
+  const OVER: SharingStatus = { step: 'ended', address: RELAY }
+  const listed = (...names: string[]): AccessNow => ({
+    known: true,
+    offers: [],
+    viewers: names.map((name) => ({
+      shareId: `s-${name}`,
+      personId: PAT.id,
+      name,
+      painNote: false,
+      approvedAt: '2026-12-01T09:00:00.000Z',
+      ending: false,
+    })),
+  })
+  const clear = (): HTMLElement | null => screen.queryByRole('button', { name: 'Clear this list…' })
+  const token = (): HTMLElement | null => screen.queryByLabelText(/token/i)
+
+  beforeEach(() => {
+    api.sharingStatus.mockResolvedValue(OVER)
+    api.recoveryCard.mockResolvedValue({ step: 'ended' })
+    api.sharingAccess.mockResolvedValue(listed('Ana', 'Ben'))
+  })
+
+  it('says who had access, not has, and offers no enrolment until the list is cleared', async () => {
+    shown()
+    await settle()
+    screen.getByText(/says a recovery card ended sharing with everyone/)
+    screen.getByRole('heading', { name: 'Who had access' })
+    screen.getByText("Ana: Pat's check-ins")
+    expect(screen.queryByText(/who has access/i)).toBeNull()
+    expect(screen.queryByRole('button', { name: /remove/i })).toBeNull()
+    expect(api.sharingFetched).not.toHaveBeenCalled()
+    expect(token()).toBeNull()
+
+    api.sharingAccess.mockResolvedValue(listed())
+    fireEvent.click(clear()!)
+    await settle()
+    expect(api.clearEnded).toHaveBeenCalledTimes(1)
+    screen.getByText('The list is cleared.')
+    expect(clear()).toBeNull()
+    expect(document.activeElement?.textContent).toBe('Who had access')
+    expect(token()).not.toBeNull()
+  })
+
+  it('says main’s words when it was not cleared, and that main could not be reached', async () => {
+    shown()
+    await settle()
+    api.clearEnded.mockResolvedValueOnce({ ok: false, words: 'The list was not cleared: it was not confirmed.' })
+    fireEvent.click(clear()!)
+    await settle()
+    screen.getByText('The list was not cleared: it was not confirmed.')
+    api.clearEnded.mockRejectedValueOnce(new Error('gone'))
+    fireEvent.click(clear()!)
+    await settle()
+    screen.getByText(UNREACHABLE)
+    screen.getByText("Ben: Pat's check-ins")
+  })
+
+  it('says why when who had access cannot be told, offering neither to clear nor to enrol', async () => {
+    api.sharingAccess.mockResolvedValue({ known: false, words: 'The list will not open.' })
+    shown()
+    await settle()
+    screen.getByText('The list will not open.')
+    expect(clear()).toBeNull()
+    expect(token()).toBeNull()
+  })
+
+  it('stops saying who has access on a dashboard left open past the 72 hours', async () => {
+    vi.useFakeTimers()
+    api.sharingStatus.mockResolvedValueOnce(READY)
+    api.recoveryCard.mockReset()
+    api.recoveryCard.mockResolvedValueOnce({ step: 'used', at: 1, endsAt: Date.now() + 60_000 })
+    api.recoveryCard.mockResolvedValue({ step: 'ended' })
+    shown()
+    await settle()
+    expect(screen.queryByRole('heading', { name: 'Who had access' })).toBeNull()
+    act(() => void vi.advanceTimersByTime(60_000))
+    await settle()
+    screen.getByRole('heading', { name: 'Who had access' })
+    // Once, not over and over.
+    expect(api.sharingStatus).toHaveBeenCalledTimes(2)
+  })
+})
+
+describe('using a recovery card from this computer (KV-342)', () => {
+  const use = (): HTMLElement => screen.getByRole('button', { name: 'Use a recovery card…' })
+
+  it.each([
+    { step: 'no-relay' },
+    { step: 'unreachable', address: RELAY, words: 'No answer.' },
+    { step: 'will-not-open', words: 'The list will not open.' },
+    { step: 'ended', address: RELAY },
+    READY,
+  ] as SharingStatus[])('is offered wherever sharing stands here: %o', async (status) => {
+    api.sharingStatus.mockResolvedValue(status)
+    shown()
+    await settle()
+    fireEvent.click(use())
+    await settle()
+    expect(api.useRecoveryCard).toHaveBeenCalledTimes(1)
+  })
+
+  it('is offered though where sharing stands could not be asked', async () => {
+    api.sharingStatus.mockRejectedValue(new Error('gone'))
+    shown()
+    await settle()
+    use()
+  })
+
+  it('says so when its window would not open, and can be pressed again', async () => {
+    api.useRecoveryCard.mockRejectedValueOnce(new Error('no window'))
+    shown()
+    await settle()
+    fireEvent.click(use())
+    await settle()
+    screen.getByText(/could not be opened, so nothing has changed/)
+    fireEvent.click(use())
+    await settle()
+    expect(screen.queryByText(/could not be opened/)).toBeNull()
   })
 })

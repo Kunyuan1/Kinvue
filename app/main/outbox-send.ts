@@ -20,7 +20,7 @@ import {
   type OutboxStore,
   type Stream,
 } from './outbox'
-import type { RelayAnswer, RelayClient } from './relay-client'
+import { endedByCard, type RelayAnswer, type RelayClient } from './relay-client'
 
 /**
  * Sending the outbox (KV-304, #41's second half): each viewer's entries sealed to them and
@@ -176,6 +176,7 @@ const LOGGED: Record<Exclude<StuckWhy, 'refused'>, string> = {
   full: 'their mailbox at the relay is full.',
   behind: 'the relay says they hold less than it said before, as a relay restored from an older backup would.',
   ahead: 'the relay says they hold more than this computer gave them.',
+  ended: 'the relay says a recovery card ended every share.',
 }
 
 /**
@@ -204,6 +205,12 @@ export async function sendOnce(steps: SendSteps): Promise<Sent> {
 
   const answer = await client.deliveries()
   if (answer === null) return { kind: 'unreachable' }
+  if (endedByCard(answer)) {
+    // It answered, and nothing will be taken however often it is asked (KV-342).
+    for (const { v } of toSend) steps.failed(stuckOn(v, LOGGED.ended))
+    const waiting = toSend.reduce((n, { before }) => n + before.entries.length, 0)
+    return { kind: 'sent', posted: 0, waiting, stuck: toSend.map(({ v }) => ({ shareId: v.shareId, why: 'ended' })) }
+  }
   const standings = standingsIn(answer)
   if (standings === null) {
     steps.failed(new Error(`The relay's answer about deliveries was not read (status ${String(answer.status)}).`))

@@ -4,6 +4,7 @@ import { keyMissing, type KeyStatus } from '../../shared/api-key'
 import ForgetKey from './ForgetKey'
 import KeyField from './KeyField'
 import NameField from './NameField'
+import UseCard from './UseCard'
 import type { PersonShown } from '../../shared/people'
 import { useFocusWhenShown } from './person'
 
@@ -261,6 +262,7 @@ export default function SetupScreen({
       <p aria-live="polite" className="mt-4 min-h-5 text-sm text-(--color-muted)">
         {said}
       </p>
+      <UseCard heading="h2" button={BUTTON} />
     </main>
   )
 }

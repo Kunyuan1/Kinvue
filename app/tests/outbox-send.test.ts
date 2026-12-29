@@ -10,6 +10,7 @@ import {
   MAX_ENVELOPES_PER_POST,
   MAX_POST_BYTES_AT_MIN_UPLINK,
   type Posted,
+  REFUSED,
 } from '@kinvue/core/sync/protocol'
 import { DEVICE } from '@kinvue/core/sync/vectors'
 import type { TrustCipher } from '../main/cipher'
@@ -114,7 +115,7 @@ function relay() {
   const r = {
     boxes: new Map<string, Mailbox>(),
     /** Null: no answer to deliveries. A number: that status instead of the list. */
-    deliveries: 'list' as 'list' | null | number,
+    deliveries: 'list' as 'list' | null | number | 'ended',
     /** Null: no answer to a post, though it was taken (`lostAnswers`) or not. */
     postAnswer: 'ok' as 'ok' | null | number,
     lostAnswers: false,
@@ -133,6 +134,7 @@ function relay() {
     address: 'https://relay.example',
     deliveries: (): Promise<RelayAnswer | null> => {
       if (r.deliveries === null) return Promise.resolve(null)
+      if (r.deliveries === 'ended') return Promise.resolve({ status: 410, body: { error: REFUSED.retired } })
       if (typeof r.deliveries === 'number') return Promise.resolve({ status: r.deliveries, body: null })
       const viewers = [...r.boxes].map(([key, box]) => ({
         viewer: key,
@@ -428,6 +430,26 @@ describe('sendOnce: what is posted (KV-304)', () => {
     })
     expect(r.posts.flat().map((e) => e.viewer)).toEqual([ben.viewer.key])
     expect(s.failures).toEqual(['Check-ins for Ana were not sent: the relay does not hold them as a viewer.'])
+  })
+
+  it('posts nothing once a recovery card ended every share, and says why for each, not that it is unreachable (KV-342)', async () => {
+    const box = await outbox()
+    const both = [viewer(1), viewer(2)]
+    for (const v of both) await box.give({ shareId: v.shareId, key: v.viewer.key }, items('a'))
+    const { r, client } = relay()
+    r.deliveries = 'ended'
+    const s = steps(box, both, client)
+    expect(await sendOnce(s)).toEqual({
+      kind: 'sent',
+      posted: 0,
+      waiting: 2,
+      stuck: both.map(({ shareId }) => ({ shareId, why: 'ended' })),
+    })
+    expect(r.posts).toEqual([])
+    expect(s.failures).toHaveLength(2)
+    // Any other 410 is no such word.
+    r.deliveries = 410
+    expect(await sendOnce(s)).toEqual({ kind: 'unreachable' })
   })
 
   it('says a full mailbox, or another refusal, for that viewer alone', async () => {

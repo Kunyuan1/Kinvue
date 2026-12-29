@@ -3,6 +3,7 @@ import { MAX_NAME_LENGTH, normalName } from '@kinvue/core/session/people'
 import { shareSetStart } from '@kinvue/core/share'
 import type { PersonShown } from '../../shared/people'
 import { type AskedCard, RecoveryCard } from './RecoveryCard'
+import UseCard from './UseCard'
 import { clock, FetchedBy, FetchedNote, readAccess, removedWords, UNREACHABLE, useFetched } from './access'
 import {
   type AccessNow,
@@ -44,6 +45,10 @@ const STATUS: { [K in SharingStatus['step']]: (s: Extract<SharingStatus, { step:
     'not-enrolled': (s) =>
       `The relay at ${s.address} does not know this computer yet. Enter the one-time token from ` +
       'whoever runs it.',
+    ended: (s) =>
+      `The relay at ${s.address} says a recovery card ended sharing with everyone. Nothing more ` +
+      'is sent from this computer. To share again, enrol it with a new one-time token from ' +
+      'whoever runs the relay, and pair each phone again.',
     ready: (s) => `Sharing goes through your household's relay at ${s.address}.`,
   }
 
@@ -139,6 +144,12 @@ export default function SharingSettings({
     void load()
     askCard()
   }
+  // The card is asked about on its own, as its 72 hours run out: what is drawn from before then
+  // would go on saying who has access (KV-342).
+  const over = card.card?.step === 'ended'
+  useEffect(() => {
+    if (over) void load()
+  }, [over, load])
 
   useEffect(() => {
     void load()
@@ -208,13 +219,18 @@ export default function SharingSettings({
               />
             </>
           )}
+          {status.step === 'ended' && <HadAccess access={access} people={people} onChanged={onChanged} />}
           {status.step !== 'ready' &&
             status.step !== 'unreachable' &&
+            status.step !== 'ended' &&
             access?.known === true &&
             access.viewers.length > 0 && (
               <Access access={access} people={people} onChanged={onChanged} />
             )}
-          {status.step === 'not-enrolled' && (
+          {(status.step === 'not-enrolled' ||
+            // Once the list is cleared: a new enrolment starts with nobody, and main refuses one
+            // while anyone from before is still listed.
+            (status.step === 'ended' && access?.known === true && access.viewers.length === 0)) && (
             <SetUpField
               label="Enrolment token"
               hint="It is used once, to introduce this computer to the relay."
@@ -238,6 +254,7 @@ export default function SharingSettings({
           <RecoveryCard asked={card} />
         </>
       )}
+      <UseCard heading="h3" button={BUTTON} />
     </section>
   )
 }
@@ -438,6 +455,83 @@ function Access({
           ))}
         </>
       )}
+    </div>
+  )
+}
+
+/**
+ * Who had access when a recovery card ended every share (KV-342), and clearing it. Kept until the
+ * person says so, in main's window: it is the relay's word that sharing ended, and this list is
+ * the only record of whose phones may still hold check-ins.
+ */
+function HadAccess({
+  access,
+  people,
+  onChanged,
+}: {
+  access: AccessNow | null
+  people: PersonShown[]
+  onChanged: () => void
+}) {
+  const [busy, setBusy] = useState(false)
+  const [said, setSaid] = useState<string | null>(null)
+  const heading = useRef<HTMLHeadingElement>(null)
+  if (access === null) return null
+  if (!access.known) return <p className="mt-3 text-(--color-elevated)">{access.words}</p>
+
+  const clear = async (): Promise<void> => {
+    setBusy(true)
+    setSaid(null)
+    try {
+      const result = await window.kinvue.clearEnded()
+      setSaid(result.ok ? 'The list is cleared.' : result.words)
+    } catch (e) {
+      console.error('Could not ask to clear who had access.', e)
+      setSaid(UNREACHABLE)
+    } finally {
+      setBusy(false)
+      onChanged()
+      // The button pressed may go with the list: the focus is given to the heading, not lost.
+      heading.current?.focus()
+    }
+  }
+
+  return (
+    <div className="mt-4">
+      <h3 ref={heading} tabIndex={-1} className="font-semibold">
+        Who had access
+      </h3>
+      {access.viewers.length === 0 ? (
+        <p className="mt-2 text-(--color-muted)">Nobody is on the list now.</p>
+      ) : (
+        <>
+          <ul className="mt-2 space-y-2">
+            {access.viewers.map((v) => {
+              const person = people.find((p) => p.id === v.personId)
+              return (
+                <li key={v.shareId}>
+                  {v.name}: {person === undefined ? "someone's" : whose(person)} check-ins
+                </li>
+              )
+            })}
+          </ul>
+          <p className="mt-2 text-(--color-muted)">
+            Each phone deletes the check-ins it has when it next connects. One that never connects
+            again keeps them. Clear this list before enrolling this computer again.
+          </p>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => void clear()}
+            className={`mt-3 ${BUTTON}`}
+          >
+            Clear this list&hellip;
+          </button>
+        </>
+      )}
+      <p aria-live="polite" className="mt-2 min-h-5">
+        {said}
+      </p>
     </div>
   )
 }

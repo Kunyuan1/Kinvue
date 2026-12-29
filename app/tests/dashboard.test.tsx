@@ -2487,6 +2487,19 @@ describe('whose check-ins: the person, named, and the demo apart (KV-18)', () =>
     expect(await screen.findByRole('heading', { level: 1, name: 'Before the first reading' })).toBeTruthy()
   })
 
+  // KV-342: the card is for the day the computer that was set up is gone.
+  it('offers to use a recovery card on a computer never set up', async () => {
+    listPeople.mockResolvedValue({ people: [], demo: false, checkedIn: false })
+    listSessions.mockResolvedValue([])
+    const useRecoveryCard = vi.fn(() => Promise.resolve())
+    Object.assign(window.kinvue, { addPerson: vi.fn(), renamePerson: vi.fn(), useRecoveryCard })
+    render(<App />)
+    await screen.findByRole('heading', { level: 1, name: 'Before the first reading' })
+    screen.getByRole('heading', { level: 2, name: 'Use a recovery card' })
+    fireEvent.click(screen.getByRole('button', { name: 'Use a recovery card…' }))
+    await vi.waitFor(() => expect(useRecoveryCard).toHaveBeenCalledTimes(1))
+  })
+
   it('adds the first person on a computer with nobody yet', async () => {
     listPeople.mockResolvedValue({ people: [], demo: false, checkedIn: false })
     listSessions.mockResolvedValue([])

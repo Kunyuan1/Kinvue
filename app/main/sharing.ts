@@ -36,6 +36,7 @@ import type { RelayAddressStatus, RelayAddressStore } from './relay-address'
 import {
   addressProblem,
   type CancelledCard,
+  endedByCard,
   enrolledBy,
   enrolWords,
   errorOf,
@@ -197,6 +198,12 @@ export interface Sharing {
    */
   forget(asked: unknown, confirm: Confirm): Promise<ForgetResult>
   /**
+   * Takes everyone off the list, once the relay says again that a recovery card ended every share
+   * and `confirm` says yes (KV-342). The person's to do, not the relay's word's: a relay that lied
+   * could otherwise have the list of who holds their check-ins gone.
+   */
+  clearEnded(confirm: Confirm): Promise<ForgetResult>
+  /**
    * Where the recovery card stands, asked of the relay (KV-340). Not queued, as `fetched` is
    * not; asked again while it is being asked, it is the same answer.
    */
@@ -292,6 +299,14 @@ const RELAY_HELD =
   'The relay cannot be changed while anyone has access from this computer, or is being ' +
   'removed: they are viewers at the relay it has now. Remove them first, under Who has access.'
 
+const NOT_ENDED =
+  'The relay does not say that a recovery card ended sharing, so the list was not cleared. ' +
+  'Remove people one at a time, under Who has access.'
+
+const LIST_HELD =
+  'Clear the list of who had access first. A new enrolment starts with nobody, and everyone on ' +
+  'the list would still be shown as having access.'
+
 /** The relay not asked, not answering, or not saying it: never told as nobody fetching. */
 const FETCHED_UNKNOWN =
   "The relay could not say just now when each phone last fetched check-ins, so it is not " +
@@ -373,10 +388,6 @@ const CARD_CANCEL: Record<CancelledCard['outcome'], string> = {
   refused: 'The relay refused, so nothing was cancelled and sharing still ends.',
 }
 
-/** Whether the relay says a card ended every share, and this computer's place with them. */
-const cardEnded = (answer: RelayAnswer | null): boolean =>
-  answer?.status === 410 && errorOf(answer.body) === REFUSED.retired
-
 /** The relay's answer about the card, as the page is told it: never the card's key. */
 function cardNowOf(answer: RelayAnswer | null, unfinished: number | null): CardNow {
   const standing = cardStandingOf(answer)
@@ -385,7 +396,7 @@ function cardNowOf(answer: RelayAnswer | null, unfinished: number | null): CardN
     if (use !== null) return { step: 'used', at: use.at, endsAt: use.endsAt }
     return { step: card === null ? 'none' : 'made', unfinished }
   }
-  if (cardEnded(answer)) return { step: 'ended' }
+  if (endedByCard(answer)) return { step: 'ended' }
   if (answer?.status === 401 && errorOf(answer.body) === REFUSED.notEnrolled) return { step: 'not-set-up' }
   return { step: 'unknown', words: CARD_UNKNOWN }
 }
@@ -624,6 +635,9 @@ export function createSharing(options: SharingOptions): Sharing {
   const anyoneKept = (): boolean =>
     (viewers.list()?.length ?? 0) + (viewers.pending()?.length ?? 0) > 0
 
+  /** Whether the relay last said, to a `status`, that a recovery card ended every share (KV-342). */
+  let sharingOver = false
+
   /** Whether a pairing is open at the relay: waiting, joined, or showing a code. */
   const pairingOpen = (): boolean => {
     const step = current?.pairing.state().step
@@ -789,7 +803,7 @@ export function createSharing(options: SharingOptions): Sharing {
   const cardStanding = async (client: RelayClient): Promise<CardStanding | string> => {
     const said = await client.card()
     const standing = cardStandingOf(said)
-    if (standing === null && !cardEnded(said)) return CARD_UNKNOWN
+    if (standing === null && !endedByCard(said)) return CARD_UNKNOWN
     cardTurned()
     const use = standing?.use ?? null
     cardUsed = use === null ? null : { step: 'used', at: use.at, endsAt: use.endsAt }
@@ -829,10 +843,12 @@ export function createSharing(options: SharingOptions): Sharing {
     // holds (review of #291): two reads would double the wait, and could disagree.
     const answer = await client.deliveries()
     const enrolled = enrolledBy(answer)
+    if (enrolled !== null) sharingOver = endedByCard(answer)
     if (enrolled === null) {
       const words = enrolWords('unreachable', client.address, null)
       return { step: 'unreachable', address: here.address, words }
     }
+    if (sharingOver) return { step: 'ended', address: here.address }
     if (!enrolled) return { step: 'not-enrolled', address: here.address }
     const at = now()
     await settle(answer, client)
@@ -934,6 +950,7 @@ export function createSharing(options: SharingOptions): Sharing {
           if (!same) {
             cardTurned()
             cardUsed = null
+            sharingOver = false
             letGo()
           }
         } catch (err) {
@@ -949,6 +966,8 @@ export function createSharing(options: SharingOptions): Sharing {
         if (!here.ready) {
           return { ok: false, words: 'words' in here.status ? here.status.words : NOT_READY }
         }
+        // Only those listed: one never confirmed is dropped once the relay is asked again.
+        if (sharingOver && (viewers.list()?.length ?? 0) > 0) return { ok: false, words: LIST_HELD }
         const enrolment = await clientFor(here.address, here.signer).enrol(token)
         if (enrolment.outcome !== 'enrolled') return { ok: false, words: enrolment.words }
         return { ok: true, status: await status() }
@@ -971,8 +990,9 @@ export function createSharing(options: SharingOptions): Sharing {
             approvedAt,
             ending: ending !== null,
           })),
-          // Nobody listed, nothing to show anyone: the file is not read.
-          offers: list.length === 0 ? [] : await offers(list),
+          // Nobody listed, nothing to show anyone: the file is not read. Nor is a list of who can
+          // see their check-ins shown to anyone once nobody can (KV-342).
+          offers: list.length === 0 || sharingOver ? [] : await offers(list),
         }
       })(),
 
@@ -1143,6 +1163,27 @@ export function createSharing(options: SharingOptions): Sharing {
           return { ok: true }
         })
       }),
+
+    clearEnded: (confirm) =>
+      exclusive(() =>
+        inWords(async (): Promise<ForgetResult> => {
+          const client = await relayToAsk('page')
+          if (client === null) return { ok: false, words: CARD_NO_RELAY }
+          // Asked now, not remembered: this computer may have been enrolled again since.
+          if (!endedByCard(await client.deliveries())) return { ok: false, words: NOT_ENDED }
+          const v = await viewers.load()
+          const list = viewers.list()
+          if (list === null) throw new Error(viewersWords(v))
+          const answer = await confirm({
+            kind: 'clear',
+            viewers: list.map(({ name }) => name),
+            address: client.address,
+          })
+          if (answer !== 'yes') return { ok: false, words: refused('clear', answer) }
+          await viewers.clear()
+          return { ok: true }
+        }),
+      ),
 
     card: () => {
       if (askingCard !== null) return askingCard

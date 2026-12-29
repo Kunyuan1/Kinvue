@@ -141,9 +141,10 @@ export function createOutboxFiller(steps: FillSteps): { fill(): Promise<void> } 
 
 /**
  * `store`, telling `changed` after each change that decides who is sent to: a viewer
- * confirmed, being removed, or taken off the list. Sharing (`sharing.ts`) makes those
- * changes on the screen's calls and while settling against the relay, so the outbox hears
- * of each wherever it was made, not only from the handlers that happen to make it.
+ * confirmed, being removed, or taken off the list, alone or with everyone. Sharing
+ * (`sharing.ts`) makes those changes on the screen's calls and while settling against the
+ * relay, so the outbox hears of each wherever it was made, not only from the handlers that
+ * happen to make it.
  */
 export function tellingOnChange(store: ViewerStore, changed: () => void): ViewerStore {
   const then =
@@ -153,5 +154,11 @@ export function tellingOnChange(store: ViewerStore, changed: () => void): Viewer
       changed()
       return made
     }
-  return { ...store, confirm: then(store.confirm), end: then(store.end), forget: then(store.forget) }
+  return {
+    ...store,
+    confirm: then(store.confirm),
+    end: then(store.end),
+    forget: then(store.forget),
+    clear: then(store.clear),
+  }
 }

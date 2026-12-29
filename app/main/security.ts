@@ -75,9 +75,10 @@ export interface Navigates {
  * navigation too, and so is a subframe's: `will-navigate` is the main frame's alone, and a
  * subframe is the cheapest way to reach another page without disturbing it (review of #169).
  *
- * Nothing here goes anywhere on purpose. One window is pressed to on purpose: the recovery
- * card's two buttons are links, read by `card-window.ts` at `will-frame-navigate` and refused
- * there as well (KV-340). Any other refusal is something going wrong.
+ * Nothing here goes anywhere on purpose. Two windows are pressed to on purpose, and read their
+ * buttons at `will-frame-navigate`, refusing each there as well: the recovery card's, whose
+ * buttons are links (`card-window.ts`, KV-340), and the one it is used in, whose are forms
+ * (`use-card-window.ts`, KV-342). Any other refusal is something going wrong.
  */
 export function keepToPage(contents: Navigates, page: AppPage): void {
   const refuse = (details: Navigation): void => {

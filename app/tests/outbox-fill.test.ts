@@ -363,6 +363,7 @@ describe('tellingOnChange: the outbox hears of every change to who is sent to', 
     drop: vi.fn(() => Promise.resolve()),
     end: vi.fn(() => Promise.resolve(viewer(1))),
     forget: vi.fn(() => Promise.reject(new Error('not being removed'))),
+    clear: vi.fn(() => Promise.resolve()),
   })
 
   it('after a confirmation or a removal, once made, and not for a change refused', async () => {
@@ -372,15 +373,17 @@ describe('tellingOnChange: the outbox hears of every change to who is sent to', 
     expect(changed).toHaveBeenCalledTimes(1)
     await told.end('share-1')
     expect(changed).toHaveBeenCalledTimes(2)
+    await told.clear()
+    expect(changed).toHaveBeenCalledTimes(3)
     await expect(told.forget('share-1')).rejects.toThrow('not being removed')
-    expect(changed).toHaveBeenCalledTimes(2)
+    expect(changed).toHaveBeenCalledTimes(3)
   })
 
   it('wraps every method of the store that changes who is sent to, and a new method fails until it is sorted (review of #303)', async () => {
     // Every method `createViewerStore` returns, each said to change who is sent to or what
     // they get, or not. A method added later — a pain-note toggle, say — is in neither list,
     // and fails here until someone decides whether the outbox must hear of it.
-    const CHANGES = ['confirm', 'end', 'forget']
+    const CHANGES = ['confirm', 'end', 'forget', 'clear']
     const NOT = ['load', 'status', 'list', 'pending', 'add', 'drop']
     const dir = await mkdtemp(join(tmpdir(), 'kinvue-outbox-fill-'))
     dirs.push(dir)

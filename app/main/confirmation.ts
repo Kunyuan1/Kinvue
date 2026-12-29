@@ -17,7 +17,10 @@
  * the page rather than at the device. Keeping sharing is its default, as refusing is.
  *
  * **The recovery card is asked too** (KV-340): a page that could replace one, or cancel one in
- * use, on its own could make the card in the person's hand void.
+ * use, on its own could make the card in the person's hand void. **So is clearing the list** of
+ * who had access once one has ended sharing (KV-342): it is the only record of whose phones may
+ * still hold check-ins. Using a card is confirmed in the window it is typed into instead, which
+ * is main's own.
  *
  * **Refusing is the default.** The dialog can open while the person is typing on the page;
  * an Enter meant for the page then refuses rather than agrees, and the same for Escape.
@@ -63,6 +66,11 @@ export type Confirmation =
    * if it opens; `since`, the day the removal was confirmed, already named.
    */
   | { kind: 'forget'; viewer: string; relay: string | null; since: string }
+  /**
+   * Everyone on the list, about to be taken off it: the relay at `address` says a recovery card
+   * ended every share (KV-342). `viewers`, their names, from main's own list.
+   */
+  | { kind: 'clear'; viewers: string[]; address: string }
   /**
    * A recovery card about to be made (KV-340), for the relay at `address`. `replacing`: there is
    * one already, which stops working.
@@ -151,6 +159,18 @@ const dialog = (
   answers: buttons.map(([, answer]) => answer),
 })
 
+/** The most names a dialog spells out: a longer list could push its buttons off the screen. */
+const NAMES_SAID = 8
+
+/** Names in a sentence, the first few and then how many more. */
+function namesIn(names: readonly string[]): string {
+  const said = names.slice(0, NAMES_SAID)
+  const more = names.length - said.length
+  const all = more === 0 ? said : [...said, more === 1 ? '1 more person' : `${String(more)} more people`]
+  if (all.length === 0) return 'nobody whose access was confirmed'
+  return all.length === 1 ? (all[0] ?? '') : `${all.slice(0, -1).join(', ')} and ${all.at(-1) ?? ''}`
+}
+
 /** The dialog for `asked`. The refusal is first, so it is the default. */
 export function confirmationDialog(asked: Confirmation): ConfirmationDialog {
   switch (asked.kind) {
@@ -219,6 +239,20 @@ export function confirmationDialog(asked: Confirmation): ConfirmationDialog {
         ],
       )
     }
+    case 'clear':
+      return dialog(
+        'Clear the list of who had access?',
+        `The relay at ${asked.address} says a recovery card ended sharing with everyone. On this ` +
+          `computer's list: ${namesIn(asked.viewers)}.\n\n` +
+          'Clearing it deletes their names here, and what was still waiting to be sent to them. ' +
+          'It changes nothing on their phones, and the check-ins on this computer stay.\n\n' +
+          'To share with anyone again, this computer is enrolled again and their phone paired ' +
+          'again.',
+        [
+          ['No, keep the list', 'no'],
+          ['Clear the list', 'yes'],
+        ],
+      )
     case 'card':
       return dialog(
         asked.replacing ? 'Make a new recovery card, in place of the one there is?' : 'Make a recovery card?',
@@ -276,6 +310,7 @@ const WHAT: Record<Confirmation['kind'], string> = {
   viewer: 'Nobody was given access',
   removal: 'Nobody was removed',
   forget: 'Nobody was taken off the list',
+  clear: 'The list was not cleared',
   card: 'No card was made',
   'card-cancel': 'Nothing was cancelled, so sharing still ends',
   key: 'The key was not kept',

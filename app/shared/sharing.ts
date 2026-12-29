@@ -20,6 +20,12 @@ export type SharingStatus =
   | { step: 'unreachable'; address: string; words: string }
   /** An address kept, and the relay does not know this computer: the token is next. */
   | { step: 'not-enrolled'; address: string }
+  /**
+   * The relay says a recovery card ended every share, and this computer's enrolment with them
+   * (KV-342). Whoever is on the list had access. It is the relay's word, so the list is the
+   * person's to clear, and is not taken from them.
+   */
+  | { step: 'ended'; address: string }
   /** Enrolled: a pairing can be opened. */
   | { step: 'ready'; address: string }
 
@@ -105,7 +111,8 @@ export function offerLine(whose: string, { last, next, due }: OfferShown): strin
         `${dayOf({ capturedAt: last })}. It is shown again ${again}.`
 }
 
-const WINDOW_DAYS = DELIVERY_RETENTION_MS / (24 * 60 * 60 * 1000)
+/** How many days of a phone's fetches the relay keeps. */
+export const FETCHED_WINDOW_DAYS = DELIVERY_RETENTION_MS / (24 * 60 * 60 * 1000)
 
 const dayAt = (at: number): string =>
   new Date(at).toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' })
@@ -123,7 +130,7 @@ export function fetchedLine(name: string, { times }: Pick<FetchedShown, 'times'>
   }
   const last = times.at(-1)
   return last === undefined
-    ? `The relay has no record of ${name}'s phone fetching check-ins in the last ${String(WINDOW_DAYS)} days.`
+    ? `The relay has no record of ${name}'s phone fetching check-ins in the last ${String(FETCHED_WINDOW_DAYS)} days.`
     : `${name}'s phone last fetched check-ins on ${dayAt(last)} at ${timeAt(last)}.`
 }
 
@@ -145,7 +152,7 @@ export function fetchedDays(times: readonly number[]): string[] {
 
 /** What the list of a viewer's times is called, and how many are in it. */
 export const fetchedTitle = (name: string, times: readonly number[]): string =>
-  `Each time ${name}'s phone fetched check-ins in the last ${String(WINDOW_DAYS)} days (${String(times.length)})`
+  `Each time ${name}'s phone fetched check-ins in the last ${String(FETCHED_WINDOW_DAYS)} days (${String(times.length)})`
 
 export const FETCHED_CUT =
   `The relay keeps only the latest ${String(MAX_DELIVERIES_KEPT_PER_VIEWER)} times, so there ` +
@@ -295,9 +302,9 @@ export type DeliveryState = 'collected' | 'sent' | 'waiting' | 'not-sendable' | 
  * Why the relay is not posted to for one viewer (review of #305): it does not hold them
  * (422, or missing from its deliveries), their mailbox is full (507), it says they hold less
  * than before (a relay restored from an older backup, T21) or more than this device gave,
- * or it refused the post for another reason.
+ * a recovery card ended every share (KV-342), or it refused the post for another reason.
  */
-export type StuckWhy = 'not-held' | 'full' | 'behind' | 'ahead' | 'refused'
+export type StuckWhy = 'not-held' | 'full' | 'behind' | 'ahead' | 'ended' | 'refused'
 
 /**
  * Whether a check-in reached each viewer it is sent to, as the dashboard shows it under the
@@ -330,6 +337,8 @@ function stuckWords(name: string, why: StuckWhy | undefined): string {
       return `Not sent to ${name}: the relay says their phone has more than this computer ever sent it, so nothing more is sent there.`
     case 'full':
       return `Not sent to ${name}: their mailbox at the relay is full. It empties as their phone collects, and this computer tries again on its own.`
+    case 'ended':
+      return `Not sent to ${name}: the relay says a recovery card ended sharing with everyone.`
     case 'refused':
     case undefined:
       return `Not sent to ${name}: the relay refused it. This computer tries again on its own.`

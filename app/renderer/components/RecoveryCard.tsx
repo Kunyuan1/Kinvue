@@ -105,8 +105,8 @@ const resultOf = (call: Promise<CardResult>): Promise<CardResult> =>
   })
 
 const ENDED =
-  'A recovery card ended sharing with everyone. Nothing more is sent from this computer. To ' +
-  'share again, enrol it with a new token and pair each phone again.'
+  'A recovery card ended sharing with everyone, and no longer does anything. Once this computer ' +
+  'is enrolled with a new token, another can be made.'
 
 /** The way to cancel a card that was used, and what that means. */
 function CancelUse({

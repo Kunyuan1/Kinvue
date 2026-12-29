@@ -216,6 +216,12 @@ export interface ViewerStore {
    * without the relay having been asked first.
    */
   forget(shareId: string): Promise<void>
+  /**
+   * Takes everyone off the list, confirmed, pending and being removed, in one write: once a
+   * recovery card has ended every share (KV-342), and the person has said to. Throws, writing
+   * nothing, while the list cannot be told.
+   */
+  clear(): Promise<void>
 }
 
 /**
@@ -561,6 +567,11 @@ export function createViewerStore(
         if (was === undefined) return
         if (was.ending === null) throw new Error('That viewer is not being removed: the relay is asked first.')
         await write(before.filter((v) => v !== was))
+      }),
+
+    clear: () =>
+      exclusive(async () => {
+        if ((await changeable()).length > 0) await write([])
       }),
   }
 }

@@ -34,9 +34,10 @@ const REMOVAL: Confirmation = { kind: 'removal', person: 'Pat', viewer: 'Ana' }
 const CARD: Confirmation = { kind: 'card', address: 'https://relay.example', replacing: false }
 const CANCEL: Confirmation = { kind: 'card-cancel', used: '29 December 2026 at 09:00', ends: '1 January 2027 at 09:00' }
 const FORGET: Confirmation = { kind: 'forget', viewer: 'Ana', relay: 'https://relay.example', since: '13 December 2026' }
+const CLEAR: Confirmation = { kind: 'clear', viewers: ['Ana', 'Ben'], address: 'https://relay.example' }
 
 describe('the dialog', () => {
-  it.each([RELAY, VIEWER, KEY, REMOVAL, FORGET, CARD, CANCEL])('refuses by default, by Enter and by Escape alike: %o', (asked) => {
+  it.each([RELAY, VIEWER, KEY, REMOVAL, FORGET, CLEAR, CARD, CANCEL])('refuses by default, by Enter and by Escape alike: %o', (asked) => {
     const { box, answers } = confirmationDialog(asked)
     expect(box.defaultId).toBe(0)
     expect(box.cancelId).toBe(0)
@@ -80,6 +81,20 @@ describe('the dialog', () => {
     expect(box.detail).toContain('Do this only if the relay is gone for good')
     expect(confirmationDialog({ ...FORGET, relay: null } as Confirmation).box.detail).toMatch(/^The relay has not ended/)
     expect(notConfirmed('forget', 'timed-out')).toMatch(/^Nobody was taken off the list: /)
+  })
+
+  it('names who had access before the list of them is cleared, the first few of many (KV-342)', () => {
+    const { box } = confirmationDialog(CLEAR)
+    expect(box.detail).toContain('The relay at https://relay.example says a recovery card ended sharing with everyone.')
+    expect(box.detail).toContain("On this computer's list: Ana and Ben.")
+    expect(box.detail).toContain('changes nothing on their phones')
+    const many = (n: number): string =>
+      confirmationDialog({ ...CLEAR, viewers: Array.from({ length: n }, (_, i) => `N${String(i)}`) } as Confirmation).box.detail
+    expect(many(1)).toContain('list: N0.')
+    expect(many(8)).toContain('N6 and N7.')
+    expect(many(9)).toContain('N7 and 1 more person.')
+    expect(many(400)).toContain('N7 and 392 more people.')
+    expect(notConfirmed('clear', 'no')).toBe('The list was not cleared: it was not confirmed.')
   })
 
   it('asks before a recovery card is made, saying the one there is stops working only when there is one (KV-340)', () => {
@@ -255,6 +270,7 @@ describe('each handler asks before it keeps', () => {
   it.each([
     ['sharing:makeCard', 'sharing.makeCard', ['confirmIn', 'openCardIn']],
     ['sharing:cancelCard', 'sharing.cancelCard', ['confirmIn']],
+    ['sharing:clearEnded', 'sharing.clearEnded', ['confirmIn']],
   ])('%s is confirmed, and drawn, over the window that asked (KV-340)', (channel, callee, by) => {
     const { fn, event } = listener(channel)
     const calls = callsIn(fn, callee)

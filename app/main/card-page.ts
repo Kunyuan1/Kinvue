@@ -39,15 +39,18 @@ const NOTE: Record<CardNote, string> = {
   'not-printed': 'Nothing was printed. Try again, or copy the code and the address by hand.',
 }
 
-const HOURS = String(CARD_WAIT_MS / (60 * 60 * 1000))
+/** How long a used card waits, as the pages say it. */
+export const cardHours = String(CARD_WAIT_MS / (60 * 60 * 1000))
 
-/** Nothing but this page's own style: no script, no picture, no request, no form. */
-const CSP = "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'"
+/** Nothing but the page's own style: no script, no picture, no request, and no form but to `forms`. */
+const csp = (forms: string): string =>
+  `default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action ${forms}`
 
-const escaped = (text: string): string =>
+export const escaped = (text: string): string =>
   text.replace(/[&<>"']/g, (c) => `&#${String(c.charCodeAt(0))};`)
 
-const STYLE = `
+/** The look of the card's page, and of the ones it is used on (`use-card-page.ts`). */
+export const CARD_STYLE = `
 :root { color-scheme: light; }
 body { margin: 0; padding: 2rem; background: #fff; color: #111; font: 1.125rem/1.5 system-ui, sans-serif; }
 main { max-width: 38rem; margin: 0 auto; }
@@ -78,7 +81,7 @@ export function cardPage({ code, address, madeOn }: CardShown, note: CardNote | 
 <head>
 <meta charset="utf-8">
 <title>Kinvue recovery card</title>
-<style>${STYLE}</style>
+<style>${CARD_STYLE}</style>
 </head>
 <body>
 <main>
@@ -100,7 +103,7 @@ ${note === null ? '' : `<p class="note" role="status"><strong>${NOTE[note]}</str
 <li>Type the code and the relay’s address, as they are above.</li>
 </ol>
 <h2>What happens then</h2>
-<p>Everyone who can see your check-ins is told that the card was used, and when sharing ends. ${HOURS} hours later it ends for all of them, and their phones delete what they have when they next connect. Until then, the computer that takes your check-ins can cancel it.</p>
+<p>Everyone who can see your check-ins is told that the card was used, and when sharing ends. ${cardHours} hours later it ends for all of them, and their phones delete what they have when they next connect. Until then, the computer that takes your check-ins can cancel it.</p>
 <h2>Keeping it</h2>
 <p>Keep it somewhere safe, away from that computer. Anyone who has it can use it. Making a new card stops this one working.</p>
 <p>Made on ${escaped(madeOn)}.</p>
@@ -110,13 +113,16 @@ ${note === null ? '' : `<p class="note" role="status"><strong>${NOTE[note]}</str
 `
 }
 
-/** The answer to a request in the card's window: the page at the address asked for, or nothing. */
-export function cardAnswer(page: string | null): Response {
+/**
+ * The answer to a request in the card's window: the page at the address asked for, or nothing.
+ * `forms` is where a form on it may lead: nowhere, on the card itself.
+ */
+export function cardAnswer(page: string | null, forms = "'none'"): Response {
   if (page === null) return new Response('Not found', { status: 404 })
   return new Response(page, {
     headers: {
       'content-type': 'text/html; charset=utf-8',
-      'content-security-policy': CSP,
+      'content-security-policy': csp(forms),
       'cache-control': 'no-store',
     },
   })

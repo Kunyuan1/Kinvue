@@ -235,14 +235,18 @@ app/                     the desktop app (its package is still named `kinvue`, b
                          outbox without handing them out (KV-280, KV-282, KV-304)
     recovery-card.ts     the recovery card: made, its code handed back once and kept
                          nowhere, and used from any computer by typing it, to see who
-                         has access or end every share after 72 hours; using one has
-                         no screen yet (KV-332, #45)
+                         has access or end every share after 72 hours (KV-332, #45)
     card-page.ts         the card as it is shown and printed: plain HTML, no script; no
                          Electron (KV-340)
     card-place.ts        which card's window opens, hides, comes back or goes, so none
                          offers a void card to print; no Electron (KV-340)
     card-window.ts       the window main shows it in, once, which the dashboard's page
                          cannot read (KV-340)
+    use-card.ts          using a card, on any computer: what is typed, who has access,
+                         then every share ending, a press each; no Electron (KV-342)
+    use-card-page.ts     the pages that takes: plain HTML, no script; no Electron (KV-342)
+    use-card-window.ts   the window main shows them in, which the dashboard's page cannot
+                         read (KV-342)
     relay-address.ts     where the household's relay is: sealed under the OS's own key
                          and read only then, never written over a file that will not
                          open (KV-290)
@@ -253,7 +257,8 @@ app/                     the desktop app (its package is still named `kinvue`, b
     confirmation.ts      keeping a relay, approving a viewer, keeping a key, and making or
                          cancelling a recovery card, each confirmed in a dialog main
                          draws, which the page cannot answer, showing main's own copy;
-                         refusing by default (KV-296, KV-340)
+                         refusing by default (KV-296, KV-340); and clearing the list a
+                         card ended (KV-342)
     one-at-a-time.ts     the queue the key and viewer stores' writes take turns in
     vitals.ts            SmartSpectra capture → one Vitals object   ← KV-1, highest risk.
                          The only module that imports the SDK; what is worth testing is
@@ -310,6 +315,8 @@ app/                     the desktop app (its package is still named `kinvue`, b
       RecoveryCard.tsx   whether there is a recovery card, making one, and saying at the
                          top that one was used, with the way to cancel; never its code
                          (KV-340, #45)
+      UseCard.tsx        the way to use one, under Sharing and on the first screen: only
+                         the button (KV-342, #45)
       DeliveryLine.tsx   under the latest check-in: whether each viewer's phone has
                          it, from what this computer keeps (KV-304, #41)
       DeletedThereLines.tsx  under the controls that delete: whose phones have deleted
@@ -634,7 +641,7 @@ KINVUE_RELAY_DATA=/var/lib/kinvue/relay.json node main.js start
   says where; it is shown itself only to someone at a terminal, never into a log. One is
   outstanding at a time. Missed the window? `kill -USR2 <pid>` has the running relay
   issue another, or restart it. Once a device is enrolled, no token enrols another
-  until a recovery card has ended every share (KV-332; one is made at the check-in computer, KV-340, and no screen uses one yet).
+  until a recovery card has ended every share (KV-332; one is made at the check-in computer, KV-340, and used from any, KV-342).
 - **One relay per file:** a second one started on the same file refuses. A lock left by a
   crash or a power cut is taken over; one it cannot read is not, and the message says
   what to do.
@@ -1011,12 +1018,19 @@ them checkable:
   including where it is no longer offered.
 
   **If this computer is lost, stolen or broken** (KV-340, #45), a recovery card kept on
-  paper is meant to end sharing without it. It is made here, by the cared-for person, and
+  paper ends sharing without it. It is made here, by the cared-for person, and
   shown once, in a window of its own, to print or copy by hand: this computer keeps no
   copy, though a printer or its queue may. If one is used, everyone with access is told,
   and sharing ends for all of them 72 hours later unless it is cancelled at this computer,
-  whose dashboard says so at the top. **Using one from another computer has no screen
-  yet**, so until it does a card cannot help.
+  whose dashboard says so at the top.
+
+  **To use a card** (KV-342), install Kinvue on any computer. *Use a recovery card* is on its
+  first screen, and under Sharing on one already set up. Type the code and the relay's
+  address off the card. It says how many phones have access, and since when, and ends sharing
+  only once that is confirmed. It cannot say whose they are, since the relay knows no names.
+  Nothing else has to be set up there, and nothing of the card is kept. Once sharing has
+  ended, the old computer, if it still works, says so, and the list of who had access can be
+  cleared before it is enrolled again.
 
   One limit, said on the screen too: **sharing is offered only where one person takes
   readings.** Anyone else who uses the computer can still approve or remove a phone,

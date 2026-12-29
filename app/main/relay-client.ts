@@ -441,9 +441,13 @@ export function enrolledBy(answer: RelayAnswer | null): boolean | null {
   if (answer === null) return null
   if (answer.status === 200) return true
   if (answer.status === 401 && errorOf(answer.body) === REFUSED.notEnrolled) return false
-  if (answer.status === 410 && errorOf(answer.body) === REFUSED.retired) return false
+  if (endedByCard(answer)) return false
   return null
 }
+
+/** Whether the relay says a recovery card ended every share, and this device's place with them. */
+export const endedByCard = (answer: RelayAnswer | null): boolean =>
+  answer?.status === 410 && errorOf(answer.body) === REFUSED.retired
 
 export function createRelayClient(transport: RelayTransport): RelayClient {
   const { address } = transport
