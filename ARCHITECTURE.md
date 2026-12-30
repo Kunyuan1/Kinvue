@@ -1976,7 +1976,8 @@ are cheap to honour today and expensive to retrofit once real check-ins exist.
 - **A calm daily summary, never a real-time alert.** A notification the moment a flag
   fires would turn the app into the emergency alarm it is designed not to be, and a lock
   screen far away cannot carry the difference between "worth a look" and "drive over".
-  (#43)
+  What there is instead is a line for each person as the app opens, and a reminder to open
+  it that says the same every day (KV-43).
 - **No secondary use without its own consent.** The data exists for that person's care:
   no analytics on it, and no aggregation across people. The one planned exception is
   calibrating the rule thresholds (#22), which pools caregiver-confirmed outcomes (#47)
@@ -2229,8 +2230,9 @@ authority (below).
   every caregiver instead of silencing them. A replacement check-in device starts fresh,
   and each viewer is approved again at it. (KV-332 built it beneath its screens, KV-340 the
   making, printing and cancelling of it, KV-342 the using, and KV-344 what the phones say.)
-- **The daily summary's push carries no content** (#43). The viewer's app fetches, verifies
-  and composes.
+- **Nothing is pushed.** It was to be a push with no content, sent by the relay through
+  Google; what KV-43 built is a reminder the phone sets for itself, which nobody else learns of
+  (*The daily reminder*, below). The viewer's app fetches, verifies and composes once opened.
 
 **Options not taken.** A **conventional backend** (encrypted in transit and at rest, but
 readable by its operator) and a **managed backend service** would have been simpler and
@@ -2239,9 +2241,8 @@ turned it on — where an operator, a third party (KV-35's tripwire 2), or whoev
 either can read it. (Either could carry the same signed envelopes, so integrity does not
 separate them; confidentiality does.) **No Kinvue server**, the family's own cloud storage
 carrying the sealed share sets, keeps the encryption and removes #46 almost entirely, but
-has nowhere to take #31's access history from, no server to send #43's push, and asks
-older adults to set up a shared folder correctly; it is the fallback if running a relay is
-ever ruled out.
+has nowhere to take #31's access history from, and asks older adults to set up a shared
+folder correctly; it is the fallback if running a relay is ever ruled out.
 
 **What it costs.**
 - **A relay to run** (#46): small and nearly stateless — store, forward, expire — but still
@@ -3119,9 +3120,10 @@ Three facts decided it more than any general comparison:
   either puts the browser's weakness back inside it. So a release build has no remote page
   address and no over-the-air JavaScript updates, and #179 makes that a check that fails
   rather than a rule someone remembers.
-- **The phone does what the web does badly here:** a native push for the daily summary (#43),
-  which mattered for the iPhone, where a web app gets one only once added to the home screen, and
-  not for Android, where a web page can have one too (KV-337); the phone's own secure storage (the
+- **The phone does what the web does badly here:** a native push for the daily summary, which
+  KV-43 then did without (a reminder the phone sets itself, which no web page can), and which
+  mattered for the iPhone, where a web app gets one only once added to the home screen, and not
+  for Android, where a web page can have one too (KV-337); the phone's own secure storage (the
   Keystore) for the viewer's keys (KV-33); and **an app lock** — the client opens only after the
   phone's own authentication (face, fingerprint or passcode), so a phone picked up unlocked does
   not open its check-ins (#36's T5). The lock is its own plugin, and so part of #179's list.
@@ -3240,8 +3242,8 @@ client and its screens, in `caregiver/shell/` (the page) and `caregiver/android/
 
 - **One plugin, and it is ours.** Everything the client left to its shell — storage, the phone's
   own unlock, a request to the relay — is in Android itself, so `PhonePlugin.java` asks it
-  directly, in about a hundred and fifty lines beside six classes a test can run. A plugin for each,
-  from somebody else, would be more native code beside the keys, each to be read at every bump
+  directly, in about two hundred and thirty lines beside seven classes a test can run. A plugin
+  for each, from somebody else, would be more native code beside the keys, each to be read at every bump
   (T9). What is left of others' is `@capacitor/core` and `@capacitor/android`, pinned exactly
   and moved together, and Google's libraries, at the versions Capacitor was released with.
 - **No Capacitor CLI.** It brings some ninety packages to copy a folder and write two files. Vite
@@ -3269,7 +3271,8 @@ client and its screens, in `caregiver/shell/` (the page) and `caregiver/android/
   not used: a rename that fails is only logged there. Folders are had reach the disk by Android's
   own calls, not Java's, which may refuse to open one.
 - **What there is one of belongs to the app, not to a screen** (`CaregiverApp.java`, reviews of
-  #328): the store, its key and its queue, the lock, and what hears the phone's screen go dark.
+  #328): the store, its key and its queue, the lock, the reminder, and what hears the phone's
+  screen go dark.
   Android draws a second screen while the first is finishing, on a change of text size for one, and
   two stores would write over each other. It also closes a screen it wants the memory of and
   leaves the rest running, and a lock that only the screen could close would then stay open. Every
@@ -3321,6 +3324,8 @@ client and its screens, in `caregiver/shell/` (the page) and `caregiver/android/
   with `merged.txt`.
 - **Android 11 and later**, the first with one prompt for all of those unlocks, and a webview of
   version 111 or later, which the page's styles need. An older one is told so.
+
+- **The daily reminder is the phone's own** (KV-43), under a heading of its own below.
 
 *Limits.* **The Keystore key is not tied to the unlock.** Android destroys one that is when the
 screen lock is removed or, for some, a fingerprint is added, and every pairing would go with it. So
@@ -3796,7 +3801,8 @@ card's screens. The phone already knew that one was in use or called off (KV-332
 
 *Its limits:*
 
-- **A phone nobody opens says nothing.** There is no push for this: what is pushed is #43's.
+- **A phone nobody opens says nothing.** There is no push for this, and the daily reminder
+  (KV-43) says only that it is time to look.
 - **A relay can keep the countdown from a phone** (above), which then says nothing of it.
 - **A phone whose check-ins do not open never says that it could not check**: what the relay
   answers it is not an answer about check-ins. It says that they do not open, and keeps asking.
@@ -3805,6 +3811,68 @@ card's screens. The phone already knew that one was in use or called off (KV-332
 people followed: a card used, called off and closed, another used, and then the relay stopped,
 with the kept time in the past, and again a few seconds ahead, to see it come. Not seen on
 a phone, in the Android app, or with a screen reader.
+
+**The daily reminder (KV-43).** Built 2026-12-29. Until it, a caregiver learned nothing unless they
+thought to open the app. It was planned as a summary pushed to the phone, and came to two smaller
+things.
+
+- **The summary is the app's first lines.** With several people followed, each already had one with
+  today's verdicts, or how long ago the last check-in was (KV-321, KV-346). It now also says
+  what was noted first, which is the most of it, and how many more: *Looks different (pulse above
+  usual, and 2 more)*. Under a verdict that looks normal as well, since pain can be reported on
+  such a day. How much a rule counted for is not said, there or on the card. With one person
+  followed there is no such line: their card is right there.
+- **The reminder is the phone's own, and not a push.** A push goes through Google, which learns that
+  this phone gets Kinvue's messages and when; it needs an account of the household's with Google
+  and a key on the relay (#46), and stops when the relay does. What it would have added is that it
+  could say a summary was ready. The phone's own alarm asks nothing of anybody.
+- **It comes every day and says the same**, new check-in or not. One that came only with
+  something to see would have a meaning, and a quiet phone would be read as good news, or waited
+  for as an alert. It cannot know what there is either: the phone asks the relay only
+  while somebody is looking (KV-318), and it does not start asking at a set hour, which would be
+  in the person's list of when their check-ins were fetched as though somebody had looked.
+- **It names nobody**: *Time to look at the check-ins. Your daily reminder. It comes every day,
+  new check-in or not.* Fixed text from the app's resources, which `shell.test.ts` holds whole (T6).
+  That the app is Kinvue shows, as it does on the phone's home screen.
+- **Off until it is turned on, at a time the caregiver picks.** Android's question whether the app may
+  show notifications is asked then and not before. If the answer is no, or becomes no in the
+  phone's settings, the screen says that it is set and will not appear, and the phone is no longer
+  woken for it. It is taken down when the app is opened, and does not come while somebody has the
+  app open. When the last person followed goes it is turned off, and the screen says so. That is as
+  soon as the phone can know: it learns that sharing ended only while the app is open. It is not
+  kept for whoever is followed next, for whom nobody turned it on.
+- **It makes the phone's ordinary sound**, on purpose (review of #350). A silent one is nearer to "not
+  an alert", and is easily not noticed on a phone lying locked, which is the one it is for. It comes
+  at a time the caregiver picked and never says anything is wrong, and does not come up over
+  what they are doing. An app cannot make its notifications louder once they are made, and the
+  caregiver can silence this one in the phone's settings.
+- **An alarm that Android may give late** (`Reminder.java`), up to an hour by its own rules and later
+  while it saves battery. From Android 12 one exact to the minute is a permission meant for clocks
+  and calendars. Android 11 has no such hour: it may give an alarm late by three quarters of the time
+  it was set ahead, which for this one is most of a day, but it asks nothing for an exact one, so
+  there it is exact (review of #350).
+- **Each sets the next one, and it is set again when that is lost or no longer right.** Android
+  forgets alarms when the phone restarts, the app is updated or it is told to stop. And it keeps the
+  moment an alarm was set for, not the time of day: in another time zone, or once the clock is set
+  otherwise, that moment is no longer six o'clock. So it is set again on the first two, on a change
+  of the zone and one of the clock, and whenever the app is opened (`ReminderReceiver.java`,
+  which no other app can reach). The time is kept beside the page's things, in no backup.
+- **One the phone was off for is made up for**, up to four hours after its time (review of #350): a
+  quiet phone on the day it was restarted is the one that must not be read as good news. When
+  the next is due is kept, and one still due as the phone starts was missed. Later than that it
+  waits for the next day's, or a phone turned on in the morning would remind of the evening before.
+
+*Its limits:* a phone that is off for longer than that gives none that day; an app told to stop in
+the phone's settings gives none until it is opened; and some makers' phones hold back an app that is
+not opened, which has not been measured. The screen says it can be late, and that it is no sign
+of anything.
+
+*Tested:* the next time to give it, over the days the clocks change, on a computer; the screen; and
+on an emulator in CI, on Android's own alarms and notifications, that it comes by itself a minute
+after it is set, may never be more than an hour late, says what it should, sets the next, goes when
+the app is unlocked, does not come while it is open or once it is off, and is made up for when it was
+missed. A restart is stood in for there: the phone is not restarted, nor the app updated. The
+screens were looked at in a browser at a phone's size. **Not seen on a phone.**
 
 **The first screens (KV-318).** Built 2026-12-27, the second part of #42: pairing, and the
 latest check-ins of each person followed. History, trends, and a view of several people came
@@ -4718,7 +4786,7 @@ which needs qualified advice first. It closes #35 for that scope only.
   would ask, kept whatever the scope: end-to-end encryption, so the relay can read
   nothing (KV-33); what leaves decided field by field in one place, the pain note per
   viewer (KV-32, KV-37); only the person's own consent, visible and revocable at their
-  device (KV-31); a calm daily summary, never a real-time alert (#43); no secondary use.
+  device (KV-31); a calm daily summary, never a real-time alert (KV-43); no secondary use.
 - **The SDK's licence meter (T10) is still a question for the person measured** (review
   of #213). Under KV-19 each household registers its own SmartSpectra key, so the meter
   reports under that household's own account and the vendor terms its registrant
@@ -4824,7 +4892,7 @@ to check a card against. Integrity is protected as deliberately as confidentiali
 | T3 | The relay's contents read in a breach, or by its operator | Outside attacker; the operator | End-to-end encryption: each envelope sealed per viewer, so the relay holds nothing it can read; the pairing code derived from all four public keys, so a key substituted at pairing is caught — without it the seal protects nothing (KV-33) — and from two random values committed before they are revealed, so a relay in the middle gets one guess in a million at it per pairing the household opens (KV-276). A miss need not show: the relay learns it from the viewer's reveal first and can stall the pairing instead, so the device's pairing closes a stall, or a reveal that does not match its commitment, by itself (KV-283); codes that differ it closes when the person says so, and #40's screen says each (review of #279), in the words main's pairing gives (KV-298). The same comparison catches a stranger who joined the pairing first, and only if it is made against the screen of the viewer who was meant to join (T18). Retention limits and operator access are policy, not controls, against this actor. No forward secrecy: envelopes archived now are readable by whoever later takes a viewer's key (T5). Encrypted, restore-tested backups; logs with no health data. | #33, #39, #40, #46, #283, #298 | Decided; the relay built (#39), the device's pairing (KV-283) and its screen (KV-298); #46 to operate |
 | T4 | The relay infers behaviour from metadata it must hold even under end-to-end encryption: when check-ins arrive, who shares with whom, and **when each viewer fetched** — the access history #31 takes from it | The operator; whoever breaches it | Ciphertext kept until fetched, at most 14 days; delivery records for #31's 30-day access window only, then deleted; no analytics (KV-33). **These limits are enforced by the relay, which is this row's adversary**: an operator who kept more is undetectable from either device. Arrival timing and the pairing graph remain visible — a limit, and from the timing a deletion may be inferred, though not from its size (KV-325); sending on a schedule rather than at capture time is noted, not required. **Since KV-304 the check-in device asks the relay on its own, not only when a check-in is saved:** every 5 minutes while anything waits uncollected, after 30 seconds and then up to every 15 minutes while the relay does not answer, and, asked by the page, each time the sharing screen reads where sharing stands (`sharing:status`, one `GET /v1/deliveries` a call) or, asked again, when each phone fetched (`sharing:fetched`, KV-311), and every 3 seconds while it has a pairing open (`sharing:pollPairing`, at the rate the screen sets). So the relay also learns when the check-in computer is on and online — a limit, with arrival timing. Each check-in is still posted as soon as it is saved. **How often the page asks is limited in main** (KV-311, review of #309): ten requests at once and then one a second, whatever code in the page (T8) does, for each of a pairing, removals and the rest, with the outbox on a limit of its own. So such code can still tell the relay the computer is on for as long as the app is open, which it learns from the rest too, but cannot load it without end. | #33, #39, #40, #304 | Decided as policy, enforced by the relay (#39); a limit against the operator, and the device's asking with it (KV-308); the page's asking limited in main (KV-311) |
 | T5 | A caregiver's phone is lost or stolen with shared check-ins on it | Whoever finds it | The client opens only after the phone's own authentication — an app lock, its own plugin — and its keys are held in the phone's Keystore (KV-34); the person can revoke that viewer from the check-in device (#45; the device's half built in KV-300). A device offline after revocation keeps its copy until it connects — a limit. With no forward secrecy (KV-33), the phone's key also opens any envelopes an attacker archived from the relay. **Until it is removed, a lost phone is still sent every check-in** (KV-304): what waits for it is kept here, sealed, and posted until its mailbox at the relay is full, and whoever can open the app on it fetches all of it. The dashboard's line under the latest check-in says when a phone has not collected it, and when its mailbox is full — but "collected" is the phone's own acknowledgement, so it tells a lost phone from a phone still reading only if that phone is honest (T1). When each phone last fetched, from the relay's record, is shown under *Who has access* (KV-311): a phone nobody opens stops there, and one somebody else opens goes on, which the person can only tell by asking whose it is. **On the phone** (KV-315), being told it was removed deletes its check-ins and its keys, the mark first. **On Android the lock and the key storage are written, and have not run on a phone** (KV-327): the app locks when it starts, when the screen goes dark, after a minute in another app, or as Back leaves it, nothing kept is read while it is locked, and it does not open on a phone with no screen lock. It opens on a strong fingerprint or face, or the PIN, and shows in no screenshot. Whoever knows the phone's PIN opens it, and the key is not tied to the unlock, so code running as the app is not held by it — limits. | #34, #40, #42, #45, #179, #315, #327, #337 | Decided; the deletion on the phone built (KV-315); the app lock and its key storage written for Android and not yet seen on a phone (KV-327), the iPhone put off (KV-337); two limits stand; a lost phone sent to until removed, its last fetch shown (KV-311) |
-| T6 | The daily summary leaks on a lock screen, or through the push provider | Bystanders; Google's push service | The push carries no health data, only "your summary is ready"; the content is fetched and composed on the device (#33). | #43 | **Gap → #43** |
+| T6 | The daily summary leaks on a lock screen, or through the push provider | Bystanders; Google's push service | **There is no push (KV-43)**, so no provider: the phone reminds its owner by its own alarm, every day at a time they chose, whether or not there is a check-in. What it shows is one fixed text with no name, count or verdict, the same every day, held whole by a test; what there is to see is fetched and composed once the app is opened and unlocked (T5). **Not covered:** that this phone has Kinvue on it, which the notification shows as the app's icon does. | #33, #43 | Done for Android (KV-43), run on an emulator and not yet on a phone |
 | T7 | Data on the check-in device itself: `sessions.json` is plain JSON, readable by anyone with that operating-system account, its backups (File History, Time Machine, a sync client), or malware running as it | Others on the computer; malware; a backup service | **Decided (KV-175):** the whole history encrypted with the operating system's key (`safeStorage`), so a copy, a backup or a sync copy read under another account or machine, and the residue a deletion leaves, are ciphertext; where the operating system holds no key (Linux `basic_text`) it stays plain and the dashboard says so. **Built** (KV-175), checked by backend on Linux, so `basic_text` is never called encrypted. **Not covered:** anyone signed in as the same user, malware running as them, and a same-account rollback of the file from a backup, which still brings deleted check-ins back; a separate account for the person is the boundary (README). **Beside the history, sharing keeps five files:** the device's keys (KV-280, KV-288), the list of viewers (KV-286), the relay's address (`relay.json`, KV-290) and, since KV-302, each viewer's waiting check-ins (`outbox.json`), each sealed the same way and kept rather than replaced when it will not open; and, sealed the same way but replaced when it will not open, when each person was last shown who has access (`access-shown.json`, KV-313). Sharing is not offered where the operating system holds no key (T13), so none of them is filled there. What waits is not the history itself but `toShared`'s output for each viewer — what may leave, with the pain note only where it was granted (T11) — sealed to that viewer as well, kept until their phone has it (T12). | #175, #280, #286, #290, #302, #313 | Done (KV-175), where the operating system holds a key. Anyone on the same login, malware, a same-account rollback, and a computer with no key store, remain limits |
 | T8 | The renderer is compromised (a bug, a malicious dependency) and reaches the camera, the key's use or the history, **and since KV-290 sharing** | Malicious code in the page | Sandbox, one page, IPC answered only for it, every handler through one checked wrapper, enforced by lint (KV-29). Its CSP (`default-src 'self'`) stops the page fetching, posting, or loading scripts, images or styles from elsewhere. **What it does not govern was measured from the built app's page (KV-294, `app/scripts/page-network.ts`):** WebRTC reached a STUN server and a peer at a remote ICE candidate over UDP, and a TURN server over TCP and over TLS and a peer at a remote ICE candidate over TCP; `<link rel="dns-prefetch">` sent the name it carried to the network's DNS. Preconnect, prefetch, preload, `<a ping>`, speculation rules, a form, an iframe, `EventSource`, a WebSocket, a beacon, a navigation and a spellchecked field did not, stopped by the CSP or the navigation guards, or fetching nothing. Each that got out is closed in the main process, and measured closed: Chromium resolves no name in this app, which closes DNS prefetch and every WebRTC route over TCP, since it resolves an address too; and WebRTC sends UDP only through a proxy, of which there is none. The probe is run on every Electron bump, because these are Chromium's behaviour. **Not covered:** a route nobody has found yet, and a proxy set for the whole system, under which this was not measured. **Sharing lets the page have check-ins sent where it chooses (KV-290).** The sharing calls let it name a relay, enrol with it, open a pairing and approve the viewer that joins, and nothing tells them from the person's own clicks. Where nobody has access yet, code in the page could point the device at a relay of its own, pair its own phone, and have every check-in from then on sealed to it, with no screen at the device saying so. Where someone has, it can open a pairing at the household's own relay: the page is shown the pairing's id, and getting it out now takes a route the measurement did not find (KV-294); with one, its own phone joins, and approving it keeps a second viewer. **And the household's SmartSpectra key** (`setup:setApiKey`, KV-19) decides whose vendor account the licence meter reports each check-in's times to (T10), so the page can send the routine somewhere it chose without sharing at all. What still stands: the page holds no key (the device's keys are kept in the main process, KV-280, and only words and states cross to the page, KV-290), and the relay cannot change once anyone has access or while a pairing is open (KV-290), so a household already sharing is not moved from under its viewers. **What closes it, both:** (1) the steps that send somewhere the person did not see — keeping a relay, approving a viewer, keeping a new SmartSpectra key — each confirmed in a dialog the main process draws, which the page cannot answer, showing everything that will be kept from main's own copy rather than the page's request: for an approval, whose check-ins, the viewer's name, whether the pain note is shared (T11) and the code — **done (KV-296)**, refusing by default, asked before anything is kept, and held from the source for each of the three; (2) no way out for the page beyond what its CSP already stops, so a dialog missed, or a later call that skips one, does not reopen this — done for every route measured (KV-294). **Not covered:** a person who agrees without reading (the code an approval shows is what catches a phone that is not theirs), and a page that opens dialogs the person keeps refusing. Removing a viewer, and taking one off the list without the relay, are confirmed the same way (KV-300). **So are making, replacing and cancelling the recovery card (KV-340), whose code the page never has:** main shows it in a window of its own that runs no script and has no way to the app, and the page is told only how it went. **It is typed into such a window too** (KV-342), which the page can open, and can neither read nor press; clearing the list of who had access, once a card has ended sharing, is confirmed in main's dialog. **Not covered either** (KV-313): the page draws the list the person is shown every four weeks, so code in the page could leave it out, or say it was closed once a check-in has been taken; main takes that at no other time, so it puts nothing off by saying it early or again (review of #314). **Sending is main's alone** (KV-304): the page never holds the relay client, the outbox or a seal, and is told of a check-in only whether each viewer has it (`sharing:delivery`). The page can still have the device ask the relay — the screen's status reads, fetch times and pairing polls are its to call — but main limits how often, and how many calls may wait, and runs a removal ahead of them (T4, KV-311). | #29, #40, #280, #290, #294, #296, #300, #304, #313, #340, #342 | Done for the camera, the key's use and the history (KV-29); the dialog done (KV-296), removing too (KV-300); the page's ways out past its CSP closed, as measured (KV-294) |
 | T9 | A malicious release reaches installs through the update channel or a dependency | Supply-chain attacker | **Today:** Electron and the SDK pinned exactly, each bump alone and launched before merge (KV-131, KV-145). **Decided (KV-19):** installers signed with Microsoft's Artifact Signing from a release workflow whose credentials never reach a developer's machine, and updates installed only when signed by the publisher the running app was built to trust — a name the release build refuses to leave empty, since without it the updater checks nothing; a build that is not signed never updates itself, by a build-time flag only the signing workflow sets. **Not yet:** building that (#19), deferred by the owner on 2026-10-11, and since KV-35 a public release is a tripwire; which dependencies may run install scripts (#147); and signing and releasing the caregiver's app (#179). **Its Android shell** (KV-327) has one plugin of ours and none of anybody else's added; Capacitor is pinned exactly, each bump its own PR; and a test fails on a page loaded from an address, a live-update package, a dependency or a permission nobody decided on. What Gradle fetches is pinned by version and not by checksum, Gradle itself excepted. | #19, #147, #179, #327 | Partly done; decided on #19, deferred; open on #147, #179 |

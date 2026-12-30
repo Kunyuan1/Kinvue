@@ -6,6 +6,7 @@ import android.hardware.biometrics.BiometricPrompt;
 import android.os.Bundle;
 import android.os.CancellationSignal;
 import android.os.SystemClock;
+import android.util.Log;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowManager;
@@ -51,6 +52,7 @@ public class MainActivity extends BridgeActivity {
         // last screen was closed, though the app may have gone on running.
         if (state == null) lock.lock();
         lock.watch(this, this::changed);
+        remindAgain();
         // The page's own way back first, from a person's history to the list. A page that is locked
         // is not asked, and one that shows neither, as an old webview's, takes nothing.
         // Left to Android, Back puts the app behind the others and closes nothing, so it would come
@@ -70,6 +72,22 @@ public class MainActivity extends BridgeActivity {
                 }
             }
         );
+    }
+
+    /**
+     * Android drops the alarms of an app it was told to stop, and does not start it again until it
+     * is opened. Here and not as the app's process starts, which its own alarm does too, and the
+     * one that alarm was for would be forgotten. Whoever opened it has no need of that one.
+     */
+    private void remindAgain() {
+        CaregiverApp app = CaregiverApp.of(this);
+        app.places().disk.execute(() -> {
+            try {
+                app.reminder().arm();
+            } catch (Exception e) {
+                Log.w("Kinvue", "the daily reminder could not be set again", e);
+            }
+        });
     }
 
     /**
@@ -124,6 +142,7 @@ public class MainActivity extends BridgeActivity {
     @Override
     public void onDestroy() {
         lock.forget(this);
+        CaregiverApp.of(this).reminder().lookedAt(this, false);
         super.onDestroy();
     }
 
@@ -142,6 +161,7 @@ public class MainActivity extends BridgeActivity {
         if (bridge == null) return;
         WebView page = bridge.getWebView();
         page.setVisibility(open ? View.VISIBLE : View.INVISIBLE);
+        CaregiverApp.of(this).reminder().lookedAt(this, open && inSight);
         if (open && inSight) page.onResume();
         else page.onPause();
     }

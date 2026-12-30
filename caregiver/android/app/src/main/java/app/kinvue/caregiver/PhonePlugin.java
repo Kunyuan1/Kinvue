@@ -1,11 +1,16 @@
 package app.kinvue.caregiver;
 
+import android.Manifest;
 import android.net.Uri;
+import android.os.Build;
 import com.getcapacitor.JSObject;
+import com.getcapacitor.PermissionState;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
+import com.getcapacitor.annotation.Permission;
+import com.getcapacitor.annotation.PermissionCallback;
 import java.util.HashMap;
 import java.util.Iterator;
 import java.util.Map;
@@ -15,8 +20,8 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
 
 /**
- * Everything the page asks of the phone (KV-327): the two places it keeps things, and a way to
- * the relay. {@code caregiver/shell/native.ts} is its other half. The only plugin
+ * Everything the page asks of the phone (KV-327): the two places it keeps things, a way to the
+ * relay, and the daily reminder (KV-43). {@code caregiver/shell/native.ts} is its other half. The only plugin
  * of ours that does anything, and of Capacitor's own only the one that keeps the page clear of the
  * phone's bars and keyboard is on.
  *
@@ -26,8 +31,13 @@ import java.util.concurrent.RejectedExecutionException;
  * while whatever changes something kept has read it first, in one turn, as {@code shares.ts},
  * {@code check-ins.ts} and {@code pairing.ts} do. A write that did not would have to wait too.
  */
-@CapacitorPlugin(name = "KinvuePhone")
+@CapacitorPlugin(
+    name = "KinvuePhone",
+    permissions = @Permission(alias = PhonePlugin.NOTIFICATIONS, strings = Manifest.permission.POST_NOTIFICATIONS)
+)
 public class PhonePlugin extends Plugin {
+
+    static final String NOTIFICATIONS = "notifications";
 
     private interface Work {
         JSObject run() throws Exception;
@@ -37,12 +47,14 @@ public class PhonePlugin extends Plugin {
     private final Map<String, RelayRequest> asking = new ConcurrentHashMap<>();
     private AppLock lock;
     private Places places;
+    private Reminder reminder;
 
     @Override
     public void load() {
         CaregiverApp app = CaregiverApp.of(getContext());
         lock = app.lock;
         places = app.places();
+        reminder = app.reminder();
     }
 
     /** Waits for the phone's unlock: nothing kept reaches the page before it. */
@@ -119,6 +131,47 @@ public class PhonePlugin extends Plugin {
             }
         }
         call.resolve();
+    }
+
+    @PluginMethod
+    public void reminder(PluginCall call) {
+        on(places.disk, call, this::reminding);
+    }
+
+    /**
+     * Sets it, having asked to show notifications where Android has that asked (13 and later). Set
+     * whatever is answered: allowed later, in the phone's settings, it comes.
+     */
+    @PluginMethod
+    public void remindAt(PluginCall call) {
+        boolean asks = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU;
+        if (asks && getPermissionState(NOTIFICATIONS) != PermissionState.GRANTED) {
+            requestPermissionForAlias(NOTIFICATIONS, call, "setReminder");
+        } else setReminder(call);
+    }
+
+    @PermissionCallback
+    private void setReminder(PluginCall call) {
+        on(places.disk, call, () -> {
+            reminder.set(call.getString("at"));
+            return reminding();
+        });
+    }
+
+    @PluginMethod
+    public void remindNoMore(PluginCall call) {
+        on(places.disk, call, () -> {
+            reminder.off();
+            return reminding();
+        });
+    }
+
+    private JSObject reminding() throws Exception {
+        JSObject told = new JSObject();
+        String at = reminder.at();
+        if (at != null) told.put("at", at);
+        told.put("allowed", reminder.isAllowed());
+        return told;
     }
 
     /** The page stays in the app: nothing it follows opens a browser, with what is in the address. */

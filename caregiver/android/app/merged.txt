@@ -1,6 +1,9 @@
 activity app.kinvue.caregiver.MainActivity open to anyone
 provider androidx.startup.InitializationProvider
 receiver androidx.profileinstaller.ProfileInstallReceiver open to android.permission.DUMP
+receiver app.kinvue.caregiver.ReminderReceiver
 uses-permission android.permission.INTERNET
+uses-permission android.permission.POST_NOTIFICATIONS
+uses-permission android.permission.RECEIVE_BOOT_COMPLETED
 uses-permission android.permission.USE_BIOMETRIC
 uses-permission app.kinvue.caregiver.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION

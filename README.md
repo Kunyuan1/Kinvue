@@ -26,8 +26,9 @@ It should be enough to understand how the system fits together and where to make
 > removed again (#40), and each approved phone is sent its check-ins through it, sealed so
 > only it can open them (#41, KV-304). Of the caregiver's app that reads them (#42), the
 > part that receives and checks them is built (KV-315), and its screens, to pair and to read
-> the latest check-ins (KV-318), their history and trends (KV-321). The Android app around
-> them is written (KV-327) and has not run on a phone, so there is nothing to install yet.
+> the latest check-ins (KV-318), their history and trends (KV-321), and a daily reminder to
+> look, which the phone gives by itself (KV-43). The Android app around them is written
+> (KV-327) and has not run on a phone, so there is nothing to install yet.
 > Nothing here has been used by anyone it was built for.
 
 ---
@@ -457,6 +458,7 @@ caregiver/               `@kinvue/caregiver`: the caregiver's client (#42), for 
                          with the relay not showing that sharing ended (KV-344)
     CardNotice.tsx       that a recovery card will end sharing, and when, or that this was
                          called off (KV-344)
+    Reminder.tsx         the daily reminder: off, or on at a time of the caregiver's (KV-43)
     Ended.tsx            sharing that has ended, and taking it off the list
     StopFollowing.tsx    the way out when only the relay says it has (KV-317)
     Pair.tsx             a pairing, from what was read out to both people's yes
@@ -466,7 +468,8 @@ caregiver/               `@kinvue/caregiver`: the caregiver's client (#42), for 
   shell/                 the page of the phone's app: the client over the phone's own
                          storage and requests, and the build that packs it (KV-327)
   android/               the Android app around that page: what it keeps, the lock, the
-                         requests to the relay, and nothing from a backup (KV-327).
+                         requests to the relay, and nothing from a backup (KV-327), and the
+                         daily reminder, which the phone sets and shows by itself (KV-43).
                          `emulator.sh` runs its tests on an emulator (KV-329)
   dev/                   those screens in a browser on this computer, for trying them. It
                          keeps keys where a page's scripts can read them: never shipped

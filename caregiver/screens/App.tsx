@@ -3,10 +3,12 @@ import { CARD_BOX } from '@kinvue/ui/boxes'
 import SectionBoundary from '@kinvue/ui/SectionBoundary'
 import type { PairingState } from '../pairing'
 import type { CaregiverClient, ShareListed } from '../phone'
+import type { DailyReminder } from '../reminder'
 import BackButton from './BackButton'
 import Followed, { headingOf } from './Followed'
 import History from './History'
 import Pair from './Pair'
+import Reminder from './Reminder'
 import { createShareStates, type ShareState, type ShareStates } from './share-states'
 import { BUTTON, PRIMARY } from './sizes'
 import { atAGlance, called, FRAMING, storageWords } from './words'
@@ -18,9 +20,11 @@ import { atAGlance, called, FRAMING, storageWords } from './words'
  */
 export default function App({
   client,
+  reminder,
   now = Date.now,
 }: {
   client: CaregiverClient
+  reminder: DailyReminder
   now?: () => number
 }): React.JSX.Element {
   const [shares, setShares] = useState<ShareListed[] | null>(null)
@@ -55,6 +59,36 @@ export default function App({
       (e: unknown) => console.error('Could not read the pairing this phone had open.', e),
     )
   }, [client, load])
+
+  // With nobody left to look at, it would go on every day, with no way to it on the screen. Read
+  // first, so a phone that has yet to follow anyone changes nothing, and one that could not turn
+  // it off as the last share ended does the next time it is opened. Not sooner than that: the
+  // phone learns that sharing ended only while the app is open.
+  const [stopped, setStopped] = useState<'off' | 'failed' | null>(null)
+  /** Those whose sharing ended as they were on the screen, which the list was not read since. */
+  const [ended, setEnded] = useState<ReadonlySet<string>>(new Set())
+  const onEnded = useCallback((id: string) => setEnded((all) => (all.has(id) ? all : new Set(all).add(id))), [])
+  const nobody = shares !== null && shares.every((s) => s.ended || ended.has(s.id))
+  useEffect(() => {
+    if (!nobody) return
+    let over = false
+    const stop = async (): Promise<void> => {
+      if ((await reminder.read()).at === null) return
+      const went = await reminder.off().then(
+        () => 'off' as const,
+        (e: unknown) => {
+          console.error('Could not turn the daily reminder off.', e)
+          return 'failed' as const
+        },
+      )
+      if (!over) setStopped(went)
+    }
+    stop().catch((e: unknown) => console.error('Could not read the daily reminder.', e))
+    return () => {
+      over = true
+      setStopped(null)
+    }
+  }, [nobody, reminder])
 
   /**
    * At the one this phone still has open, if it has: only one may be, and a form that is
@@ -122,12 +156,16 @@ export default function App({
   return (
     <List
       client={client}
+      reminder={reminder}
+      nobody={nobody}
+      stopped={stopped}
       states={states}
       returnTo={left}
       shares={shares}
       failed={failed}
       now={now}
       onChanged={() => void load()}
+      onEnded={onEnded}
       onFollow={() => void follow()}
       onHistory={setViewing}
     />
@@ -149,16 +187,24 @@ const goTo = (share: string): boolean => {
 
 function List({
   client,
+  reminder,
+  nobody,
+  stopped,
   states,
   returnTo,
   shares,
   failed,
   now,
   onChanged,
+  onEnded,
   onFollow,
   onHistory,
 }: {
   client: CaregiverClient
+  reminder: DailyReminder
+  /** Whether it is known that nobody is followed, and what came of turning the reminder off then. */
+  nobody: boolean
+  stopped: 'off' | 'failed' | null
   states: ShareStates
   /** The person this comes back from, whose section the focus goes to. */
   returnTo: string | null
@@ -166,6 +212,7 @@ function List({
   failed: string | null
   now: () => number
   onChanged: () => void
+  onEnded: (share: string) => void
   onFollow: () => void
   onHistory: (share: string) => void
 }): React.JSX.Element {
@@ -221,16 +268,37 @@ function List({
                 share={share}
                 now={now}
                 onChanged={onChanged}
+                onEnded={onEnded}
                 onHistory={() => onHistory(share.id)}
               />
             </SectionBoundary>
           </div>
         ))}
       </div>
+      {/* There before it says anything, so a screen reader hears it said. */}
+      {nobody && (
+        <p role="status" className={stopped === null ? undefined : 'mt-10'}>
+          {stopped === 'off' &&
+            'The daily reminder has been turned off, since this phone follows nobody now. It can ' +
+              'be turned on again once it does.'}
+          {stopped === 'failed' &&
+            'This phone follows nobody now, and the daily reminder could not be turned off just ' +
+              'now. Opening the app again tries once more.'}
+        </p>
+      )}
       {shares !== null && (
         <button type="button" onClick={onFollow} className={`mt-10 ${PRIMARY}`}>
           {shares.length === 0 ? 'Follow someone' : 'Follow someone else'}
         </button>
+      )}
+      {shares !== null && !nobody && (
+        <SectionBoundary
+          fallback="The daily reminder could not be shown. It is as it was."
+          className={`mt-10 ${CARD_BOX}`}
+          resetKey={reminder}
+        >
+          <Reminder reminder={reminder} />
+        </SectionBoundary>
       )}
     </main>
   )

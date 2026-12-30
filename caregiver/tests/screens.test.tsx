@@ -4,11 +4,12 @@ import { act, cleanup, fireEvent, render, screen, within } from '@testing-librar
 import { JOIN_POLL_MS, REQUEST_WINDOW_MS } from '@kinvue/core/sync/protocol'
 import { type SharedRecord, toShared } from '@kinvue/core/share'
 import { scoreSession } from '@kinvue/core/scoring'
-import { history as days, session } from '../../core/tests/helpers'
+import { history as days, NOTHING, session } from '../../core/tests/helpers'
 import { NewerKeptError } from '../keeping'
 import type { PairingState } from '../pairing'
 import type { CaregiverClient, ShareListed, ShareShown } from '../phone'
 import type { Received } from '../receive'
+import type { DailyReminder } from '../reminder'
 import App from '../screens/App'
 import { BACK } from '../screens/back'
 import { DAYS_AT_ONCE } from '../screens/History'
@@ -43,6 +44,14 @@ const HELD = holding(TODAY) as Extract<ShareShown, { ended: false }>
 
 let shares: ShareListed[]
 let client: ReturnType<typeof stand>
+let reminder: ReturnType<typeof reminding>
+function reminding() {
+  return {
+    read: vi.fn<DailyReminder['read']>(async () => ({ at: null, allowed: true })),
+    set: vi.fn<DailyReminder['set']>(async (at) => ({ at, allowed: true })),
+    off: vi.fn<DailyReminder['off']>(async () => ({ at: null, allowed: true })),
+  }
+}
 function stand() {
   return {
     pairing: {
@@ -67,7 +76,7 @@ function stand() {
 const settle = () => act(async () => void (await vi.advanceTimersByTimeAsync(0)))
 const pass = (ms: number) => act(async () => void (await vi.advanceTimersByTimeAsync(ms)))
 async function open(now = () => NOW): Promise<void> {
-  render(<App client={client as unknown as CaregiverClient} now={now} />)
+  render(<App client={client as unknown as CaregiverClient} reminder={reminder} now={now} />)
   await settle()
 }
 const press = async (name: string): Promise<void> => {
@@ -87,6 +96,7 @@ beforeEach(() => {
   vi.useFakeTimers()
   shares = [MUM]
   client = stand()
+  reminder = reminding()
 })
 afterEach(() => {
   cleanup()
@@ -342,7 +352,7 @@ describe('a recovery card in use (KV-344)', () => {
     client.card.mockResolvedValue(null)
     await press('Ask for new check-ins')
     expect(status()).toBe('')
-    expect(screen.getByRole('status').textContent).toBe('Mum: sharing with this phone has ended.')
+    expect(screen.getByText('Mum: sharing with this phone has ended.').getAttribute('role')).toBe('status')
     expect(document.body.textContent).not.toContain('card')
   })
 
@@ -426,6 +436,129 @@ describe('a recovery card in use (KV-344)', () => {
     const [mum, dad] = within(screen.getByRole('navigation')).getAllByRole('button')
     expect(mum?.textContent).not.toContain('Sharing')
     expect(dad?.textContent).toMatch(/Looks normal\. Sharing is set to end on/)
+  })
+})
+
+describe('the daily reminder (KV-43)', () => {
+  const section = () => within(screen.getByRole('region', { name: 'Daily reminder' }))
+  const said = (): string => screen.getByRole('region', { name: 'Daily reminder' }).textContent ?? ''
+  const back = () => act(async () => void document.dispatchEvent(new Event('visibilitychange')))
+  const SIX = new Date(2000, 0, 1, 18).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })
+
+  it('is off until the caregiver turns it on, at the time they choose', async () => {
+    await open()
+    expect(said()).toContain('Off.')
+    expect(reminder.set).not.toHaveBeenCalled()
+    fireEvent.change(section().getByLabelText('What time?'), { target: { value: '07:30' } })
+    await press('Remind me every day')
+    expect(reminder.set).toHaveBeenCalledExactlyOnceWith('07:30')
+    expect(said()).toMatch(/On, every day at about 0?7:30/)
+    expect(document.activeElement?.textContent).toBe('Daily reminder')
+    expect(section().queryByLabelText('What time?')).toBeNull()
+  })
+
+  it('can be moved or turned off, starting from the time it has', async () => {
+    // Not the time the form begins at.
+    reminder.read.mockResolvedValue({ at: '09:20', allowed: true })
+    await open()
+    expect(said()).toMatch(/On, every day at about 0?9:20/)
+    await press('Change the time')
+    expect(section().getByLabelText<HTMLInputElement>('What time?').value).toBe('09:20')
+    expect(document.activeElement).toBe(section().getByLabelText('What time?'))
+    await press('Keep it as it was')
+    expect(document.activeElement?.textContent).toBe('Daily reminder')
+    expect(reminder.set).not.toHaveBeenCalled()
+    await press('Change the time')
+    fireEvent.change(section().getByLabelText('What time?'), { target: { value: '19:15' } })
+    await press('Save the time')
+    expect(reminder.set).toHaveBeenCalledExactlyOnceWith('19:15')
+    await press('Turn it off')
+    expect(reminder.off).toHaveBeenCalledOnce()
+    expect(said()).toContain('Off.')
+  })
+
+  it('says it will not appear while the phone does not let it, and not once it does', async () => {
+    reminder.set.mockResolvedValue({ at: '18:00', allowed: false })
+    await open()
+    await press('Remind me every day')
+    expect(said()).toContain('it will not appear')
+    expect(said()).not.toContain('On, every day')
+    reminder.read.mockResolvedValue({ at: '18:00', allowed: true })
+    await back()
+    expect(said()).toContain(`On, every day at about ${SIX}.`)
+  })
+
+  it('says that no reminder is a sign of anything, and that it may be late', async () => {
+    await open()
+    expect(said()).toContain('no sign of how anyone is')
+    expect(said()).toMatch(/up to an hour late/)
+    // One it was off for is made up for, and only so long after (review of #350).
+    expect(said()).toContain('within four hours')
+    expect(said()).not.toMatch(/alert|urgent|emergency/i)
+  })
+
+  it('says when it could not be read or changed, and can be set all the same', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    reminder.read.mockRejectedValue(new Error('disk'))
+    reminder.set.mockRejectedValueOnce(new Error('disk'))
+    await open()
+    expect(section().getByRole('alert').textContent).toContain('could not be read')
+    await press('Remind me every day')
+    expect(section().getByRole('alert').textContent).toContain('could not be saved')
+    await press('Remind me every day')
+    expect(section().queryByRole('alert')).toBeNull()
+    expect(said()).toContain('On, every day')
+  })
+
+  const OFF = /reminder has been turned off, since this phone follows nobody now/
+
+  it('goes with the last person followed, and says so', async () => {
+    reminder.read.mockResolvedValue({ at: '18:00', allowed: true })
+    await open()
+    expect(screen.queryByText(OFF)).toBeNull()
+    client.receive.mockResolvedValue({ kind: 'ended' })
+    client.read.mockResolvedValue({ ended: true })
+    shares = [{ ...MUM, ended: true }]
+    await pass(ASK_EVERY_MS)
+    expect(screen.queryByRole('region', { name: 'Daily reminder' })).toBeNull()
+    expect(reminder.off).toHaveBeenCalledOnce()
+    expect(screen.getByText(OFF).getAttribute('role')).toBe('status')
+  })
+
+  it('says when it could not be turned off, and tries again as the app is next opened (review of #350)', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    reminder.read.mockResolvedValue({ at: '18:00', allowed: true })
+    reminder.off.mockRejectedValueOnce(new Error('disk'))
+    // Taken off the list since, with nothing else on the screen to say it is still on.
+    shares = []
+    await open()
+    expect(screen.getByText(/could not be turned off just now/)).toBeTruthy()
+    cleanup()
+    await open()
+    expect(reminder.off).toHaveBeenCalledTimes(2)
+    expect(screen.getByText(OFF)).toBeTruthy()
+  })
+
+  it('is not turned off, nor said to be, where it was never on (review of #350)', async () => {
+    shares = []
+    await open()
+    expect(reminder.off).not.toHaveBeenCalled()
+    expect(document.body.textContent).not.toContain('reminder')
+  })
+
+  it('is not offered with nobody to look at, and is left on while one of them is followed', async () => {
+    reminder.read.mockResolvedValue({ at: '18:00', allowed: true })
+    shares = [{ ...MUM, ended: true }, { ...MUM, id: 'b', name: 'Dad' }]
+    await open()
+    expect(screen.getByRole('region', { name: 'Daily reminder' })).toBeTruthy()
+    expect(reminder.off).not.toHaveBeenCalled()
+  })
+
+  it('is left alone while who is followed cannot be read', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    client.shares.mockRejectedValue(new Error('disk'))
+    await open()
+    expect(reminder.off).not.toHaveBeenCalled()
   })
 })
 
@@ -1062,7 +1195,7 @@ describe('several people (KV-321)', () => {
     shares = [MUM, DAD]
     held(holding(TODAY), holding(checkIn('w', '2026-09-20T09:00:00.000Z', LOOKS_DIFFERENT)))
     await open()
-    expect(lines()).toEqual(['MumLooks normal', 'DadLooks different'])
+    expect(lines()).toEqual(['MumLooks normal', 'DadLooks different (pulse above usual, and 2 more)'])
     fireEvent.click(within(screen.getByRole('navigation')).getByRole('button', { name: /Dad/ }))
     expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Dad' }))
   })
@@ -1081,10 +1214,37 @@ describe('several people (KV-321)', () => {
       holding(checkIn('old', '2026-09-18T09:00:00.000Z')),
     )
     await open()
-    expect(lines()[0]).toBe('MumLooks different, then Looks normal')
+    expect(lines()[0]).toBe('MumLooks different (pulse above usual, and 2 more); then Looks normal')
     // An old verdict is not news of today.
     expect(lines()[1]).toMatch(/^DadLast check-in .*18/)
     expect(lines()[1]).not.toContain('normal')
+  })
+
+  it('says what was noted under a verdict that looks normal too, and never how much it counts (KV-43)', async () => {
+    shares = [MUM, DAD]
+    const pain = { answers: { painReported: true } } as const
+    held(
+      holding(checkIn('p', '2026-09-20T09:00:00.000Z', pain)),
+      holding(checkIn('q', '2026-09-20T09:00:00.000Z', { ...pain, vitals: NOTHING })),
+    )
+    await open()
+    // With no reading to score nothing is noted, on the card either: the answers are there.
+    expect(lines()).toEqual(['MumLooks normal (pain reported)', 'DadNot enough to say'])
+  })
+
+  it.each([
+    ['HRV unlike their usual', 'HRV unlike their usual'],
+    ['SpO2 below usual', 'SpO2 below usual'],
+    ['HbA1c reported', 'HbA1c reported'],
+    ['A meal skipped', 'a meal skipped'],
+    ['Tired', 'tired'],
+  ])('leaves an abbreviation a newer rule may begin with as it is: %s (KV-43)', async (title, said) => {
+    shares = [MUM, DAD]
+    const record = checkIn('n', '2026-09-20T09:00:00.000Z')
+    const rule = { id: 'new', title, explanation: 'It was.', severity: 0.1 }
+    held(holding({ ...record, assessment: { ...record.assessment!, rulesVersion: 99, firedRules: [rule] } }), holding())
+    await open()
+    expect(lines()[0]).toBe(`MumLooks normal (${said})`)
   })
 
   it.each<[string, () => void]>([
@@ -1147,7 +1307,7 @@ describe('several people (KV-321)', () => {
     await settle()
     fireEvent.click(screen.getByRole('button', { name: 'Back to the latest check-ins' }))
     expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Dad' }))
-    expect(lines()).toEqual(['MumLooks normal', 'DadLooks different'])
+    expect(lines()).toEqual(['MumLooks normal', 'DadLooks different (pulse above usual, and 2 more)'])
     expect(screen.queryByText('Asking…')).toBeNull()
     await settle()
     expect(client.receive).toHaveBeenCalledTimes(asked)
@@ -1165,7 +1325,7 @@ describe('several people (KV-321)', () => {
     await settle()
     expect(await phoneBack()).toBe(true)
     expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Dad' }))
-    expect(lines()).toEqual(['MumLooks normal', 'DadLooks different'])
+    expect(lines()).toEqual(['MumLooks normal', 'DadLooks different (pulse above usual, and 2 more)'])
     expect(await phoneBack()).toBe(false)
   })
 

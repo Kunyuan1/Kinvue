@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import type { CaregiverClient, ShareListed } from '../phone'
 import CheckIn from './CheckIn'
 import { AskButton, LastAnswered, WhatIsWrong } from './Delivery'
@@ -25,6 +25,7 @@ export default function Followed({
   share,
   now,
   onChanged,
+  onEnded,
   onHistory,
 }: {
   client: CaregiverClient
@@ -33,12 +34,17 @@ export default function Followed({
   now: () => number
   /** The list of shares is no longer as it was. */
   onChanged: () => void
+  /** Sharing has ended, whether it had when the list was read or does so while it is shown. */
+  onEnded: (share: string) => void
   onHistory: () => void
 }): React.JSX.Element {
   const { id } = share
   const heading = headingOf(id)
   const on = useShare(client, states, share)
   const { held, ended } = on
+  useEffect(() => {
+    if (ended) onEnded(id)
+  }, [ended, id, onEnded])
   const [naming, setNaming] = useState(false)
 
   if (ended) return <Ended client={client} heading={heading} id={id} name={share.name} onChanged={onChanged} />

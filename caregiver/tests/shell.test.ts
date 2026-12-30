@@ -155,7 +155,7 @@ describe('the native half is ours, Capacitor’s and Google’s (KV-327)', () =>
     )
     expect(made).toEqual([
       'CaregiverApp Places', 'CaregiverApp PhoneKey', 'CaregiverApp PhoneDisk',
-      'Places SingleThreadExecutor', 'Places Kept', 'Places Sealed', 'Places Kept',
+      'Places SingleThreadExecutor', 'Places Kept', 'Places Sealed', 'Places Kept', 'Places Kept',
     ])
   })
 
@@ -173,8 +173,8 @@ describe('the native half is ours, Capacitor’s and Google’s (KV-327)', () =>
   it('answers every name the page calls it by', () => {
     const plugin = code(`${JAVA}/PhonePlugin.java`)
     const page = text('caregiver/shell/main.tsx')
-    expect(page).toContain(`registerPlugin<Native>('${all(plugin, /@CapacitorPlugin\(name = "(\w+)"\)/g)[0]}')`)
-    const methods: Record<keyof Native, true> = { read: true, write: true, remove: true, request: true, stop: true }
+    expect(page).toContain(`registerPlugin<Native>('${all(plugin, /@CapacitorPlugin\(\s*name = "(\w+)"/g)[0]}')`)
+    const methods: Record<keyof Native, true> = { read: true, write: true, remove: true, request: true, stop: true, reminder: true, remindAt: true, remindNoMore: true }
     expect(all(plugin, /@PluginMethod\s+public void (\w+)\(PluginCall call\)/g)).toEqual(Object.keys(methods))
   })
 })
@@ -182,12 +182,39 @@ describe('the native half is ours, Capacitor’s and Google’s (KV-327)', () =>
 describe('what the phone gives the app, and what leaves it (T5, T12)', () => {
   const manifest = xml(`${ANDROID}/app/src/main/AndroidManifest.xml`)
 
-  it('asks for the network and the phone’s unlock', () => {
+  it('asks for the network, the phone’s unlock and a daily reminder', () => {
     expect(all(manifest, /<uses-permission android:name="([^"]+)" \/>/g)).toEqual([
       'android.permission.INTERNET', 'android.permission.USE_BIOMETRIC',
+      'android.permission.POST_NOTIFICATIONS', 'android.permission.RECEIVE_BOOT_COMPLETED',
     ])
-    // The first screen, and no other way in: no link, no file, no other app.
-    expect(all(manifest, /<(activity|service|receiver|provider|action|data)\b/g)).toEqual(['activity', 'action'])
+    // The first screen, and no other way in: no link, no file, no other app. The receiver hears
+    // Android alone: a restart, an update, and the clock or its zone being changed (KV-43).
+    expect(all(manifest, /<(activity|service|receiver|provider|data)\b/g)).toEqual(['activity', 'receiver'])
+    expect(all(manifest, /<action android:name="([^"]+)" \/>/g)).toEqual([
+      'android.intent.action.MAIN',
+      'android.intent.action.BOOT_COMPLETED', 'android.intent.action.MY_PACKAGE_REPLACED',
+      'android.intent.action.TIME_SET', 'android.intent.action.TIMEZONE_CHANGED',
+    ])
+    expect(manifest).toMatch(/<receiver\s+android:name="\.ReminderReceiver"\s+android:exported="false">/)
+  })
+
+  it('reminds in words that say nothing of anyone, and are the same every day (KV-43, T6)', () => {
+    const reminder = code(`${JAVA}/Reminder.java`)
+    expect(all(reminder, /\.setContent(?:Title|Text)\((.+)\)$/gm)).toEqual([
+      'app.getString(R.string.reminder_title)', 'app.getString(R.string.reminder_text)',
+    ])
+    // Whatever is set on it, whole: a subtitle, a bigger text or a picture would be one more place.
+    expect(all(reminder, /^\s+\.(set\w+)\(/gm)).toEqual([
+      'setAction', 'setSmallIcon', 'setContentTitle', 'setContentText', 'setCategory', 'setContentIntent', 'setAutoCancel',
+    ])
+    const words = xml(`${ANDROID}/app/src/main/res/values/strings.xml`)
+    expect(all(words, /<string name="reminder_\w+">([^<]+)</g)).toEqual([
+      'Daily reminder',
+      'Time to look at the check-ins',
+      'Your daily reminder. It comes every day, new check-in or not.',
+    ])
+    // Nobody sends it: Google's push would come as a library, and it is not one of these.
+    expect(json('package-lock.json')).not.toHaveProperty(['packages', 'node_modules/@capacitor/push-notifications'])
   })
 
   it('keeps everything out of backups and off a new phone', () => {
@@ -203,7 +230,7 @@ describe('what the phone gives the app, and what leaves it (T5, T12)', () => {
     }
     expect(rules).not.toContain('<include')
     // And where Android itself backs nothing up, which Capacitor also serves no page from.
-    const folders = ['CaregiverApp', 'PhonePlugin', 'MainActivity', 'Places', 'Kept'].flatMap((f) =>
+    const folders = ['CaregiverApp', 'PhonePlugin', 'MainActivity', 'Places', 'Kept', 'Reminder', 'ReminderReceiver'].flatMap((f) =>
       all(code(`${JAVA}/${f}.java`), /\b(get\w*(?:Dirs?|Directory)|openFile\w+|getSharedPreferences)\(/g),
     )
     expect(folders).toEqual(['getNoBackupFilesDir'])

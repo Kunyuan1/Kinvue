@@ -27,12 +27,19 @@ import { createRelayServer } from '../../relay/server'
 import { createRelayStore, type RelayStore } from '../../relay/store'
 import { listening } from '../../relay/tests/helpers'
 import type { Keeping, Phone } from '../keeping'
+import type { DailyReminder } from '../reminder'
 
 /**
  * A phone's storage in memory, and the other two ends as they really are: the household's
  * relay over HTTP, and the check-in device's own pairing and sealing. The phone shares no
  * code with either but `core/`, so where they agree, two implementations agree.
  */
+
+/** A phone whose daily reminder is off, and stays off (KV-43). */
+export function noReminder(): DailyReminder {
+  const off = async () => ({ at: null, allowed: true })
+  return { read: off, set: off, off }
+}
 
 /** A place kept in a map, that remembers what was asked of it and can refuse a write. */
 export function memory(): Keeping & {
