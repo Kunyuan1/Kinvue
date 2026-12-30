@@ -2,10 +2,13 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { CARD_WAIT_MS } from '@kinvue/core/sync/card'
 import type { TrustCipher } from '../../app/main/cipher'
 import { type ApprovedViewer, createViewerStore, type ViewerStore } from '../../app/main/device-viewers'
 import { createOutboxStore, type OutboxStore } from '../../app/main/outbox'
 import { type Sent, sendOnce } from '../../app/main/outbox-send'
+import { noteUse } from '../../app/main/card-agrees'
+import { cardKeyOf, cardStandingOf, createCardClient, makeCard } from '../../app/main/recovery-card'
 import { createCheckInStore, whoseOf } from '../check-ins'
 import { newSecrets, publicKeys, random32 } from '../crypto'
 import { type CaregiverClient, createCaregiverClient } from '../phone'
@@ -96,6 +99,28 @@ const checkIn = (who: Caregiver, ...ids: string[]) =>
   )
 const receive = (who: Caregiver) => who.client.receive('')
 
+/** A card made and kept as the Sharing screen does it, and what its holder does with it. */
+async function card() {
+  const made = await makeCard(home.client, cardStandingOf(await home.client.card())?.card ?? null)
+  if (made.outcome !== 'made') throw new Error(made.outcome)
+  await list.cards.made({ key: made.key, address: home.client.address, replaces: made.replaces })
+  const inHand = await cardKeyOf(made.code)
+  if (inHand === null) throw new Error('not a card')
+  return createCardClient({ address: home.base, card: inHand, now: () => home.clock.at })
+}
+/** Its use called off, as the Sharing screen does it. */
+async function callOff(): Promise<void> {
+  const standing = cardStandingOf(await home.client.card())
+  if (standing?.card == null) throw new Error('no card')
+  expect(await home.client.cancelCard(standing)).toEqual({ outcome: 'cancelled' })
+  await list.cards.voided(standing.card, true)
+}
+const noteOf = async () => {
+  await vi.waitFor(() => expect(list.disagreed.now()).not.toBeNull())
+  const { at: _at, ...said } = list.disagreed.now()!
+  return said
+}
+
 /** Ana's sharing ended, as the Sharing screen does it. */
 async function remove(who: Caregiver): Promise<void> {
   await list.end(who.viewer.shareId)
@@ -122,7 +147,7 @@ describe('a relay restored from a backup', () => {
     expect(await receive(ana)).toEqual({ kind: 'ended' })
     expect(await ana.held()).toBeNull()
     // Written once the pass is over, which does not wait for it (review of #353).
-    await vi.waitFor(() => expect(list.disagreed.at()).not.toBeNull())
+    await vi.waitFor(() => expect(list.disagreed.now()).not.toBeNull())
     expect(failures).toEqual([])
   })
 
@@ -143,10 +168,10 @@ describe('a relay restored from a backup', () => {
     expect(await pass()).toEqual({ kind: 'sent', posted: 1, waiting: 1, stuck: [] })
     expect(await receive(ana)).toEqual({ kind: 'ended' })
     expect(await receive(ben)).toMatchObject({ added: 1 })
-    expect(list.disagreed.at()).toBeNull()
+    expect(list.disagreed.now()).toBeNull()
     answer(false)
     expect(await approving).toMatchObject({ declined: true })
-    await vi.waitFor(() => expect(list.disagreed.at()).not.toBeNull())
+    await vi.waitFor(() => expect(list.disagreed.now()).not.toBeNull())
   })
 
   it('and one never restored, that only never heard of a removal, ends it with nothing noted (review of #353)', async () => {
@@ -161,7 +186,7 @@ describe('a relay restored from a backup', () => {
     expect(await receive(ana)).toEqual({ kind: 'ended' })
     expect(await ana.held()).toBeNull()
     await vi.waitFor(() => expect(list.removed()).toEqual([{ key: ana.viewer.viewer.key, ended: true }]))
-    expect(list.disagreed.at()).toBeNull()
+    expect(list.disagreed.now()).toBeNull()
   })
 
   it('from before someone was approved: put back without pairing again, and their phone carries on', async () => {
@@ -214,6 +239,105 @@ describe('a relay restored from a backup', () => {
     const before = await home.backUp()
     await pass()
     expect(await home.backUp()).toBe(before)
-    expect(list.disagreed.at()).toBeNull()
+    expect(list.disagreed.now()).toBeNull()
+  })
+})
+
+describe('the recovery card, and a relay restored from a backup (KV-352)', () => {
+  it('from before it was made: given back, and the one on paper ends sharing', async () => {
+    const ana = await approved('Ana')
+    const backup = await home.backUp()
+    const paper = await card()
+    await home.restore(backup)
+    expect(await paper.standing()).toEqual({ outcome: 'not-known' })
+
+    await pass()
+    expect(await noteOf()).toEqual({ card: 'works', calledOff: false, useLost: false })
+    expect(await paper.use()).toMatchObject({ outcome: 'standing', standing: { use: { at: home.clock.at } } })
+    home.clock.at += CARD_WAIT_MS
+    expect(await receive(ana)).toEqual({ kind: 'ended' })
+    expect(failures).toEqual([])
+  })
+
+  it('from before it was replaced: the old one is good for nothing again, the new one works', async () => {
+    const ana = await approved('Ana')
+    const old = await card()
+    const backup = await home.backUp()
+    const paper = await card()
+    await home.restore(backup)
+    expect(await old.standing()).toMatchObject({ outcome: 'standing' })
+    await pass()
+    expect(await old.use()).toEqual({ outcome: 'not-known' })
+    expect(await paper.standing()).toMatchObject({ outcome: 'standing' })
+    expect(await receive(ana)).toMatchObject({ kind: 'received' })
+    expect(await noteOf()).toEqual({ card: 'works', calledOff: false, useLost: false })
+    // Agreed now: a second pass finds nothing.
+    await list.disagreed.clear()
+    await pass()
+    expect(list.disagreed.now()).toBeNull()
+    expect(failures).toEqual([])
+  })
+
+  it('from while one since called off was in use: called off again, and nobody’s sharing ends', async () => {
+    const ana = await approved('Ana')
+    const paper = await card()
+    await paper.use()
+    const backup = await home.backUp()
+    await callOff()
+    // Let in since, which the relay refuses while a card is in use there.
+    const ben = await approved('Ben')
+    await home.restore(backup)
+    home.clock.at += CARD_WAIT_MS - 60_000
+    expect(await pass()).toMatchObject({ kind: 'sent', stuck: [] })
+    expect(await noteOf()).toEqual({ card: null, calledOff: true, useLost: false })
+    home.clock.at += CARD_WAIT_MS
+    for (const who of [ana, ben]) expect(await receive(who)).toMatchObject({ kind: 'received' })
+    expect(failures).toEqual([])
+  })
+
+  it('from before it was used: said, and it can be used again', async () => {
+    await approved('Ana')
+    const paper = await card()
+    const backup = await home.backUp()
+    await paper.use()
+    await noteUse(list, cardStandingOf(await home.client.card())!)
+    await home.restore(backup)
+    await pass()
+    expect(await noteOf()).toEqual({ card: 'works', calledOff: false, useLost: true })
+    expect(await paper.use()).toMatchObject({ standing: { use: { at: home.clock.at } } })
+  })
+
+  /**
+   * What this device cannot put right (T21): the relay ends every share at its first look, before
+   * anyone can ask it anything. Only the newest backup avoids it (#46).
+   */
+  it('from while one since called off was in use, its 72 hours over: ended before it can be asked', async () => {
+    const ana = await approved('Ana')
+    const paper = await card()
+    await paper.use()
+    const backup = await home.backUp()
+    await callOff()
+    // Told that the card is void: their phone deletes nothing on the relay's word.
+    expect(await receive(ana)).toMatchObject({ kind: 'received' })
+    await checkIn(ana, 'one')
+    await pass()
+    await receive(ana)
+    await home.restore(backup)
+    home.clock.at += CARD_WAIT_MS
+    expect(await pass()).toMatchObject({ kind: 'ended' })
+    expect(await receive(ana)).not.toEqual({ kind: 'ended' })
+    expect(await ana.held()).toHaveLength(1)
+    expect(list.cards.now()).toMatchObject({ current: null, void: [{ told: true }] })
+  })
+
+  it('and left alone when it is the newest', async () => {
+    await approved('Ana')
+    await card()
+    await card()
+    await home.restore(await home.backUp())
+    const before = await home.backUp()
+    await pass()
+    expect(await home.backUp()).toBe(before)
+    expect(list.disagreed.now()).toBeNull()
   })
 })

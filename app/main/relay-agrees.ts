@@ -1,4 +1,5 @@
-import type { ApprovedViewer, Removed, ViewerStore } from './device-viewers'
+import { agreeCard } from './card-agrees'
+import type { ApprovedViewer, CardsKept, Removed, ViewerStore } from './device-viewers'
 import type { Standing } from './outbox-send'
 import type { RelayClient } from './relay-client'
 
@@ -19,10 +20,12 @@ import type { RelayClient } from './relay-client'
  *   share it has as ended.
  * - **A phone the relay says has less than before** is put forward to where it had got to: it
  *   signed for that much, and what it signed for is no longer kept here to send.
+ * - **And the recovery card** (KV-352, `card-agrees.ts`), before anyone is put back: the relay
+ *   lets nobody in while one is in use, as one called off since the backup may be again.
  */
 
 /** What this needs of the list of who has access. */
-export type Listed = Pick<ViewerStore, 'list' | 'disagreed' | 'endedAtRelay'>
+export type Listed = Pick<ViewerStore, 'list' | 'disagreed' | 'endedAtRelay' | 'cards'>
 
 /** What the relay has once it was told again. */
 export interface Agreed {
@@ -48,9 +51,10 @@ const isSentTo = (list: Listed, v: ApprovedViewer): boolean | null =>
 
 /**
  * What the relay has once it was told again what it had wrong. `sentTo` is who was sent to, and
- * `removed` whoever was taken off the list, **before** the relay was asked, so a change made
- * while it answered is not taken for something forgotten; `had` is how far the relay last said
- * each phone had got. Throws nothing: what was not done is told to `failed`.
+ * `removed` whoever was taken off the list, and `cards` what was kept of the recovery cards,
+ * **before** the relay was asked, so a change made while it answered is not taken for something
+ * forgotten; `had` is how far the relay last said each phone had got. Throws nothing: what was not
+ * done is told to `failed`.
  *
  * **It never waits for the list to be written** (review of #353): a write waits for an approval
  * in progress, dialog and all, and every check-in would wait to be sent behind it.
@@ -60,6 +64,7 @@ export async function agreeing(steps: {
   viewers: Listed
   sentTo: readonly ApprovedViewer[]
   removed: readonly Removed[]
+  cards: CardsKept | null
   standings: readonly Standing[]
   had: (v: ApprovedViewer) => number
   failed: (err: unknown) => void
@@ -67,9 +72,10 @@ export async function agreeing(steps: {
   const { client, viewers, sentTo, removed, had, failed } = steps
   let standings = [...steps.standings]
   const refused: ApprovedViewer[] = []
-  let unfinished = false
+  const card = await agreeCard({ client, viewers, before: steps.cards, failed })
+  let { unfinished } = card
   /** Whether the relay had forgotten something it was known to have. */
-  let forgot = false
+  let { forgot } = card
 
   /** Asks for `key`'s share to be ended: whether the relay said that it did. */
   const end = async (key: string): Promise<boolean> => {
@@ -127,8 +133,7 @@ export async function agreeing(steps: {
     }
   }
 
-  // Kept for the Sharing screen: what else such a relay has forgotten, a recovery card, this
-  // cannot put right.
-  if (forgot) void viewers.disagreed.note().catch(failed)
+  // Kept for the Sharing screen, with what became of the recovery card.
+  if (forgot) void viewers.disagreed.note(card).catch(failed)
   return { standings, refused, unfinished }
 }

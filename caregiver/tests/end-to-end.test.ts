@@ -50,7 +50,13 @@ function sending(records: SessionRecord[], viewers: ApprovedViewer[], gone: stri
     list: () => viewers,
     removed: () => [],
     endedAtRelay: async () => undefined,
-    disagreed: { at: () => null, note: async () => undefined, clear: async () => undefined },
+    disagreed: { now: () => null, note: async () => undefined, clear: async () => undefined },
+    cards: {
+      now: () => null,
+      made: async () => undefined,
+      voided: async () => undefined,
+      used: async () => undefined,
+    },
   }
   const failed = (err: unknown): void => {
     throw err

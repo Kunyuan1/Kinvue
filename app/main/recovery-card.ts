@@ -79,7 +79,13 @@ export async function cardKeyOf(typed: string): Promise<CardKey | null> {
 
 export type MadeCard =
   /** The code to print, for the only time. The relay has its key, and any card before it is void. */
-  | { outcome: 'made'; code: string }
+  | {
+      outcome: 'made'
+      code: string
+      /** Its public key, and that of the one it took the place of: what the device keeps (KV-352). */
+      key: string
+      replaces: string | null
+    }
   /** One is in use: it is cancelled first. */
   | { outcome: 'in-use' }
   /** Another is there than the one this was to replace, and stands: this one is no card. */
@@ -107,7 +113,7 @@ export async function makeCard(relay: RelayClient, replaces: string | null): Pro
     const answer = await relay.setCard(key, replaces)
     // A 5xx is as good as none: a proxy gives one for an answer that was lost behind it.
     if (answer === null || answer.status >= 500) return { outcome: 'unreachable', again: give }
-    if (answer.status === 204) return { outcome: 'made', code }
+    if (answer.status === 204) return { outcome: 'made', code, key, replaces }
     const said = answer.status === 409 ? errorOf(answer.body) : null
     if (said === REFUSED.cardInUse) return { outcome: 'in-use' }
     if (said === REFUSED.cardChanged) return { outcome: 'changed' }

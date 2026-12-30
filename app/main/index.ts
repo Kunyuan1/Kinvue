@@ -900,7 +900,12 @@ function registerIpc(
   );
   handle(
     "sharing:cancelCard",
-    (event): Promise<CardResult> => sharing.cancelCard(confirmIn(event)),
+    async (event): Promise<CardResult> => {
+      const result = await sharing.cancelCard(confirmIn(event));
+      // One the relay did not answer for is asked for again there (KV-352).
+      outbox.changed();
+      return result;
+    },
   );
   // KV-342. Using one, from any computer: typed into a window of main's own, over this one, so
   // the page never has the code. It asks nothing of sharing here, which may not be set up.
@@ -1058,6 +1063,10 @@ app.whenReady().then(async () => {
   const deviceKeys = createDeviceKeyStore(join(userData, "device-keys.json"), cipher);
   const listed = createViewerStore(join(userData, "viewers.json"), cipher, {
     isPerson: async (id) => (await store.people()).some((p) => p.id === id),
+    // Found with no screen asking (KV-352): a dashboard already open reads the note.
+    noted: () => {
+      for (const window of BrowserWindow.getAllWindows()) window.webContents.send("sharing:noted");
+    },
   });
   // KV-302, KV-304. Each viewer's stream, beside the list and sealed the same way; filled
   // from the history and sent whenever who is sent to, or what, may have changed. The list

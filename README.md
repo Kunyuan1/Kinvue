@@ -213,7 +213,8 @@ app/                     the desktop app (its package is still named `kinvue`, b
                          written over a file that will not open (KV-286, #40); one
                          being removed is kept, never sealed to, until the relay
                          has ended their share (KV-300, #45); then only their key
-                         is remembered, to end it again (KV-351)
+                         is remembered, to end it again (KV-351); and which recovery
+                         card is good, by public key, never its code (KV-352)
     outbox.ts            each viewer's stream: their check-ins as messages, numbered
                          and linked, each sealed once and kept so, until the relay
                          says it was acknowledged; nothing once handed to the relay
@@ -234,6 +235,9 @@ app/                     the desktop app (its package is still named `kinvue`, b
     relay-agrees.ts      a relay restored from an older backup told again who has
                          access: one removed ended again, one it forgot put back,
                          from where their phone had got to; no Electron (KV-351)
+    card-agrees.ts       and which recovery card is good: a void one it has again
+                         taken away, the one made last given back; no Electron
+                         (KV-352)
     device-keys.ts       the check-in device's own keys: made when asked, sealed under
                          the OS's own key and read only then, written once and never
                          replaced; signs for the relay client and seals for the
@@ -322,6 +326,8 @@ app/                     the desktop app (its package is still named `kinvue`, b
                          (KV-340, #45)
       UseCard.tsx        the way to use one, under Sharing and on the first screen: only
                          the button (KV-342, #45)
+      RelayNoted.tsx     at the top: that the relay had forgotten something, with where
+                         to read what it means (KV-352)
       SinceLast.tsx      at the top: that it has been longer than usual since their last
                          check-in, or nothing (KV-346)
       DeliveryLine.tsx   under the latest check-in: whether each viewer's phone has
@@ -1042,6 +1048,13 @@ them checkable:
   check-in, or when the list or the relay's address changes. If the relay does not say that it
   did, it is asked again soon. Someone the backup is too old to know is put back in the same
   way, without pairing again.
+
+  It does the same for the recovery card, below, and for that keeps the public key of the card
+  made last and of each one before it, never a code (KV-352). The card on paper goes on
+  working, and one that was replaced or cancelled does not start again. If the card had been
+  used and the relay has forgotten that, the note under Sharing says so. One case it cannot
+  stop: a backup from while a card was in use, restored after its 72 hours, ends sharing even if
+  that card had been cancelled since. So a relay is only ever restored from its newest backup.
 
   **If this computer is lost, stolen or broken** (KV-340, #45), a recovery card kept on
   paper ends sharing without it. It is made here, by the cared-for person, and

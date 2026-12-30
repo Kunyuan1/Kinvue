@@ -29,6 +29,7 @@ import {
 import { APPROVAL_PROBLEM, type ApprovedViewer, type ViewerStore, type ViewersStatus } from './device-viewers'
 import type { DeviceSigner } from './envelope-seal'
 import type { OpenedPlace } from './card-place'
+import { noteUse } from './card-agrees'
 import { fetchedIn } from './fetched'
 import { cardStandingOf, type MadeCard, makeCard } from './recovery-card'
 import { createCallQueue } from './call-queue'
@@ -815,9 +816,20 @@ export function createSharing(options: SharingOptions): Sharing {
     const standing = cardStandingOf(said)
     if (standing === null && !endedByCard(said)) return CARD_UNKNOWN
     cardTurned()
+    if (standing !== null) noted(noteUse(viewers, standing))
     const use = standing?.use ?? null
     cardUsed = use === null ? null : { step: 'used', at: use.at, endsAt: use.endsAt }
     return standing ?? CARD_ENDED
+  }
+
+  /**
+   * What is kept of the cards, for a relay restored from a backup (KV-352). Never what a card made
+   * or cancelled waits on or fails by: without it, that relay is only not told which is good.
+   */
+  const noted = (keeping: Promise<void>): void => {
+    keeping.catch((err: unknown) => {
+      console.error('What is kept of the recovery card could not be written.', err)
+    })
   }
 
   /** Where the card stands, asked now. Not known whenever it could not be asked. */
@@ -828,6 +840,8 @@ export function createSharing(options: SharingOptions): Sharing {
       if (at.step === 'later') return { step: 'unknown', words: CARD_NOT_ASKED }
       if (at.step === 'cannot') return { step: 'cannot-ask', words: `${at.words} ${CARD_CANNOT_ASK}` }
       const answer = await clientFor(at.address, at.signer).card()
+      const standing = cardStandingOf(answer)
+      if (standing !== null) noted(noteUse(viewers, standing))
       return cardNowOf(answer, toFinish(at.address)?.until ?? null)
     } catch (err) {
       console.error('Could not ask the relay about the recovery card.', err)
@@ -980,13 +994,17 @@ export function createSharing(options: SharingOptions): Sharing {
         // Only those listed: one never confirmed is dropped once the relay is asked again. Asked
         // now, not remembered (review of #343): whatever the screen shows, nobody from before a
         // card ended sharing is listed under a new enrolment.
-        if ((viewers.list()?.length ?? 0) > 0) {
+        const listed = (viewers.list()?.length ?? 0) > 0
+        // With a card kept too: one that ended sharing is used up, and not given to the relay
+        // again under the new enrolment (KV-352).
+        if (listed || viewers.cards.now()?.current != null) {
           const said = await client.deliveries()
           if (enrolledBy(said) === null) {
             return { ok: false, words: enrolWords('unreachable', client.address, null) }
           }
           sharingOver = endedByCard(said)
-          if (sharingOver) return { ok: false, words: LIST_HELD }
+          if (sharingOver && listed) return { ok: false, words: LIST_HELD }
+          if (sharingOver) await viewers.clear()
         }
         const enrolment = await client.enrol(token)
         if (enrolment.outcome !== 'enrolled') return { ok: false, words: enrolment.words }
@@ -1000,11 +1018,16 @@ export function createSharing(options: SharingOptions): Sharing {
         const v = await viewers.load()
         const list = viewers.list()
         if (list === null) return { known: false, words: viewersWords(v) }
-        const disagreed = viewers.disagreed.at()
+        const disagreed = viewers.disagreed.now()
+        const cards = viewers.cards.now()
+        // Of someone still listed: the list cleared, the card that ended them is void here too.
+        const noGoodCard =
+          sharingOver && list.length > 0 && cards?.current === null && cards.void.length > 0
         return {
           known: true,
           over: sharingOver,
           ...(disagreed === null ? {} : { disagreed }),
+          ...(noGoodCard ? { noGoodCard } : {}),
           viewers: list.map(({ shareId: id, personId, name, painNote, approvedAt, ending }) => ({
             shareId: id,
             personId,
@@ -1276,6 +1299,7 @@ export function createSharing(options: SharingOptions): Sharing {
             place.drop(made.outcome === 'refused' && !ended)
             return { ok: false, words: ended ? CARD_ENDED : CARD_NOT_MADE[made.outcome] }
           }
+          noted(viewers.cards.made({ key: made.key, address, replaces: made.replaces }))
           const madeOn = dayOf({ capturedAt: new Date(now()).toISOString() })
           if (!(await place.show({ code: made.code, address, madeOn }))) {
             const words =
@@ -1307,6 +1331,13 @@ export function createSharing(options: SharingOptions): Sharing {
           if (answer !== 'yes') return { ok: false, words: refused('card-cancel', answer) }
           const came = await client.cancelCard(standing)
           cardTurned()
+          // Not known to have been heard, it is what the person asked for all the same: the
+          // outbox's next pass asks again (`card-agrees.ts`).
+          if (standing.card !== null && (came.outcome === 'cancelled' || came.outcome === 'unreachable')) {
+            await viewers.cards.voided(standing.card, came.outcome === 'cancelled').catch((err: unknown) => {
+              console.error('That the recovery card is void could not be written here.', err)
+            })
+          }
           const ended = came.outcome === 'refused' && came.status === 410
           // `not-used` is the relay's word too: cancelled by an ask whose answer was lost.
           if (ended || came.outcome === 'cancelled' || came.outcome === 'not-used') cardUsed = null

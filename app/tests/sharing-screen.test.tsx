@@ -28,6 +28,7 @@ import {
   type PairingResult,
   type PairingShown,
   type ForgetResult,
+  type RelayNote,
   type RemoveResult,
   type SetUpResult,
   type SharingStatus,
@@ -1206,11 +1207,12 @@ describe('the recovery card (KV-340)', () => {
 
 describe('a relay found to disagree with this computer (KV-351)', () => {
   const nobody: AccessNow = { known: true, over: false, offers: [], viewers: [] }
+  const NOTE: RelayNote = { at: '2026-12-29T17:00:00.000Z', card: 'unsure', calledOff: false, useLost: false }
   const note = (): HTMLElement | null => screen.queryByRole('group', { name: 'The relay and this computer' })
 
   it('says when, what is left to do, and nobody’s name, until it is closed', async () => {
     api.sharingStatus.mockResolvedValue(READY)
-    api.sharingAccess.mockResolvedValue({ ...nobody, disagreed: '2026-12-29T17:00:00.000Z' })
+    api.sharingAccess.mockResolvedValue({ ...nobody, disagreed: NOTE })
     shown()
     await settle()
     const said = note()?.textContent ?? ''
@@ -1235,7 +1237,7 @@ describe('a relay found to disagree with this computer (KV-351)', () => {
     await settle()
     expect(note()).toBeNull()
     cleanup()
-    api.sharingAccess.mockResolvedValue({ ...nobody, disagreed: '2026-12-29T17:00:00.000Z' })
+    api.sharingAccess.mockResolvedValue({ ...nobody, disagreed: NOTE })
     api.closeDisagreed.mockRejectedValueOnce(new Error('disk full'))
     vi.spyOn(console, 'error').mockImplementation(() => undefined)
     shown()
@@ -1243,6 +1245,43 @@ describe('a relay found to disagree with this computer (KV-351)', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Close what is said of the relay' }))
     await settle()
     expect(note()).not.toBeNull()
+  })
+})
+
+describe('what a relay that has forgotten comes to for the recovery card (KV-352)', () => {
+  const at = '2026-12-29T17:00:00.000Z'
+  const said = async (note: Partial<RelayNote>, status: SharingStatus = READY): Promise<string> => {
+    cleanup()
+    api.sharingStatus.mockResolvedValue(status)
+    api.sharingAccess.mockResolvedValue({
+      known: true, over: false, offers: [], viewers: [],
+      disagreed: { at, card: null, calledOff: false, useLost: false, ...note },
+    })
+    shown()
+    await settle()
+    return screen.getByRole('group', { name: 'The relay and this computer' }).textContent ?? ''
+  }
+  const WORKS = 'The recovery card made last still works'
+  const UNSURE = 'Make a new one below'
+  const CALLED_OFF = 'This computer called that off again, so sharing goes on'
+  const USE_LOST = 'Sharing will not end unless the card is used again'
+
+  it('says each thing that is so, and nothing that is not', async () => {
+    const all = [WORKS, UNSURE, CALLED_OFF, USE_LOST]
+    for (const [note, expected] of [
+      [{}, []],
+      [{ card: 'works' }, [WORKS]],
+      [{ card: 'unsure' }, [UNSURE]],
+      [{ calledOff: true }, [CALLED_OFF]],
+      [{ card: 'works', useLost: true }, [WORKS, USE_LOST]],
+    ] as const) {
+      const text = await said(note)
+      expect(all.filter((line) => text.includes(line))).toEqual(expected)
+    }
+  })
+
+  it('is said whatever the step, with nobody listed', async () => {
+    expect(await said({ card: 'works' }, { step: 'not-enrolled', address: RELAY })).toContain(WORKS)
   })
 })
 
@@ -1267,6 +1306,18 @@ describe('once a recovery card has ended every share (KV-342)', () => {
     api.sharingStatus.mockResolvedValue(OVER)
     api.recoveryCard.mockResolvedValue({ step: 'ended' })
     api.sharingAccess.mockResolvedValue(listed('Ana', 'Ben'))
+  })
+
+  it('says when no card known here was good, and only then (KV-352)', async () => {
+    const SAID = /no recovery card was still good/
+    shown()
+    await settle()
+    expect(screen.queryByText(SAID)).toBeNull()
+    cleanup()
+    api.sharingAccess.mockResolvedValue({ ...listed('Ana'), noGoodCard: true } as AccessNow)
+    shown()
+    await settle()
+    screen.getByText(SAID)
   })
 
   it('says who had access, not has, and offers no enrolment until the list is cleared', async () => {

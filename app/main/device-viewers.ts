@@ -11,6 +11,7 @@ import { isInstant } from '@kinvue/core/session/check'
 import { keepToOwnUser, OWN_USER_ONLY, replaceFile } from '@kinvue/core/session/replace'
 import type { Viewer } from '@kinvue/core/share'
 import { isKey, isObject, type Keys } from '@kinvue/core/sync/protocol'
+import type { RelayNote } from '../shared/sharing'
 import type { TrustCipher } from './cipher'
 import { oneAtATime } from './one-at-a-time'
 
@@ -133,6 +134,26 @@ export interface Removed {
   ended: boolean
 }
 
+/**
+ * What this device keeps of its recovery cards (KV-352), so that a relay restored from an older
+ * backup can be told which is good. Public keys, never a code: whoever reads this has no card.
+ */
+export interface CardsKept {
+  /** The one made last, while it is good. None is kept of one made before this was. */
+  current: {
+    key: string
+    /** The relay it was made for, which is printed on it. */
+    address: string
+    /** When it was used, by its own signature, as the relay last said; null while it was not. */
+    usedAt: number | null
+  } | null
+  /**
+   * Those good for nothing more: replaced, called off, or used up. `told` is whether the relay was
+   * known to have heard: one it has again after that has forgotten it.
+   */
+  void: { key: string; told: boolean }[]
+}
+
 export type ApprovalResult =
   | { ok: true; viewer: ApprovedViewer }
   | { ok: false; problem: ApprovalProblem }
@@ -204,13 +225,25 @@ export interface ViewerStore {
   /**
    * When the relay was last found to have forgotten something, and was told again
    * (`relay-agrees.ts`), until the person closes the note that says so. The last, not the first
-   * (review of #353): a recovery card made between two restores may be lost with the second.
-   * Kept, since it is found with no screen open, and making a new card is theirs to do.
+   * (review of #353), and with what became of the recovery card (KV-352): that one's countdown was
+   * called off again, or that a use was forgotten, stays said until it is closed. Kept, since it is
+   * found with no screen open.
    */
   readonly disagreed: {
-    at(): string | null
-    note(): Promise<void>
+    now(): RelayNote | null
+    note(card: Omit<RelayNote, 'at'>): Promise<void>
     clear(): Promise<void>
+  }
+  /** What is kept of the recovery cards made here (KV-352), and what changes it. */
+  readonly cards: {
+    /** Copies, or null while it cannot be told. */
+    now(): CardsKept | null
+    /** One made for the relay at `address`, in the place of `replaces` and of any before it. */
+    made(card: { key: string; address: string; replaces: string | null }): Promise<void>
+    /** One good for nothing more, and whether the relay was `told`. */
+    voided(key: string, told: boolean): Promise<void>
+    /** When the one made last was used, or null for not. Does nothing for any other. */
+    used(key: string, at: number | null): Promise<void>
   }
   /**
    * Keeps a viewer the person approved, not yet confirmed, written before it is held: done
@@ -257,8 +290,8 @@ export interface ViewerStore {
   forget(shareId: string, ended: boolean): Promise<void>
   /**
    * Takes everyone off the list, confirmed, pending and being removed, in one write: once a
-   * recovery card has ended every share (KV-342), and the person has said to. Throws, writing
-   * nothing, while the list cannot be told.
+   * recovery card has ended every share (KV-342), and the person has said to. The card is used up,
+   * and is not given to a relay again. Throws, writing nothing, while the list cannot be told.
    */
   clear(): Promise<void>
 }
@@ -269,12 +302,13 @@ export interface ViewerStore {
  * as sent check-ins from their approval onward, since the date they were shown was not
  * kept: less than the person agreed to, never more, and nothing had been sent to anyone
  * before it. 4 (KV-351) adds `removed` and `disagreed`; an older file remembers nobody
- * removed. An older file is written as version 4 at its next change. A build from before
+ * removed. 5 (KV-352) adds `cards`, and what became of the card to `disagreed`; an older file
+ * knows of no card. An older file is written as version 5 at its next change. A build from before
  * reads a newer file as not its own, and keeps it, rather than send to a viewer being
  * removed or from a day nobody chose.
  */
-const FILE_VERSION = 4
-const FILE_VERSIONS_READ: readonly unknown[] = [1, 2, 3, 4]
+const FILE_VERSION = 5
+const FILE_VERSIONS_READ: readonly unknown[] = [1, 2, 3, 4, 5]
 
 /**
  * What `toShared` and `shareSet` take for `approved`: grants read from one place. A
@@ -346,10 +380,49 @@ function overlaps(viewers: readonly ApprovedViewer[]): boolean {
 interface Kept {
   viewers: ApprovedViewer[]
   removed: Removed[]
-  disagreed: string | null
+  disagreed: RelayNote | null
+  cards: CardsKept
 }
 
-const NOTHING: Kept = { viewers: [], removed: [], disagreed: null }
+const NO_CARDS: CardsKept = { current: null, void: [] }
+const NOTHING: Kept = { viewers: [], removed: [], disagreed: null, cards: NO_CARDS }
+
+/** `cards` with `keys` good for nothing more, each kept once. */
+const voiding = (cards: CardsKept, keys: readonly string[], told: boolean): CardsKept => ({
+  current: cards.current !== null && keys.includes(cards.current.key) ? null : cards.current,
+  void: [...cards.void.filter((v) => !keys.includes(v.key)), ...[...new Set(keys)].map((key) => ({ key, told }))],
+})
+
+/** `value` as what is kept of the cards, or null when it is not that. */
+function cardsIn(value: unknown): CardsKept | null {
+  if (!isObject(value) || !Array.isArray(value.void)) return null
+  const gone: CardsKept['void'] = []
+  for (const v of value.void) {
+    if (!isObject(v) || !isKey(v.key) || typeof v.told !== 'boolean') return null
+    gone.push({ key: v.key, told: v.told })
+  }
+  const { current } = value
+  // None is both good and void.
+  const keys = new Set(gone.map((v) => v.key))
+  if (keys.size !== gone.length) return null
+  if (current === null) return { current, void: gone }
+  if (!isObject(current) || !isKey(current.key) || keys.has(current.key)) return null
+  const { key, address, usedAt } = current
+  if (typeof address !== 'string' || (usedAt !== null && !Number.isSafeInteger(usedAt))) return null
+  return { current: { key, address, usedAt: usedAt as number | null }, void: gone }
+}
+
+/** `value` as the note kept, null for none, or undefined when it is neither. */
+function noteIn(value: unknown, version: unknown): RelayNote | null | undefined {
+  if (value === null) return null
+  // Version 4 kept only when, and nothing of the card was known.
+  if (version === 4) return isTime(value) ? { at: value, card: 'unsure', calledOff: false, useLost: false } : undefined
+  if (!isObject(value) || !isTime(value.at)) return undefined
+  const { at, card, calledOff, useLost } = value
+  if (card !== null && card !== 'works' && card !== 'unsure') return undefined
+  if (typeof calledOff !== 'boolean' || typeof useLost !== 'boolean') return undefined
+  return { at, card, calledOff, useLost }
+}
 
 /** `kept` without `gone`, their keys remembered: nobody on the list was taken off it before. */
 const without = (kept: Kept, gone: readonly ApprovedViewer[], ended: boolean): Kept => ({
@@ -385,11 +458,13 @@ function keptIn(opened: string, version: unknown): Kept | null {
     viewers.push(viewer)
   }
   // From version 4 always written. Nobody is both on the list and off it.
-  const removed = version === FILE_VERSION ? removedIn(parsed.removed) : []
+  const remembers = version === 4 || version === FILE_VERSION
+  const removed = remembers ? removedIn(parsed.removed) : []
   if (removed === null || viewers.some((v) => removed.some((r) => r.key === v.viewer.key))) return null
-  const disagreed: unknown = version === FILE_VERSION ? parsed.disagreed : null
-  if (disagreed !== null && !isTime(disagreed)) return null
-  return overlaps(viewers) ? null : { viewers, removed, disagreed }
+  const disagreed = remembers ? noteIn(parsed.disagreed, version) : null
+  const cards = version === FILE_VERSION ? cardsIn(parsed.cards) : NO_CARDS
+  if (disagreed === undefined || cards === null) return null
+  return overlaps(viewers) ? null : { viewers, removed, disagreed, cards }
 }
 
 const copyOf = (v: ApprovedViewer): ApprovedViewer => ({ ...v, viewer: { ...v.viewer } })
@@ -433,12 +508,17 @@ export interface ViewerStoreOptions {
    */
   isPerson(personId: string): Promise<boolean>
   now?: () => Date
+  /**
+   * Told, for a page already open, once a note that the relay had forgotten something is kept, or
+   * the relay has heard at last that a card is void.
+   */
+  noted?: () => void
 }
 
 export function createViewerStore(
   path: string,
   cipher: TrustCipher,
-  { isPerson, now = () => new Date() }: ViewerStoreOptions,
+  { isPerson, now = () => new Date(), noted = () => undefined }: ViewerStoreOptions,
 ): ViewerStore {
   /** What the file held when last read: not read yet, nothing, kept unread, or the list. */
   let found: 'unread' | 'nothing' | 'locked' | 'unreadable' | Kept = 'unread'
@@ -563,15 +643,62 @@ export function createViewerStore(
         await write({ ...kept, removed })
       }),
     disagreed: {
-      at: () => held()?.disagreed ?? null,
-      note: () =>
+      now: () => {
+        const note = held()?.disagreed ?? null
+        return note === null ? null : { ...note }
+      },
+      note: ({ card, calledOff, useLost }) =>
         exclusive(async () => {
-          await write({ ...(await changeable()), disagreed: now().toISOString() })
+          const kept = await changeable()
+          const was = kept.disagreed
+          const disagreed: RelayNote = {
+            at: now().toISOString(),
+            card,
+            calledOff: calledOff || was?.calledOff === true,
+            useLost: useLost || was?.useLost === true,
+          }
+          await write({ ...kept, disagreed })
+          noted()
         }),
       clear: () =>
         exclusive(async () => {
           const kept = await changeable()
           if (kept.disagreed !== null) await write({ ...kept, disagreed: null })
+        }),
+    },
+    cards: {
+      now: () => {
+        const cards = held()?.cards
+        return cards === undefined ? null : structuredClone(cards)
+      },
+      made: ({ key, address, replaces }) =>
+        exclusive(async () => {
+          const kept = await changeable()
+          const before = kept.cards.current?.key
+          const gone = [replaces, before].filter((k): k is string => k != null && k !== key)
+          const { disagreed } = kept
+          await write({
+            ...kept,
+            cards: { ...voiding(kept.cards, gone, true), current: { key, address, usedAt: null } },
+            // The one the note was about is gone, used or not.
+            disagreed: disagreed === null ? null : { ...disagreed, card: 'works', useLost: false },
+          })
+        }),
+      voided: (key, told) =>
+        exclusive(async () => {
+          const kept = await changeable()
+          const was = kept.cards.void.find((v) => v.key === key)
+          // Once told, it was told.
+          if (was !== undefined && (was.told || !told)) return
+          await write({ ...kept, cards: voiding(kept.cards, [key], told) })
+          if (was !== undefined) noted()
+        }),
+      used: (key, at) =>
+        exclusive(async () => {
+          const kept = await changeable()
+          const { current } = kept.cards
+          if (current === null || current.key !== key || current.usedAt === at) return
+          await write({ ...kept, cards: { ...kept.cards, current: { ...current, usedAt: at } } })
         }),
     },
 
@@ -673,7 +800,10 @@ export function createViewerStore(
     clear: () =>
       exclusive(async () => {
         const kept = await changeable()
-        if (kept.viewers.length > 0) await write(without(kept, kept.viewers, true))
+        const { current } = kept.cards
+        if (kept.viewers.length === 0 && current === null) return
+        const cards = current === null ? kept.cards : voiding(kept.cards, [current.key], true)
+        await write({ ...without(kept, kept.viewers, true), cards })
       }),
   }
 }

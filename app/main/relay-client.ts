@@ -185,6 +185,12 @@ export interface RelayClient {
    * relay's word, and on that alone it could have the card in the person's hand made void.
    */
   cancelCard(standing: CardStanding): Promise<CancelledCard>
+  /**
+   * DELETE /v1/card: a card this device made void, gone from a relay restored from a backup that
+   * still has it, in use or not (KV-352). **Only for one this device's own record says is void**,
+   * never on the relay's word. 204 gone; 409 another is there.
+   */
+  dropCard(card: string): Promise<RelayAnswer | null>
 }
 
 /** What cancelling a card's use comes to. Only `cancelled` says that every share goes on. */
@@ -530,6 +536,10 @@ export function createRelayClient(transport: RelayTransport): RelayClient {
       if (said === REFUSED.cardNotUsed) return { outcome: 'not-used' }
       if (said === REFUSED.cardOther) return { outcome: 'changed' }
       return { outcome: 'refused', status: answer.status }
+    },
+    dropCard: async (card) => {
+      const signature = await transport.signVoidCard(card)
+      return await transport.request('DELETE', `${ROUTES.card}?card=${card}&signature=${signature}`)
     },
 
     async enrol(typed) {

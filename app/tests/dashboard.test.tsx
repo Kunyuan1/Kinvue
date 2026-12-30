@@ -38,7 +38,10 @@ const SETUP_HEADING = /^Before the (first|next) reading$/
 import { failureTag } from '@kinvue/core/capture/failure'
 import type { CameraAccess } from '../shared/camera-access'
 import type { KeyStatus, SetKeyResult } from '../shared/api-key'
-import type { AccessNow, CardNow, CheckInDelivery, DeletedThere, OnPhones, SharingStatus } from '../shared/sharing'
+import {
+  type AccessNow, type CardNow, type CheckInDelivery, type DeletedThere, DISAGREED_POINTER, type OnPhones,
+  type SharingStatus,
+} from '../shared/sharing'
 
 /**
  * A card, or the chart, that can be made to throw while drawing (KV-163).
@@ -184,6 +187,12 @@ let openKeyRegistration: ReturnType<typeof vi.fn<() => Promise<void>>>
 let forgetApiKey: ReturnType<typeof vi.fn<() => Promise<KeyStatus>>>
 let listPeople: ReturnType<typeof vi.fn<() => Promise<PeopleNow>>>
 let recoveryCard: ReturnType<typeof vi.fn<() => Promise<CardNow>>>
+/** Main saying the relay had forgotten something (KV-352), to whoever listens. */
+let relayNoted: Set<() => void>
+const onRelayNoted = (fn: () => void): (() => void) => {
+  relayNoted.add(fn)
+  return () => relayNoted.delete(fn)
+}
 let sharingStatus: ReturnType<typeof vi.fn<() => Promise<SharingStatus>>>
 let lastDeletedAt: ReturnType<typeof vi.fn<(personId: string) => Promise<string | null>>>
 let deletedThere: ReturnType<typeof vi.fn<(personId: string) => Promise<DeletedThere>>>
@@ -226,6 +235,7 @@ beforeEach(() => {
     Promise.resolve({ step: 'not-offered', why: 'not-yet', words: 'Sharing is not offered yet.' }),
   )
   recoveryCard = vi.fn<() => Promise<CardNow>>(() => Promise.resolve({ step: 'not-set-up' }))
+  relayNoted = new Set()
   // Sent to nobody unless a test says otherwise (KV-304).
   lastDeletedAt = vi.fn(() => Promise.resolve(null))
   deletedThere = vi.fn(() => Promise.resolve({ known: true, deletions: 0, viewers: [] }))
@@ -241,6 +251,7 @@ beforeEach(() => {
       // Read whatever the step since KV-300's review: someone can be removed in any.
       sharingAccess: () => Promise.resolve({ known: true, over: false, viewers: [], offers: [] }),
       sharingFetched: () => Promise.resolve({ known: true, readAt: 0, viewers: [] }),
+      onRelayNoted,
       checkInDelivery,
       deletedThere,
       lastDeletedAt,
@@ -3515,6 +3526,70 @@ describe('a recovery card that was used (KV-340)', () => {
   })
 })
 
+describe('a relay found to have forgotten something (KV-352)', () => {
+  const NOTE = { at: '2026-12-29T17:00:00.000Z', card: 'works', calledOff: false, useLost: false } as const
+  const nobody: Extract<AccessNow, { known: true }> = { known: true, over: false, viewers: [], offers: [] }
+  const closed = vi.fn(() => Promise.resolve())
+  const open = async (access: AccessNow) => {
+    const ANN = { id: 'p-ann', name: 'Ann' }
+    listPeople.mockResolvedValue({ people: [ANN], demo: false, checkedIn: true })
+    listSessions.mockResolvedValue(history(3).map((r) => ({ ...r, personId: ANN.id })))
+    sharingStatus.mockResolvedValue({ step: 'ready', address: 'https://relay.example' })
+    const sharingAccess = vi.fn<() => Promise<AccessNow>>(() => Promise.resolve(access))
+    Object.assign(window.kinvue, { sharingAccess, closeDisagreed: closed, pairing: () => Promise.resolve(null) })
+    render(<App />)
+    await screen.findByRole('heading', { level: 1, name: 'Ann’s check-ins' })
+    await screen.findByRole('region', { name: 'Sharing check-ins' })
+    return sharingAccess
+  }
+
+  it('is pointed to at the top as main finds it, spoken, until the note is closed', async () => {
+    const sharingAccess = await open(nobody)
+    await screen.findByRole('heading', { name: 'Who has access' })
+    expect(screen.queryByText(DISAGREED_POINTER)).toBeNull()
+
+    sharingAccess.mockResolvedValue({ ...nobody, disagreed: NOTE })
+    act(() => relayNoted.forEach((fn) => fn()))
+    const said = await screen.findByText(DISAGREED_POINTER)
+    expect(said.getAttribute('aria-live')).toBe('polite')
+    const note = await screen.findByRole('group', { name: 'The relay and this computer' })
+    expect(said.compareDocumentPosition(note) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0)
+
+    // Not known for a moment: it is not taken for closed.
+    sharingAccess.mockResolvedValue({ known: false, words: 'Not just now.' })
+    act(() => relayNoted.forEach((fn) => fn()))
+    await screen.findByText('Not just now.')
+    screen.getByText(DISAGREED_POINTER)
+
+    sharingAccess.mockResolvedValue({ ...nobody, disagreed: NOTE })
+    act(() => relayNoted.forEach((fn) => fn()))
+    const close = await screen.findByRole('button', { name: 'Close what is said of the relay' })
+    sharingAccess.mockResolvedValue(nobody)
+    fireEvent.click(close)
+    await vi.waitFor(() => expect(screen.queryByText(DISAGREED_POINTER)).toBeNull())
+    expect(closed).toHaveBeenCalledTimes(1)
+  })
+
+  it('asks about the card again as main finds it, so one called off is not still said to be used', async () => {
+    recoveryCard.mockResolvedValue({ step: 'used', at: Date.now(), endsAt: Date.now() + 3_600_000 })
+    await open(nobody)
+    await screen.findByRole('region', { name: 'A recovery card was used' })
+    recoveryCard.mockResolvedValue({ step: 'made', unfinished: null })
+    act(() => relayNoted.forEach((fn) => fn()))
+    await vi.waitFor(() => expect(screen.queryByRole('region', { name: 'A recovery card was used' })).toBeNull())
+  })
+
+  it('is there from the start, and not once sharing is over, which has more to say', async () => {
+    await open({ ...nobody, disagreed: NOTE })
+    await screen.findByText(DISAGREED_POINTER)
+    cleanup()
+    expect(relayNoted.size).toBe(0)
+    const asked = await open({ ...nobody, over: true, disagreed: NOTE })
+    await vi.waitFor(() => expect(asked.mock.calls.length).toBeGreaterThan(1))
+    expect(screen.queryByText(DISAGREED_POINTER)).toBeNull()
+  })
+})
+
 describe('whether the latest check-in was sent (KV-304)', () => {
   const ANN = { id: 'p-ann', name: 'Ann' }
 
@@ -3756,8 +3831,8 @@ describe('who can see the check-ins, shown after one without anyone asking (KV-3
     await vi.waitFor(() => expect(region.textContent).toContain('Ana no longer has access.'))
     await vi.waitFor(() => expect(section.textContent).toContain('Nobody yet.'))
     expect(removeViewer).toHaveBeenCalledWith('share-Ana')
-    // Once for each of the two lists (review of #314).
-    expect(sharingAccess.mock.calls.length - reads).toBe(2)
+    // Once for each of the two lists (review of #314), and for the pointer at the top (KV-352).
+    expect(sharingAccess.mock.calls.length - reads).toBe(3)
   })
 
   it('reads who has access once for each list when it is changed in the sharing section', async () => {
@@ -3774,6 +3849,7 @@ describe('who can see the check-ins, shown after one without anyone asking (KV-3
     const reads = sharingAccess.mock.calls.length
     fireEvent.click(remove)
     await vi.waitFor(() => expect(section.textContent).toContain('Nobody yet.'))
-    expect(sharingAccess.mock.calls.length - reads).toBe(1)
+    // Here and at the top (KV-352).
+    expect(sharingAccess.mock.calls.length - reads).toBe(2)
   })
 })

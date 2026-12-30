@@ -211,12 +211,19 @@ function listOf(
       return Promise.resolve()
     },
     disagreed: {
-      at: () => null,
+      now: () => null,
       note: () => {
         noted.times += 1
         return Promise.resolve()
       },
       clear: () => Promise.resolve(),
+    },
+    // No card known: `card-agrees.test.ts` has what is done with one (KV-352).
+    cards: {
+      now: () => null,
+      made: () => Promise.resolve(),
+      voided: () => Promise.resolve(),
+      used: () => Promise.resolve(),
     },
   }
 }
@@ -863,6 +870,7 @@ describe('a relay that has forgotten what it was told (KV-351)', () => {
         viewers: listOf(() => [ana]),
         sentTo: [ana],
         removed: [],
+        cards: null,
         standings: [{ viewer: ana.viewer.key, ackedThrough: 1, highestWaiting }],
         had: () => 3,
         failed: (err) => {

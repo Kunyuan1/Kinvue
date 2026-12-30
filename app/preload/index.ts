@@ -266,6 +266,17 @@ const api = {
   },
 
   /**
+   * Fired when the relay was told again what it had wrong, or had not heard (KV-352), so an
+   * open dashboard asks `sharingAccess` for the note. It carries nothing. Returns an unsubscribe
+   * function.
+   */
+  onRelayNoted: (fn: () => void): (() => void) => {
+    const listener = (): void => fn()
+    ipcRenderer.on('sharing:noted', listener)
+    return () => ipcRenderer.off('sharing:noted', listener)
+  },
+
+  /**
    * What the person should do differently, in their words — "sit back a
    * little", "too dark" — or null when the shot is fine again and whatever is
    * on screen should go. Main decides when advice is worth showing and when it

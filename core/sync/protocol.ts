@@ -101,7 +101,8 @@ export const ROUTES = {
   /**
    * The recovery card (`card.ts`, KV-332). POST by the check-in device: a card made, in the
    * place of the one it names. GET by the device or the card: who has access, and whether one is in
-   * use.
+   * use. DELETE by the device: one it made void is gone, in use or not, from a relay restored from
+   * a backup that still has it (KV-352); 409 when the one there is another. Named as below.
    */
   card: '/v1/card',
   /**

@@ -64,7 +64,7 @@ export interface SendSteps {
    * the relay last said a recovery card ended every share, when nothing new is given.
    */
   fill?(ended: boolean): Promise<unknown>
-  viewers: Pick<ViewerStore, 'load' | 'list' | 'removed' | 'disagreed' | 'endedAtRelay'>
+  viewers: Pick<ViewerStore, 'load' | 'list' | 'removed' | 'disagreed' | 'endedAtRelay' | 'cards'>
   outbox: OutboxStore
   /**
    * The relay to post to; `later` while what it needs is there but cannot be read just now
@@ -209,6 +209,7 @@ export async function sendOnce(steps: SendSteps, ended = false, unfinished = fal
   if (standing !== 'ready') return { kind: 'skipped', why: 'outbox', later: notYet(standing) }
   const sentTo = list.filter((v) => v.confirmed && v.ending === null)
   const removed = steps.viewers.removed() ?? []
+  const cards = steps.viewers.cards.now()
   const streamOf = (v: ApprovedViewer): Stream | undefined =>
     steps.outbox.streams()?.find((s) => s.shareId === v.shareId && s.viewer === v.viewer.key)
   const toSend = sentTo.flatMap((v) => {
@@ -244,6 +245,7 @@ export async function sendOnce(steps: SendSteps, ended = false, unfinished = fal
     viewers: steps.viewers,
     sentTo,
     removed,
+    cards,
     standings: read,
     had: (v) => streamOf(v)?.acknowledged ?? 0,
     failed: (err) => steps.failed(err),

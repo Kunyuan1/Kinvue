@@ -29,6 +29,7 @@ import SetupScreen, { setupNeeded } from './components/SetupScreen'
 import KeySettings from './components/KeySettings'
 import AccessReview from './components/AccessReview'
 import { CardUsed, useRecoveryCard } from './components/RecoveryCard'
+import RelayNoted from './components/RelayNoted'
 import SharingSettings from './components/SharingSettings'
 import NameField from './components/NameField'
 import WhoIsReading from './components/WhoIsReading'
@@ -387,6 +388,17 @@ function Dashboard(): React.JSX.Element {
   const [accessChanges, setAccessChanges] = useState(0)
   const accessChanged = useCallback(() => setAccessChanges((n) => n + 1), [])
   const recoveryCard = useRecoveryCard()
+  // Main tells the page when the relay was told something again (KV-352). A card called off again
+  // is asked about too, or the line that it was used would stay for up to an hour.
+  const askCard = recoveryCard.ask
+  useEffect(
+    () =>
+      window.kinvue.onRelayNoted(() => {
+        accessChanged()
+        askCard()
+      }),
+    [accessChanged, askCard],
+  )
   // Adding someone, renaming them, or deleting them, from the dashboard
   // (KV-18). A rename or a deletion holds whom it is about from the moment it
   // opens, and closes when another person is shown: read from `viewedId` as it
@@ -1238,6 +1250,13 @@ function Dashboard(): React.JSX.Element {
             if (ok) dashboardHeading.current?.focus()
           }}
         />
+      </SectionBoundary>
+
+      <SectionBoundary
+        fallback="The relay may have forgotten something about sharing. It is under Sharing check-ins, below."
+        className="mb-6"
+      >
+        <RelayNoted changes={accessChanges} />
       </SectionBoundary>
 
       {/* KV-313. Shown to the person whose check-in this was, so never over someone else's. */}

@@ -1,10 +1,11 @@
+import { generateKeyPairSync, sign } from 'node:crypto'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { REFUSED, type Keys } from '@kinvue/core/sync/protocol'
 import { shareSetStart } from '@kinvue/core/share'
-import type { CardStanding } from '@kinvue/core/sync/card'
+import { cardUseBytes, type CardStanding } from '@kinvue/core/sync/card'
 import type { SessionRecord } from '@kinvue/core/session/types'
 import { session } from '../../core/tests/helpers'
 import { dayOf, momentOf } from '../shared/sharing'
@@ -12,7 +13,7 @@ import type { CardShown } from '../main/card-page'
 import type { TrustCipher } from '../main/cipher'
 import { createDeviceKeyStore } from '../main/device-keys'
 import type { DevicePairing, PairingState } from '../main/device-pairing'
-import { type Consent, createViewerStore, sharingWith } from '../main/device-viewers'
+import { type Consent, createViewerStore, sharingWith, type ViewerStore } from '../main/device-viewers'
 import { createRelayAddressStore } from '../main/relay-address'
 import { type CancelledCard, enrolledBy, type Enrolment, type RelayAnswer, type RelayClient } from '../main/relay-client'
 import { notConfirmed, type Answer, type Confirm, type Confirmation } from '../main/confirmation'
@@ -133,6 +134,7 @@ function relay() {
       r.cardsSent.push({ key, replaces })
       return Promise.resolve(r.takesCard)
     },
+    dropCard: () => Promise.reject(new Error('the outbox does this')),
     card: async () => {
       r.asks.push(`${asker} card`)
       if (r.slow !== null) await r.slow
@@ -203,6 +205,8 @@ function pairing() {
 }
 
 const dirs: string[] = []
+/** Each list made, for what it is still writing: a card's record is waited for by nothing (KV-352). */
+const lists: ViewerStore[] = []
 async function setUp(
   options: {
     os?: ReturnType<typeof cipher>
@@ -237,6 +241,7 @@ async function setUp(
   const viewers = createViewerStore(paths.viewers, os, {
     isPerson: async (id) => (await peopleNow()).some((p) => p.id === id),
   })
+  lists.push(viewers)
   const address = createRelayAddressStore(paths.relay, os)
   const { r, client } = relay()
   const { p, pair } = pairing()
@@ -305,6 +310,8 @@ async function setUp(
   return { window, sharing, keys, viewers, address, r, p, paths, os, counted, asked, answer, clock }
 }
 afterEach(async () => {
+  // In the list's own queue: done once every write before it is.
+  await Promise.all(lists.splice(0).map((l) => l.disagreed.clear().catch(() => undefined)))
   await Promise.all(dirs.splice(0).map((d) => rm(d, { recursive: true, force: true })))
 })
 
@@ -1126,10 +1133,10 @@ describe('calls that wait on the relay (review of #291)', () => {
 
   it('says when the relay was found to disagree, until that is closed, with a slow relay too (KV-351)', async () => {
     const t = await enrolled()
-    await t.viewers.disagreed.note()
-    const at = t.viewers.disagreed.at()
-    expect(at).not.toBeNull()
-    expect(await t.sharing.access()).toMatchObject({ disagreed: at })
+    await t.viewers.disagreed.note({ card: 'works', calledOff: false, useLost: false })
+    const disagreed = t.viewers.disagreed.now()
+    expect(disagreed).toMatchObject({ card: 'works' })
+    expect(await t.sharing.access()).toMatchObject({ disagreed })
     let answer = (): void => undefined
     t.r.slow = new Promise((resolve) => (answer = resolve))
     const waiting = t.sharing.status()
@@ -2075,6 +2082,102 @@ describe('the recovery card (KV-340)', () => {
         said.add(words)
       }
       expect(said.size).toBe(others.length)
+    })
+  })
+
+  describe('what is kept of it, for a relay restored from a backup (KV-352)', () => {
+    const cards = (t: Awaited<ReturnType<typeof enrolled>>) => t.viewers.cards.now()
+
+    it('is its key and the relay it is for, and the one before it as void', async () => {
+      const t = await enrolled()
+      t.r.card = standing(CARD)
+      await t.sharing.makeCard()
+      await vi.waitFor(() =>
+        expect(cards(t)).toEqual({
+          current: { key: t.r.cardsSent[0]?.key, address: RELAY, usedAt: null },
+          void: [{ key: CARD, told: true }],
+        }),
+      )
+      expect(await readFile(t.paths.viewers, 'utf8')).not.toContain(t.window.shown[0]?.code)
+    })
+
+    it('is nothing until the relay has it: no answer, or a refusal', async () => {
+      const t = await enrolled()
+      for (const takes of [null, { status: 409, body: { error: REFUSED.cardChanged } }]) {
+        t.r.takesCard = takes
+        await t.sharing.makeCard()
+      }
+      expect(cards(t)).toEqual({ current: null, void: [] })
+    })
+
+    it('is that it is void once called off, though no answer came, and not when it was not', async () => {
+      for (const [cancels, voids] of [
+        [{ outcome: 'cancelled' }, [{ key: CARD, told: true }]],
+        [{ outcome: 'unreachable' }, [{ key: CARD, told: false }]],
+        [{ outcome: 'not-used' }, []],
+        [{ outcome: 'changed' }, []],
+        [{ outcome: 'unproven' }, []],
+        [{ outcome: 'refused', status: 409 }, []],
+      ] as const) {
+        const t = await enrolled()
+        t.r.card = standing(CARD, USE)
+        t.r.cancels = cancels
+        await t.sharing.cancelCard()
+        expect(cards(t)).toEqual({ current: null, void: voids })
+      }
+    })
+
+    it('is when it was used, by its own signature, however main comes to ask', async () => {
+      const pair = generateKeyPairSync('ed25519')
+      const key = pair.publicKey.export({ format: 'jwk' }).x ?? ''
+      const signature = sign(null, Buffer.from(cardUseBytes(USE.at), 'utf8'), pair.privateKey).toString('base64url')
+      for (const ask of ['card', 'cancelCard'] as const) {
+        const t = await enrolled()
+        await t.viewers.cards.made({ key, address: RELAY, replaces: null })
+        t.answer.says = 'no'
+        t.r.card = standing(key, { ...USE, signature })
+        await t.sharing[ask]()
+        await vi.waitFor(() => expect(cards(t)?.current?.usedAt).toBe(USE.at))
+      }
+    })
+
+    it('does not stop a card being shown when it cannot be written', async () => {
+      const t = await enrolled()
+      vi.spyOn(console, 'error').mockImplementation(() => undefined)
+      vi.spyOn(t.viewers.cards, 'made').mockRejectedValue(new Error('disk full'))
+      expect(await t.sharing.makeCard()).toMatchObject({ ok: true })
+      expect(t.window.shown).toHaveLength(1)
+    })
+
+    it('is used up before enrolling again, so the card that ended sharing is not given back', async () => {
+      const t = await enrolled()
+      await t.sharing.makeCard()
+      await vi.waitFor(() => expect(cards(t)?.current).not.toBeNull())
+      const key = t.r.cardsSent[0]?.key
+      // The relay not answering, nothing is known of it: neither enrolled nor let go of.
+      t.r.enrolled = null
+      expect(await t.sharing.enrol('token')).toMatchObject({ ok: false })
+      expect(cards(t)?.current?.key).toBe(key)
+      t.r.over = true
+      expect(await t.sharing.enrol('token')).toMatchObject({ ok: true })
+      expect(cards(t)).toEqual({ current: null, void: [{ key, told: true }] })
+    })
+
+    it('says that no card known here was good, once sharing is over, of someone still listed', async () => {
+      const t = await enrolled()
+      const approval = { personId: PERSON, viewer: phone(1), name: 'Ana', painNote: false }
+      const added = await t.viewers.add(approval, YES)
+      if (!added.ok) throw new Error('not added')
+      await t.viewers.confirm(added.viewer.shareId)
+      await t.viewers.cards.made({ key: CARD, address: RELAY, replaces: keyOf(201) })
+      t.r.over = true
+      await t.sharing.status()
+      // The card in the person's hand: they, or whoever has it, used it.
+      expect(await t.sharing.access()).not.toHaveProperty('noGoodCard')
+      await t.viewers.cards.voided(CARD, true)
+      expect(await t.sharing.access()).toMatchObject({ over: true, noGoodCard: true })
+      await t.viewers.clear()
+      expect(await t.sharing.access()).not.toHaveProperty('noGoodCard')
     })
   })
 
