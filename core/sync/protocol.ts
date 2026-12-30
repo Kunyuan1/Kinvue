@@ -376,18 +376,24 @@ export type RelayTrouble =
   /** What is past its time is still kept. */
   | { kind: 'retention'; since: number }
 
-/** `value` as the troubles it holds, each on its own: one out of shape, or not known, is left out. */
+/** A time in milliseconds that a date can be made of. */
+export const isTime = (at: unknown): at is number =>
+  typeof at === 'number' && !Number.isNaN(new Date(at).getTime())
+
+/**
+ * `value` as the troubles it holds, each on its own: one out of shape, or not known, is left out,
+ * and so is another of a kind that is there.
+ */
 export function troublesIn(value: unknown): RelayTrouble[] {
   if (!Array.isArray(value)) return []
-  const isTime = (at: unknown): at is number =>
-    typeof at === 'number' && !Number.isNaN(new Date(at).getTime())
-  return (value as unknown[]).flatMap((t): RelayTrouble[] => {
+  const troubles = (value as unknown[]).flatMap((t): RelayTrouble[] => {
     if (!isObject(t)) return []
     const { kind, last, since } = t
     if (kind === 'backup' && (last === null || isTime(last))) return [{ kind, last }]
     if ((kind === 'saving' || kind === 'retention') && isTime(since)) return [{ kind, since }]
     return []
   })
+  return troubles.filter((t, i) => troubles.findIndex((other) => other.kind === t.kind) === i)
 }
 
 /**

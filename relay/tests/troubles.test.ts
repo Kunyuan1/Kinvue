@@ -7,8 +7,8 @@ import { MARKER } from '../backup'
 import { ROUTES } from '@kinvue/core/sync/protocol'
 import { bootedAt, DEFAULT_HOST, type RelayConfig, type Running, runCommand, startRelay } from '../main'
 import { createRelayServer, EXPIRE_EVERY_MS, expireEvery } from '../server'
-import { CERTIFICATE_SOON_MS, relayStatus } from '../status'
-import { createRelayStore, type RelayStore } from '../store'
+import { CERTIFICATE_SOON_MS, freeAt, relayStatus } from '../status'
+import { createRelayStore, type RelayStore, TRY_AGAIN_MS } from '../store'
 import { BACKUP_LATE_MS, backedUpAt, noteBackup, troublesFrom } from '../troubles'
 import { call, type Identity, identity, listening, receiveKey } from './helpers'
 
@@ -101,16 +101,48 @@ describe('what the check-in device is told with its deliveries', () => {
     clock += 60_000
     expect(await deliveries()).toEqual([{ kind: 'saving', since }])
     await clear()
+    // The disk is not tried again at every ask (review of #362).
+    clock += TRY_AGAIN_MS - 1
+    expect(await deliveries()).toEqual([{ kind: 'saving', since }])
+    clock += 1
     // Nothing else is written meanwhile: a relay may be asked nothing more all day.
     expect(await deliveries()).toBeUndefined()
     expect(JSON.parse(await readFile(data, 'utf8'))).toHaveProperty(['viewers', viewer.key])
   })
 
   it('never costs the deliveries themselves, and is said to whoever runs the relay', async () => {
-    expect(await deliveries(() => Promise.reject(new Error('EACCES: permission denied')))).toBeUndefined()
-    expect(told).toEqual([
-      'Whether anything is wrong at the relay could not be found out: EACCES: permission denied.',
-    ])
+    let readable = false
+    const backed = () => (readable ? Promise.resolve(clock) : Promise.reject(new Error('EACCES: permission denied')))
+    const line = 'When the relay was last backed up could not be found out: EACCES: permission denied.'
+    expect(await deliveries(backed)).toBeUndefined()
+    // Once, and not at every ask; and again if it fails again after it worked.
+    expect(await deliveries(backed)).toBeUndefined()
+    expect(told).toEqual([line])
+    readable = true
+    await deliveries(backed)
+    readable = false
+    await deliveries(backed)
+    expect(told).toEqual([line, line])
+  })
+
+  // Review of #362: a note left by another account hid that the disk was full.
+  it('does not lose one trouble to another that cannot be looked into', async () => {
+    await mkdir(`${data}.backup`)
+    await fill()
+    const since = (clock += 1000)
+    await expect(store.enrolViewer(identity().key, receiveKey(), clock)).rejects.toThrow()
+    expect(await deliveries()).toEqual([{ kind: 'saving', since }])
+    expect(told).toEqual([expect.stringMatching(/^When the relay was last backed up could not be found out: EISDIR/)])
+    vi.spyOn(store, 'savingSince').mockRejectedValue(new TypeError('no'))
+    vi.spyOn(store, 'firstViewerAt').mockResolvedValue(1)
+    await rm(`${data}.backup`, { recursive: true })
+    expect(await deliveries()).toEqual([{ kind: 'backup', last: null }])
+    const [, , note] = await relayStatus(data, false, '', clock)
+    expect(note?.line).toMatch(/No backup of it is known: .*relay\.json\.backup/)
+    await mkdir(`${data}.backup`)
+    const [, file, unread] = await relayStatus(data, false, '', clock)
+    expect([file?.line, unread?.ok]).toEqual([expect.stringMatching(/read|written/), false])
+    expect(unread?.line).toMatch(/When it was last backed up cannot be read: EISDIR/)
   })
 
   it('is told to no phone', async () => {
@@ -165,7 +197,7 @@ describe('what is said of old data the relay could not delete', () => {
 describe('when it was last backed up', () => {
   it('is not known from a file that is not one of these', async () => {
     expect(await backedUpAt(data)).toBeNull()
-    for (const text of ['', '{"madeAt":"yesterday"}', 'null']) {
+    for (const text of ['', '{"madeAt":"yesterday"}', '{"madeAt":1e300}', 'null']) {
       await writeFile(`${data}.backup`, text)
       expect(await backedUpAt(data)).toBeNull()
     }
@@ -175,11 +207,12 @@ describe('when it was last backed up', () => {
 describe('node main.js status', () => {
   let env: Record<string, string>
   let printed: string[]
+  let restoreKey = ''
   const run = (command: string) =>
     runCommand(
       [command],
       env,
-      { print: (l) => printed.push(l), tell: (l) => told.push(l), askKey: () => Promise.resolve('') },
+      { print: (l) => printed.push(l), tell: (l) => told.push(l), askKey: () => Promise.resolve(restoreKey) },
       () => clock,
     )
 
@@ -200,6 +233,7 @@ describe('node main.js status', () => {
       KINVUE_RELAY_BACKUP_KEY: join(dir, 'backup-key.json'),
     }
     expect(await run('backup-key')).toBe(0)
+    restoreKey = printed[0]!
     printed = []
   })
 
@@ -225,7 +259,7 @@ describe('node main.js status', () => {
     expect(printed).toEqual([
       expect.stringMatching(/^WRONG .*No relay is running/),
       expect.stringMatching(/^ok /),
-      expect.stringMatching(/^WRONG .*No backup of it has been made/),
+      expect.stringMatching(/^WRONG .*No backup of it is known/),
     ])
     // Nor is one whose lock a crash left behind.
     await writeFile(`${data}.lock`, JSON.stringify({ pid: 2 ** 30, bootedAt: bootedAt(clock) }))
@@ -244,6 +278,31 @@ describe('node main.js status', () => {
     const [, after] = await relayStatus(data, false, '', clock)
     expect(after?.ok).toBe(true)
     await expect(readFile(`${data}.status.${String(process.pid)}`)).rejects.toThrow(/ENOENT/)
+  })
+
+  // Review of #362: a file that large, written to see, could take the relay's last room.
+  it('says a disk with less room than its file, and writes no more than a byte to find out', async () => {
+    const size = (await readFile(data)).length
+    const room = (free: number) => relayStatus(data, false, '', clock, () => Promise.resolve(free))
+    expect((await room(size))[1]?.ok).toBe(true)
+    expect((await room(size - 1))[1]).toEqual({ ok: false, line: expect.stringMatching(/its disk is full/) as string })
+    expect(await freeAt(dir)).toBeGreaterThan(size)
+  })
+
+  // Review of #362: run from another account, it said that no relay was running.
+  it('says it cannot tell from a lock it cannot read, unless the relay answers', async () => {
+    await writeFile(`${data}.lock`, '')
+    env.KINVUE_RELAY_PORT = '1'
+    await run('status')
+    expect(printed[0]).toMatch(/^WRONG .*cannot be told: .*\.lock does not say which relay holds it\. Nor does one answer/)
+    await rm(`${data}.lock`)
+    await mkdir(`${data}.lock`)
+    printed = []
+    await run('status')
+    expect(printed[0]).toMatch(/^WRONG .*cannot be told: .*\.lock cannot be read, EISDIR/)
+    await rm(`${data}.lock`, { recursive: true })
+    await started()
+    expect((await relayStatus(data, 'Not to be read.', relay!.url, clock))[0]?.ok).toBe(true)
   })
 
   it('does not take another program, or none, on the port for the relay', async () => {
@@ -272,10 +331,29 @@ describe('node main.js status', () => {
     expect((await first(until - CERTIFICATE_SOON_MS - 86_400_000)).ok).toBe(true)
   })
 
+  // Review of #362: a new server said it had no backup from its first minute.
+  it('knows on a new server when what was restored there was backed up', async () => {
+    expect(await run('backup')).toBe(0)
+    const madeAt = clock
+    clock += 60_000
+    for (const kept of [true, false]) {
+      env.KINVUE_RELAY_DATA = join(dir, kept ? 'new' : 'newer', 'relay.json')
+      if (!kept) await mkdir(`${env.KINVUE_RELAY_DATA}.backup.tmp/there`, { recursive: true })
+      expect(await run('restore')).toBe(0)
+      expect(await backedUpAt(env.KINVUE_RELAY_DATA)).toBe(kept ? madeAt : null)
+      expect(told.some((l) => l.includes('could not be kept beside it'))).toBe(!kept)
+    }
+  })
+
   it('has the backup said to be made, and an error, when that could not be kept', async () => {
     await mkdir(`${data}.backup.tmp/there`, { recursive: true })
     expect(await run('backup')).toBe(1)
     expect(printed).toHaveLength(1)
     expect(told.at(-1)).toMatch(/The backup was made, but/)
+    // Nor does it hide that a restore would stop at one dated later (review of #362).
+    told = []
+    clock -= 60_000
+    expect(await run('backup')).toBe(1)
+    expect(told).toEqual([expect.stringMatching(/could not be kept/), expect.stringMatching(/is dated later/)])
   })
 })

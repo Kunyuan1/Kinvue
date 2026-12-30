@@ -640,26 +640,36 @@ export function createRelayServer({
   const fresh = nonceLedger()
   const attempts = attemptLedger()
   let retentionSince: number | null = null
+  /** What could not be looked into, and has been told: each once, until it can be again. */
+  const unknown = new Set<string>()
+  /** What `ask` finds, or `otherwise` when it fails. */
+  const found = async <T, U>(what: string, ask: () => Promise<T>, otherwise: U): Promise<T | U> => {
+    try {
+      const value = await ask()
+      unknown.delete(what)
+      return value
+    } catch (err) {
+      if (!unknown.has(what)) safely(tell)(() => `${what} could not be found out: ${wordsOf(err)}.`)
+      unknown.add(what)
+      return otherwise
+    }
+  }
   /**
-   * What is wrong here, for the check-in device (KV-361). Never throws: a trouble that cannot be
-   * looked into is told to whoever runs the relay, and the deliveries it goes with are answered.
+   * What is wrong here, for the check-in device (KV-361). Never throws. Each is looked into on its
+   * own, so that one that cannot be is told to whoever runs the relay, and hides none of the others
+   * (review of #362).
    */
   const troublesAt = async (at: number): Promise<RelayTrouble[]> => {
-    try {
-      const firstViewerAt = await store.firstViewerAt()
-      return troublesFrom(
-        {
-          firstViewerAt: backedUpAt === undefined ? null : firstViewerAt,
-          backupAt: (await backedUpAt?.()) ?? null,
-          savingSince: await store.savingSince(at),
-          retentionSince,
-        },
-        at,
-      )
-    } catch (err) {
-      safely(tell)(() => `Whether anything is wrong at the relay could not be found out: ${wordsOf(err)}.`)
-      return []
-    }
+    const savingSince = await found('Whether the relay can write its file', () => store.savingSince(at), null)
+    const backups =
+      backedUpAt === undefined
+        ? null
+        : await found(
+            'When the relay was last backed up',
+            async () => ({ backupAt: await backedUpAt(), firstViewerAt: await store.firstViewerAt() }),
+            null,
+          )
+    return troublesFrom({ savingSince, retentionSince, ...(backups ?? { backupAt: null, firstViewerAt: null }) }, at)
   }
   const fromProxy = trustedProxy === undefined ? null : isFrom(trustedProxy)
   /**

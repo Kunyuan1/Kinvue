@@ -20,6 +20,7 @@ import { type DeviceSealer, publicKeys, sealEnvelope } from '../main/envelope-se
 import { createOutboxStore, type OutboxStore } from '../main/outbox'
 import {
   ASK_AGAIN_MS,
+  ASK_BACKUP_MS,
   ASK_TROUBLED_MS,
   batchesOf,
   createOutboxSender,
@@ -118,7 +119,7 @@ function relay() {
   const r = {
     boxes: new Map<string, Mailbox>(),
     /** Null: no answer to deliveries. A number: that status instead of the list. */
-    deliveries: 'list' as 'list' | null | number | 'ended' | 'not-enrolled',
+    deliveries: 'list' as 'list' | null | number | 'ended' | 'not-enrolled' | 'clock',
     /** What it says is wrong there (KV-361). */
     troubles: undefined as unknown,
     /** Null: no answer to a post, though it was taken (`lostAnswers`) or not. */
@@ -149,6 +150,7 @@ function relay() {
     deliveries: (): Promise<RelayAnswer | null> => {
       if (r.deliveries === null) return Promise.resolve(null)
       if (r.deliveries === 'not-enrolled') return Promise.resolve({ status: 401, body: { error: REFUSED.notEnrolled } })
+      if (r.deliveries === 'clock') return Promise.resolve({ status: 401, body: { error: REFUSED.clock } })
       if (r.deliveries === 'ended') return Promise.resolve({ status: 410, body: { error: REFUSED.retired } })
       if (typeof r.deliveries === 'number') return Promise.resolve({ status: r.deliveries, body: null })
       const viewers = [...r.boxes].map(([key, box]) => ({
@@ -1052,7 +1054,8 @@ describe('whether the relay is well, as each pass finds it (KV-361)', () => {
     const calls: unknown[] = []
     const health = {
       heard: (troubles: readonly unknown[]) => Promise.resolve(void calls.push(troubles)),
-      silent: () => Promise.resolve(void calls.push('silent')),
+      silent: () => Promise.resolve((calls.push('silent'), 77)),
+      clock: () => Promise.resolve(void calls.push('clock')),
       unused: () => Promise.resolve(void calls.push('unused')),
     }
     return { calls, health }
@@ -1064,8 +1067,8 @@ describe('whether the relay is well, as each pass finds it (KV-361)', () => {
     const { calls, health } = told()
     const s = { ...steps(await outbox(), [viewer(1)], client), health }
     expect(await sendOnce(s)).not.toHaveProperty('troubled')
-    r.troubles = [{ kind: 'saving', since: 5 }, { kind: 'flooded', since: 5 }, { kind: 'retention', since: 1e300 }, { kind: 'backup', last: 'x' }, null]
-    expect(await sendOnce(s)).toHaveProperty('troubled', true)
+    r.troubles = [{ kind: 'saving', since: 5 }, { kind: 'flooded', since: 5 }, { kind: 'saving', since: 6 }, { kind: 'retention', since: 1e300 }, { kind: 'backup', last: 'x' }, null]
+    expect(await sendOnce(s)).toHaveProperty('troubled', 'soon')
     r.troubles = 'all is lost'
     expect(await sendOnce(s)).not.toHaveProperty('troubled')
     expect(calls).toEqual([[], [{ kind: 'saving', since: 5 }], []])
@@ -1081,8 +1084,24 @@ describe('whether the relay is well, as each pass finds it (KV-361)', () => {
     r.deliveries = 502
     await sendOnce(s)
     await box.give({ shareId: 'share-1', key: viewer(1).viewer.key }, items('a'))
-    expect((await sendOnce(s)).kind).toBe('unreachable')
+    expect(await sendOnce(s)).toEqual({ kind: 'unreachable', since: 77 })
     expect(calls).toEqual(['silent', 'silent', 'silent'])
+    // The line under the check-in gives the same date as the note at the top (review of #362).
+    const sender = createOutboxSender(s, () => () => undefined)
+    await sender.send()
+    expect(sender.now().unreachableSince).toBe(77)
+  })
+
+  // Review of #362: it was told as silence, with "check that this computer is online".
+  it('is the clock when it refuses for that, and silence for another refusal', async () => {
+    const { r, client } = relay()
+    const { calls, health } = told()
+    const s = { ...steps(await outbox(), [viewer(1)], client), health }
+    r.deliveries = 'clock'
+    expect(await sendOnce(s)).toEqual({ kind: 'idle', silent: true })
+    r.deliveries = 401
+    await sendOnce(s)
+    expect(calls).toEqual(['clock', 'silent'])
   })
 
   it('is nothing to anyone with nobody sent to, or once a card ended every share', async () => {
@@ -1192,7 +1211,7 @@ describe('createOutboxSender: when it tries again (KV-304)', () => {
     s.fill = async (ended) => {
       if (!ended) await box.give({ shareId: ana.shareId, key: ana.viewer.key }, made)
     }
-    const sender = createOutboxSender(s, timers().later)
+    const sender = createOutboxSender(s, () => () => undefined)
     r.deliveries = 'ended'
     await sender.send()
     // Collected already, so nothing at all waits: the relay is still asked.
@@ -1260,9 +1279,13 @@ describe('createOutboxSender: when it tries again (KV-304)', () => {
     await sender.send()
     expect(t.live().map((x) => x.ms)).toEqual([RETRY_MOST_MS])
     r.deliveries = 'list'
-    r.troubles = [{ kind: 'backup', last: null }]
+    r.troubles = [{ kind: 'backup', last: null }, { kind: 'saving', since: 5 }]
     await sender.send()
     expect(t.live().map((x) => x.ms)).toEqual([ASK_TROUBLED_MS])
+    // Backups are daily: asked no more often for them alone (review of #362).
+    r.troubles = [{ kind: 'backup', last: null }]
+    await sender.send()
+    expect(t.live().map((x) => x.ms)).toEqual([ASK_BACKUP_MS])
     r.troubles = undefined
     await sender.send()
     expect(t.live()).toEqual([])

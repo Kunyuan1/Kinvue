@@ -1,6 +1,7 @@
-import { readFile, rm, writeFile } from 'node:fs/promises'
+import { readFile, rm, statfs, writeFile } from 'node:fs/promises'
 import { request as httpRequest } from 'node:http'
 import { request as httpsRequest } from 'node:https'
+import { dirname } from 'node:path'
 import type { TLSSocket } from 'node:tls'
 import { ROUTES } from '@kinvue/core/sync/protocol'
 import { wordsOf } from './server'
@@ -12,7 +13,7 @@ import { BACKUP_LATE_MS, backedUpAt } from './troubles'
  * of their own, which goes by the exit code.
  *
  * **It looks from outside**, as another process beside the relay: whether one is running and
- * answers, whether its file can be read and another written beside it, and when it was last backed
+ * answers, whether its file can be read and there is room for another beside it, and when it was last backed
  * up. What only the relay knows, that deleting old data fails for a reason of its own, is on its
  * standard error and is told to the check-in device.
  */
@@ -70,8 +71,18 @@ async function answering(url: string, now: number): Promise<Looked> {
   return { ok: true, line: `The relay is running, and answers at ${url}.` }
 }
 
-/** Whether `dataFile` reads as a relay's, and as much again can be written beside it. */
-async function keeping(dataFile: string): Promise<Looked> {
+/** How much this user may still write to the disk `folder` is on, in bytes. */
+export async function freeAt(folder: string): Promise<number> {
+  const { bavail, bsize } = await statfs(folder)
+  return bavail * bsize
+}
+
+/**
+ * Whether `dataFile` reads as a relay's, and another as large can be written beside it, as the
+ * relay writes: a whole new file, before the old one goes. The room is asked for and not taken: a
+ * file that size, made to see, could leave the relay none (review of #362).
+ */
+async function keeping(dataFile: string, free: typeof freeAt): Promise<Looked> {
   let text: string
   try {
     text = await readFile(dataFile, 'utf8')
@@ -79,10 +90,10 @@ async function keeping(dataFile: string): Promise<Looked> {
   } catch (err) {
     return { ok: false, line: `Its file, ${dataFile}, cannot be read: ${wordsOf(err)}.` }
   }
-  // As the relay writes: a whole new file, before the old one goes.
   const probe = `${dataFile}.status.${String(process.pid)}`
   try {
-    await writeFile(probe, 'x'.repeat(Buffer.byteLength(text)), { mode: RELAY_FILE_MODE, flush: true })
+    await writeFile(probe, 'x', { mode: RELAY_FILE_MODE, flush: true })
+    if ((await free(dirname(dataFile))) < Buffer.byteLength(text)) throw new Error('its disk is full')
   } catch (err) {
     return { ok: false, line: `Its file, ${dataFile}, cannot be written: ${wordsOf(err)}.` }
   } finally {
@@ -92,19 +103,44 @@ async function keeping(dataFile: string): Promise<Looked> {
 }
 
 async function backedUp(dataFile: string, now: number): Promise<Looked> {
-  const at = await backedUpAt(dataFile)
-  if (at === null) return { ok: false, line: 'No backup of it has been made on this machine.' }
+  let at: number | null
+  try {
+    at = await backedUpAt(dataFile)
+  } catch (err) {
+    return { ok: false, line: `When it was last backed up cannot be read: ${wordsOf(err)}.` }
+  }
+  if (at === null) return { ok: false, line: `No backup of it is known: there is no time in ${dataFile}.backup.` }
   const line = `It was last backed up on ${day(at)}`
   return now - at >= BACKUP_LATE_MS
     ? { ok: false, line: `${line}. Backups have stopped: they are made daily.` }
     : { ok: true, line: `${line}.` }
 }
 
-/** All of it. `running` is whether a relay holds `dataFile`, and `url` where this machine reaches it. */
-export async function relayStatus(dataFile: string, running: boolean, url: string, now: number): Promise<Looked[]> {
+/**
+ * Whether a relay is running, and answers. `running` is why that cannot be told, where it cannot:
+ * then what answers at `url` settles it, and nothing answering does not (review of #362).
+ */
+async function runs(dataFile: string, running: boolean | string, url: string, now: number): Promise<Looked> {
+  if (running === false) return { ok: false, line: `No relay is running on ${dataFile}.` }
+  const answer = await answering(url, now)
+  if (running === true || answer.ok) return answer
+  return { ok: false, line: `Whether a relay is running cannot be told: ${running} Nor does one answer well at ${url}.` }
+}
+
+/**
+ * All of it. `running` is whether a relay holds `dataFile`, or why that cannot be told, and `url`
+ * where this machine reaches it.
+ */
+export async function relayStatus(
+  dataFile: string,
+  running: boolean | string,
+  url: string,
+  now: number,
+  free = freeAt,
+): Promise<Looked[]> {
   return [
-    running ? await answering(url, now) : { ok: false, line: `No relay is running on ${dataFile}.` },
-    await keeping(dataFile),
+    await runs(dataFile, running, url, now),
+    await keeping(dataFile, free),
     await backedUp(dataFile, now),
   ]
 }

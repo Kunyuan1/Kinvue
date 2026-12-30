@@ -285,10 +285,21 @@ async function lock(dataFile: string, now: () => number): Promise<() => Promise<
   }
 }
 
-/** Whether a relay holds `dataFile` now, for `status`, which takes no lock. */
-async function isHeld(dataFile: string, now: number): Promise<boolean> {
-  const held = holderIn(await readFile(`${dataFile}.lock`, 'utf8').catch(() => null))
-  return held !== null && !stale(held, now)
+/**
+ * Whether a relay holds `dataFile` now, for `status`, which takes no lock; or why that cannot be
+ * told. As `lock` has it, one that does not say who holds it is not nobody's (review of #362).
+ */
+async function isHeld(dataFile: string, now: number): Promise<boolean | string> {
+  const path = `${dataFile}.lock`
+  let text: string
+  try {
+    text = await readFile(path, 'utf8')
+  } catch (err) {
+    const { code, message } = err as NodeJS.ErrnoException
+    return code === 'ENOENT' ? false : `${path} cannot be read, ${message}.`
+  }
+  const held = holderIn(text)
+  return held === null ? `${path} does not say which relay holds it.` : !stale(held, now)
 }
 
 const running = (pid: number): boolean => {
@@ -561,16 +572,18 @@ export async function runCommand(
     const at = now()
     const { path, removed, ahead } = await makeBackup(config.dataFile, backups, at)
     print(path)
+    let noted = true
     try {
       await noteBackup(config.dataFile, at)
     } catch (err) {
-      return wrong(
+      noted = false
+      tell(
         "The backup was made, but that it was could not be kept beside the relay's file, so the " +
           `check-in computer will be told that backups stopped: ${err instanceof Error ? err.message : String(err)}`,
       )
     }
     if (removed > 0) tell(`Removed ${String(removed)} older than a week.`)
-    if (ahead === null) return 0
+    if (ahead === null) return noted ? 0 : 1
     // An error, so that whatever hears of the timer's failures hears of this: `restore` would stop.
     return wrong(
       `The backup was made, but ${ahead.path} is dated later than it, ${dated(ahead.madeAt)}. Check ` +
@@ -595,12 +608,12 @@ export async function runCommand(
   const holding = (): Promise<() => Promise<void>> => lock(config.dataFile, now)
   let unlock = (await stat(folder).catch(() => null)) === null ? null : await holding()
   try {
-    const text = await openBackup(config.dataFile, dir, choices, askKey, tell, now())
+    const opened = await openBackup(config.dataFile, dir, choices, askKey, tell, now())
     if (unlock === null) {
       await mkdir(folder, { recursive: true })
       unlock = await holding()
     }
-    await writeRestored(config.dataFile, text, tell)
+    await writeRestored(config.dataFile, opened, tell)
   } finally {
     await unlock?.()
   }

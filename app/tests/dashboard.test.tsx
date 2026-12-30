@@ -265,7 +265,7 @@ beforeEach(() => {
       sharingAccess: () => Promise.resolve({ known: true, over: false, viewers: [], offers: [] }),
       sharingFetched: () => Promise.resolve({ known: true, readAt: 0, viewers: [] }),
       onRelayNoted,
-      relayHealth: () => Promise.resolve({ silentSince: null, troubles: [] }),
+      relayHealth: () => Promise.resolve({ silentSince: null, clock: false, troubles: [] }),
       onRelayHealth: () => () => undefined,
       checkInDelivery,
       deletedThere,

@@ -747,11 +747,14 @@ KINVUE_RELAY_DATA=/var/lib/kinvue/relay.json node main.js start
 
 **The dashboard at the check-in computer says so**, near the top, while anyone is shared with:
 
-- the relay has not answered for about a day. Check-ins are kept there and sent once it does;
+- the relay has not answered for about a day. Check-ins are kept there and sent once it does.
+  Failed tries more than three days apart are not counted as one silence;
+- the relay refuses what that computer sends because their clocks disagree, which is said at once;
 - no backup has been made for two days, or ever;
 - the relay cannot write its file, or cannot delete what it should no longer keep.
 
-It goes by itself once the trouble does, within the hour if Kinvue is open. **Nobody is told until
+It goes by itself once the trouble does, if Kinvue is open: within the hour, or within a day where
+it was only the backups. **Nobody is told until
 someone opens Kinvue there**, and nothing is emailed or sent to a phone. If you run the relay from
 somewhere else, use the command below for an alert of your own.
 
@@ -760,15 +763,24 @@ node main.js status
 ```
 
 It is run as the relay's own user, with the variables the relay is started with, and says whether
-one is running and answers, whether its file can be read and written, when it was last backed up,
-and whether its certificate, if it has one of its own, runs out within a week. It exits with 1 if
+one is running and answers, whether its file can be read and there is room to write another, when
+it was last backed up, and whether its certificate, if it has one of its own, runs out within a week. It exits with 1 if
 anything is wrong, so a timer can run it and tell you. It looks at the relay from the same
 machine, so it cannot say whether the check-in computer reaches it. Nor does it see that deleting
 old data failed for a reason of its own: that goes to the relay's standard error and to the
-dashboard.
+dashboard. **Each run leaves one line in the relay's log**, a `401` for `GET /v1/standing`: it asks
+without a key, as a stranger would, and is refused. Leave that line out of any alert on the log.
 
-**Backups made another way**, such as copies of the whole server, are not known to the relay. The
-dashboard goes on saying there are none until `backup`, below, is used.
+**If you back the relay up another way**, such as with copies of the whole server, the relay does
+not know, and the dashboard goes on saying that there is no backup. Have whatever makes them say so
+after each one, as the relay's own user. The file holds the time in milliseconds:
+
+```bash
+echo "{\"madeAt\": $(date +%s)000}" > "$KINVUE_RELAY_DATA.backup"
+```
+
+Write it only once the backup is known to have worked, since nothing else is checked. What is below
+about restoring only the newest is then yours to see to.
 
 #### Backing the relay up (KV-359)
 
@@ -863,7 +875,7 @@ ends of the protocol read it, or in `relay/server.ts` for what only the relay en
 | `KEEP_BACKUPS_MS` · `KEEP_AT_LEAST` | `relay/backup.ts` | 7 days — how long the relay's own backups are kept, once newer ones are made · 3 — how many of the newest are kept whatever their age (KV-359) |
 | `EXPIRE_EVERY_MS` | `relay/server.ts` | 1 hour — how often retention runs |
 | `BACKUP_LATE_MS` · `CERTIFICATE_SOON_MS` | `relay/troubles.ts`, `relay/status.ts` | 2 days — without a backup before the household is told · 7 days — what a certificate has left when `status` says so (KV-361) |
-| `SILENT_SAID_AFTER_MS` · `ASK_TROUBLED_MS` | `app/main/relay-health.ts`, `app/main/outbox-send.ts` | 20 h — how long the relay goes unanswered before the dashboard says so, so that the next day's check-in finds it said · 1 h — between asking a relay that said something is wrong, with nothing else to ask it (KV-361) |
+| `SILENT_SAID_AFTER_MS` · `SILENT_GAP_MS` · `ASK_TROUBLED_MS` · `ASK_BACKUP_MS` | `app/main/relay-health.ts`, `app/main/outbox-send.ts` | 20 h — how long the relay goes unanswered before the dashboard says so, so that the next day's check-in finds it said · 3 days — how far apart two asks may fail and be one silence · 1 h, and 24 h where it is only the backups — between asking a relay that said something is wrong, with nothing else to ask it (KV-361) |
 | `RETRY_FIRST_MS` · `RETRY_MOST_MS` · `ASK_AGAIN_MS` | `app/main/outbox-send.ts` | The check-in device's side (KV-304): 30 s, doubling to 15 min, between tries while the relay does not answer · 5 min between asking what each phone has, while one has not collected something |
 
 ---

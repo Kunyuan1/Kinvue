@@ -1,5 +1,5 @@
 import { readFile } from 'node:fs/promises'
-import type { RelayTrouble } from '@kinvue/core/sync/protocol'
+import { isTime, type RelayTrouble } from '@kinvue/core/sync/protocol'
 import { replaceFile } from '@kinvue/core/session/replace'
 import { RELAY_FILE_MODE } from './store'
 
@@ -21,7 +21,8 @@ import { RELAY_FILE_MODE } from './store'
 export const BACKUP_LATE_MS = 2 * 24 * 60 * 60 * 1000
 
 /**
- * Beside the relay's file: when `backup` last made one. A file of its own, since the relay alone
+ * Beside the relay's file: when `backup` last made one, or the backup it was restored from was
+ * made. `README.md` gives its form, for whoever backs the relay up another way (review of #362). A file of its own, since the relay alone
  * writes the other, and since a relay is not told where its backups go: only that command is.
  */
 const noteBeside = (dataFile: string): string => `${dataFile}.backup`
@@ -41,7 +42,7 @@ export async function backedUpAt(dataFile: string): Promise<number | null> {
   }
   try {
     const { madeAt } = JSON.parse(text) as { madeAt?: unknown }
-    return typeof madeAt === 'number' && Number.isFinite(madeAt) ? madeAt : null
+    return isTime(madeAt) ? madeAt : null
   } catch {
     // Not a note this wrote: the next backup writes it again.
     return null

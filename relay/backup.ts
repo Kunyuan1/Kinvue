@@ -13,7 +13,9 @@ import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { cardEndsAt } from '@kinvue/core/sync/card'
 import { isKey, isObject } from '@kinvue/core/sync/protocol'
 import { replaceFile, writeOnce } from '@kinvue/core/session/replace'
+import { wordsOf } from './server'
 import { RELAY_FILE_MODE, relayFileSummary, withCardUnused } from './store'
+import { noteBackup } from './troubles'
 
 /**
  * Backups of the relay's file (KV-359), made while it runs and restored by hand: `main.ts` has
@@ -390,6 +392,12 @@ function ago(at: number, now: number): string {
 /** A time for a person to read, to the minute. */
 export const dated = (at: number): string => new Date(at).toISOString().replace(/:\d\d\.\d+Z$/, ' UTC').replace('T', ' ')
 
+/** A backup that was opened: the relay's file in it, and when it was made. */
+export interface Opened {
+  text: string
+  madeAt: number
+}
+
 /**
  * The relay's file as a backup has it, for `writeRestored` to put at `dataFile`, with `tell` told
  * what it is. With no `dataFile`, only to see that it opens.
@@ -414,7 +422,7 @@ export async function openBackup(
   askKey: () => Promise<string>,
   tell: (line: string) => void,
   now: number,
-): Promise<string> {
+): Promise<Opened> {
   if (dataFile !== null && (await isThere(dataFile))) {
     throw new BackupError(
       `There is a file at ${dataFile} already, and it was left as it is. If the relay starts on ` +
@@ -441,7 +449,7 @@ export async function openBackup(
             'was called off since, unless Kinvue is opened at the check-in computer before then.'),
     )
     // Only looked at: nothing to answer, and nothing to say was done.
-    if (dataFile === null) return text
+    if (dataFile === null) return { text, madeAt }
     if (choices.card === null) {
       throw new BackupError(
         'Nothing was restored. Ask at the check-in computer, or whoever has the card, whether it ' +
@@ -459,15 +467,24 @@ export async function openBackup(
           'computer, which takes it away: do that soon. If it was not called off after all, whoever ' +
           'has it has to use it again.',
       )
-      return withCardUnused(text)
+      return { text: withCardUnused(text), madeAt }
     }
   }
-  return text
+  return { text, madeAt }
 }
 
 /** What `openBackup` gave, put at `dataFile`, where there is nothing. The caller holds the lock. */
-export async function writeRestored(dataFile: string, text: string, tell: (line: string) => void): Promise<void> {
+export async function writeRestored(
+  dataFile: string,
+  { text, madeAt }: Opened,
+  tell: (line: string) => void,
+): Promise<void> {
   await writeOnce(dataFile, text, RELAY_FILE_MODE)
+  // What it holds was last backed up then. With no note, a new server would be said to have no
+  // backup from its first minute (review of #362). It is restored all the same without one.
+  await noteBackup(dataFile, madeAt).catch((err: unknown) => {
+    tell(`When it was backed up could not be kept beside it, so the relay does not know: ${wordsOf(err)}.`)
+  })
   tell(
     `Restored to ${dataFile}. Start the relay, then open Kinvue at the check-in computer: it tells ` +
       'the relay again who was approved or removed since. Check-ins the backup is too old to have ' +
