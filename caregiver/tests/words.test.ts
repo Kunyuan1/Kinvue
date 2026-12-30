@@ -50,6 +50,12 @@ describe('what is said when something is wrong', () => {
     }
   })
 
+  it('has the check-in computer opened before anyone pairs again, when the relay does not know the phone (KV-364)', () => {
+    const words = answerWords({ kind: 'not-known' }) ?? ''
+    expect(words.indexOf('opened at their check-in computer')).toBeGreaterThan(0)
+    expect(words.indexOf('paired again')).toBeGreaterThan(words.indexOf('opened at their check-in computer'))
+  })
+
   it('says nothing of a delivery that went well, or was only not acknowledged yet', () => {
     for (const ack of ['done', 'owed'] as const) {
       expect(answerWords({ kind: 'received', added: 1, trouble: null, ack })).toBeNull()

@@ -109,6 +109,7 @@ const live = async (id = ID): Promise<LiveShare> => ({
   filesKey: await random32(),
   voidCards: [],
   countdown: null,
+  lost: null,
 })
 
 describe('the list of shares', () => {
@@ -203,7 +204,7 @@ describe('the list of shares', () => {
     const { voidCards: _void, countdown: _countdown, ...before } = await live()
     secrets.kept.set('shares', JSON.stringify({ version: 1, shares: [before] }))
     const store = createShareStore(secrets)
-    expect(await store.list()).toEqual([{ ...before, voidCards: [], countdown: null }])
+    expect(await store.list()).toEqual([{ ...before, voidCards: [], countdown: null, lost: null }])
     const cards = { voidCards: [before.device.key], countdown: { card: before.device.key, endsAt: 1 } }
     await store.heardOfCards(ID, cards)
     expect(await createShareStore(secrets).get(ID)).toEqual({ ...before, ...cards })

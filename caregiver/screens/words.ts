@@ -149,8 +149,10 @@ export function answerWords(answer: Received): string | null {
       return `The relay could not be reached. ${older} This phone keeps trying.`
     case 'not-known':
       return (
-        `The relay does not know this phone. ${older} Tell whoever looks after the relay: it ` +
-        'may have been set up again, and then this phone has to be paired again.'
+        `The relay does not know this phone. ${older} The relay may have been set up again. ` +
+        'Ask for Kinvue to be opened at their check-in computer: that tells the relay who ' +
+        'follows them. If this stays after that, tell whoever looks after the relay. This phone ' +
+        'may have to be paired again.'
       )
     case 'clock':
       return (
@@ -166,6 +168,28 @@ export function answerWords(answer: Received): string | null {
         : null
   }
 }
+
+/** Why leaving is offered with no word that sharing ended (KV-364). The cause is not known, so is not said. */
+export const lostWords = (since: number): string =>
+  `This phone has got nothing from the relay since ${new Date(since).toLocaleDateString(undefined, {
+    day: 'numeric',
+    month: 'long',
+  })}. It keeps asking. If whoever looks after the relay says that this will not come right, you can ` +
+  'stop following them here.'
+
+/** What leaving does. With the relay `lost`, nobody hears of it, and their computer may be gone too. */
+export const leavingWords = (lost: boolean): string[] =>
+  lost
+    ? [
+        'This deletes their check-ins from this phone, and they cannot be fetched again. To ' +
+          'follow them again, this phone has to be paired again.',
+        'Nobody is told, and it does not end sharing. Their check-in computer goes on listing this ' +
+          'phone until someone removes it there, so ask for that.',
+      ]
+    : [
+        'This deletes their check-ins from this phone, and they cannot be fetched again. Their ' +
+          'check-in computer keeps its own. To follow them again, this phone has to be paired again.',
+      ]
 
 /** The messages held aside, one line for each kind, with how many. */
 export function asideWords(aside: readonly Aside[]): string[] {

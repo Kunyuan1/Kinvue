@@ -1,6 +1,7 @@
 import { NAME_PROBLEM } from '@kinvue/core/session/people'
 import { createCheckInStore, type Shown, shownIn, type Trouble, whoseOf } from './check-ins'
 import { oneAtATime, type Phone } from './keeping'
+import { lostAgain, lostSince } from './lost'
 import { createViewerPairing, type ViewerPairing } from './pairing'
 import { type Received, receiveOnce } from './receive'
 import { createViewerRelay } from './relay-client'
@@ -19,7 +20,8 @@ import { type Cards, createShareStore } from './shares'
  * **It has ended when the check-in device signed that it did** (KV-317), or a recovery card it
  * vouched for did (KV-332), never because the relay says so. Said without that signature,
  * everything stays, and whether to go on holding it is the caregiver's to say
- * (`stopFollowing`).
+ * (`stopFollowing`). So is a share whose relay has been no use for a week (KV-364), which nobody
+ * may ever sign the end of.
  */
 
 /** A share, as a screen lists it. */
@@ -87,11 +89,16 @@ export interface CaregiverClient {
   saidEnded(share: string): boolean
   /**
    * The caregiver's own choice to hold nothing more of a share: its keys, its check-ins and
-   * its place in the list all go. Only for one that `saidEnded`, or that ended: the check-in
-   * device is not told, and would go on listing them and sending to a phone that left a share
-   * still live (review of #324). Asks nobody.
+   * its place in the list all go. Only for one that `saidEnded`, or that ended, or whose relay
+   * has long been no use (`lostSince`): the check-in device is not told, and would go on listing
+   * them and sending to a phone that left a share still live (review of #324). Asks nobody.
    */
   stopFollowing(share: string): Promise<void>
+  /**
+   * Since when the relay has been no use to this phone, once that is about a week (KV-364,
+   * `lost.ts`), or null. Kept with the share, so it is known after a restart. Asks nobody.
+   */
+  lostSince(share: string): Promise<number | null>
 }
 
 export function createCaregiverClient(options: {
@@ -164,6 +171,11 @@ export function createCaregiverClient(options: {
             relay,
             store,
             heardOfCards: (cards) => shares.heardOfCards(id, cards),
+            relayLost: async (lost) => {
+              const known = lost ? lostAgain(share.lost, now()) : null
+              // One that cannot be kept is counted the next time, and hides no answer.
+              if (known !== share.lost) await shares.relayLost(id, known).catch(() => undefined)
+            },
             now,
           })
           if (received.kind === 'ended-unconfirmed') unsigned.add(id)
@@ -206,13 +218,18 @@ export function createCaregiverClient(options: {
     saidEnded: (id) => unsigned.has(id),
     stopFollowing: (id) =>
       inTurn(id, async () => {
-        const { ended } = await found(id)
-        if (!ended && !unsigned.has(id)) {
-          throw new Error('Only a share the relay says has ended is left from here.')
+        const share = await found(id)
+        if (!share.ended && !unsigned.has(id) && lostSince(share.lost) === null) {
+          throw new Error('Only a share the relay says has ended, or whose relay is lost, is left from here.')
         }
         // Marked first, as when it ends, so an app killed here never shows them again.
-        if (!ended) await shares.end(id)
+        if (!share.ended) await shares.end(id)
         await takeOff(id)
+      }),
+    lostSince: (id) =>
+      inTurn(id, async () => {
+        const share = await found(id)
+        return share.ended ? null : lostSince(share.lost)
       }),
   }
 }

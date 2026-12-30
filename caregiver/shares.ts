@@ -2,6 +2,7 @@ import { checkName, type NameProblem } from '@kinvue/core/session/people'
 import { isKey, isObject, isPairingValue, type Keys } from '@kinvue/core/sync/protocol'
 import type { Secrets } from './crypto'
 import { type Keeping, oneAtATime, readKept, UnreadableKeptError } from './keeping'
+import { type Lost, lostOf } from './lost'
 import { type CardInUse, relayAddress } from './relay-client'
 
 /**
@@ -52,6 +53,8 @@ export interface LiveShare {
    * (KV-332), or null. Kept so that its being called off can be said, after a restart too.
    */
   countdown: CardInUse | null
+  /** That the relay has been no use of late (KV-364), or null while it is. */
+  lost: Lost | null
 }
 
 /** What a share knows of the household's recovery cards. */
@@ -82,6 +85,8 @@ export interface ShareStore {
   rename(id: string, typed: string): Promise<NameProblem | null>
   /** Keeps what a share now knows of the recovery cards. Nothing, for one that has ended. */
   heardOfCards(id: string, cards: Cards): Promise<void>
+  /** Keeps how long the relay has been no use. Nothing, for one that has ended. */
+  relayLost(id: string, lost: Lost | null): Promise<void>
   /** Ends a share: its keys go in the same write that says so. */
   end(id: string): Promise<void>
   /** Takes an ended share off the list, once the caregiver has been told. */
@@ -92,7 +97,8 @@ const NAME = 'shares'
 /**
  * The list's shape. 2 since KV-336, which keeps what each share knows of recovery cards: a build
  * from before would read it as its own and write it back without them, so it has to refuse it
- * (review of #339). A 1 is read as one that knows of none (`shareOf`).
+ * (review of #339). A 1 is read as one that knows of none (`shareOf`). Not 3 for `lost` (KV-364):
+ * a build that drops it only has it counted again.
  */
 export const SHARES_VERSION = 2
 const WHAT = 'The list of who this phone receives check-ins from'
@@ -148,7 +154,8 @@ function shareOf(value: unknown): Share {
   if (countdown !== null && !isCountdown(countdown)) {
     throw unreadable('an entry has a card in use that is not one')
   }
-  return { id, ended, name, pairedAt, address, device, secrets, filesKey, voidCards, countdown }
+  const lost = lostOf(value.lost)
+  return { id, ended, name, pairedAt, address, device, secrets, filesKey, voidCards, countdown, lost }
 }
 
 export function createShareStore(secrets: Keeping): ShareStore {
@@ -192,6 +199,11 @@ export function createShareStore(secrets: Keeping): ShareStore {
         await save(
           shares.map((s) => (s.id === id && !s.ended ? { ...s, voidCards, countdown } : s)),
         )
+      }),
+    relayLost: (id, lost) =>
+      exclusive(async () => {
+        const shares = await load()
+        await save(shares.map((s) => (s.id === id && !s.ended ? { ...s, lost } : s)))
       }),
     end: (id) =>
       exclusive(async () => {

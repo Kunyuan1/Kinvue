@@ -69,7 +69,7 @@ async function approved(name: string): Promise<Caregiver> {
   const kept = phone()
   const share: LiveShare = {
     id: crypto.randomUUID(), ended: false, name: null, pairedAt: null, address: home.base,
-    device: home.keys, secrets, filesKey: await random32(), voidCards: [], countdown: null,
+    device: home.keys, secrets, filesKey: await random32(), voidCards: [], countdown: null, lost: null,
   }
   await createShareStore(kept.secrets).add(share)
   await home.relay.enrolViewer(keys.key, keys.receiveKey, home.clock.at)
@@ -78,7 +78,12 @@ async function approved(name: string): Promise<Caregiver> {
   const viewer = await list.confirm(added.viewer.shareId)
   const client = createCaregiverClient({ phone: kept, thisMachine: true, now: () => home.clock.at, fetch })
   return {
-    client: { ...client, receive: () => client.receive(share.id) },
+    client: {
+      ...client,
+      receive: () => client.receive(share.id),
+      lostSince: () => client.lostSince(share.id),
+      stopFollowing: () => client.stopFollowing(share.id),
+    },
     viewer,
     secrets: () => [...kept.secrets.kept.values()].join('\n'),
     held: async () => {
@@ -618,6 +623,17 @@ describe('a relay started again with nothing, at its address', () => {
     await pass()
     expect(await receive(ana)).toEqual({ kind: 'not-known' })
     expect(await ana.held()).toHaveLength(1)
+    // Nobody will ever sign it to them, so after a week they may let go of it themselves (KV-364).
+    const day = 24 * 60 * 60 * 1000
+    for (let asked = 0; asked < 7; asked++) {
+      expect(await ana.client.lostSince('')).toBeNull()
+      home.clock.at += day
+      expect(await receive(ana)).toEqual({ kind: 'not-known' })
+    }
+    expect(await ana.client.lostSince('')).toBe(home.clock.at - 7 * day)
+    await ana.client.stopFollowing('')
+    expect(await ana.held()).toBeNull()
+    expect(ana.secrets()).not.toContain('receiveSecret')
   })
 
   it('ends a share there as ever, and their phone lets go of the key that opens what was copied', async () => {

@@ -475,6 +475,7 @@ caregiver/               `@kinvue/caregiver`: the caregiver's client (#42), for 
                          share's own key; what a deletion removes of it, and what a
                          screen shows
   shares.ts              who this phone receives from, with the keys for each
+  lost.ts                how long a share's relay has been no use to this phone (KV-364)
   crypto.ts              signing, opening and hashing, over libsodium and WebCrypto
   relay-client.ts        its signed requests, and what the relay's answers mean
   keeping.ts             the two places the shell keeps things for it
@@ -494,7 +495,8 @@ caregiver/               `@kinvue/caregiver`: the caregiver's client (#42), for 
                          called off (KV-344)
     Reminder.tsx         the daily reminder: off, or on at a time of the caregiver's (KV-43)
     Ended.tsx            sharing that has ended, and taking it off the list
-    StopFollowing.tsx    the way out when only the relay says it has (KV-317)
+    StopFollowing.tsx    the way out when only the relay says it has (KV-317), or when the relay
+                         has been no use for a week (KV-364)
     Pair.tsx             a pairing, from what was read out to both people's yes
     NameForm.tsx         what the caregiver calls them, kept on the phone alone
     words.ts             what is said when it is not simply a check-in

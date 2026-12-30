@@ -1,23 +1,28 @@
 import { useId, useState } from 'react'
 import type { CaregiverClient } from '../phone'
 import { BUTTON, NOTE } from './sizes'
+import { leavingWords, lostWords } from './words'
 
 /**
  * The caregiver's own way out of a share the relay says has ended, without the check-in
  * computer having signed it (KV-317): this phone deletes nothing on the relay's word, so
- * without this it would hold them, and go on asking, for good. Asked twice, since what it
- * deletes cannot be fetched again.
+ * without this it would hold them, and go on asking, for good. Or out of one whose relay has
+ * been no use for about a week (KV-364), which may never say anything again. Asked twice, since
+ * what it deletes cannot be fetched again.
  */
 export default function StopFollowing({
   client,
   share,
   about,
+  lostSince,
   onStopped,
 }: {
   client: CaregiverClient
   share: string
   /** The heading that names whose. */
   about: string
+  /** Since when the relay has been no use, or null when it says that sharing has ended. */
+  lostSince: number | null
   onStopped: () => void
 }): React.JSX.Element {
   const panel = useId()
@@ -26,6 +31,7 @@ export default function StopFollowing({
   const [failed, setFailed] = useState(false)
   return (
     <div className="mt-4">
+      {lostSince !== null && <p className="mb-3">{lostWords(lostSince)}</p>}
       <button
         type="button"
         aria-expanded={asking}
@@ -41,11 +47,11 @@ export default function StopFollowing({
         Stop following
       </button>
       <div id={panel} hidden={!asking} className={`mt-3 ${NOTE}`}>
-        <p>
-          This deletes their check-ins from this phone, and they cannot be fetched again. Their
-          check-in computer keeps its own. To follow them again, this phone has to be paired
-          again.
-        </p>
+        <div className="space-y-3">
+          {leavingWords(lostSince !== null).map((words) => (
+            <p key={words}>{words}</p>
+          ))}
+        </div>
         <button
           type="button"
           disabled={busy}

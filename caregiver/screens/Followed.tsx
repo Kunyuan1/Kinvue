@@ -116,8 +116,14 @@ export default function Followed({
           </button>
         )}
       </div>
-      {on.saidEnded && (
-        <StopFollowing client={client} share={id} about={heading} onStopped={onChanged} />
+      {(on.saidEnded || on.lostSince !== null) && (
+        <StopFollowing
+          client={client}
+          share={id}
+          about={heading}
+          lostSince={on.saidEnded ? null : on.lostSince}
+          onStopped={onChanged}
+        />
       )}
       <LastAnswered on={on} />
     </section>

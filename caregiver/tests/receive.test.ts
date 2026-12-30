@@ -61,7 +61,7 @@ beforeEach(async () => {
   meddle = () => undefined
   const secrets = await newSecrets()
   const filesKey = await random32()
-  share = { id: SHARE, ended: false, name: null, pairedAt: null, address: home.base, device: home.keys, secrets, filesKey, voidCards: [], countdown: null }
+  share = { id: SHARE, ended: false, name: null, pairedAt: null, address: home.base, device: home.keys, secrets, filesKey, voidCards: [], countdown: null, lost: null }
   me = await publicKeys(secrets)
   await createShareStore(kept.secrets).add(share)
   await home.relay.enrolViewer(me.key, me.receiveKey, home.clock.at)
@@ -600,6 +600,115 @@ describe('sharing that has ended (T5, T12)', () => {
       await client.stopFollowing(SHARE)
       expect(kept.files.kept.size).toBe(0)
       expect(await client.shares()).toEqual([])
+    })
+  })
+
+  describe('from a relay that has been no use for a week (KV-364)', () => {
+    const DAY = 24 * 60 * 60 * 1000
+    /** Asked once a day, for so many days more. */
+    const daily = async (days: number): Promise<void> => {
+      for (let day = 0; day < days; day++) {
+        home.clock.at += DAY
+        await client.receive(SHARE).catch(() => undefined)
+      }
+    }
+
+    it.each<[string, () => Promise<Response>]>([
+      ['does not answer', lost],
+      ['does not know this phone', answering(401, { error: 'not enrolled' })],
+      ['is somebody else’s site by now', answering(200, 'For sale')],
+      ['fails', answering(500, {})],
+    ])('one that %s may be left then, and not before, after a restart too', async (_what, answer) => {
+      await give()
+      meddle = answer
+      const first = home.clock.at + DAY
+      await daily(7)
+      expect(await client.lostSince(SHARE)).toBeNull()
+      await expect(client.stopFollowing(SHARE)).rejects.toThrow('whose relay is lost')
+      expect((await held()).envelopes).toHaveLength(4)
+      await daily(1)
+      client = open()
+      expect(await client.lostSince(SHARE)).toBe(first)
+      await client.stopFollowing(SHARE)
+      expect(kept.files.kept.size).toBe(0)
+      expect(await client.shares()).toEqual([])
+      expect(JSON.stringify([...kept.secrets.kept])).not.toContain(share.filesKey)
+    })
+
+    it('takes it back at the first mailbox, and counts from the beginning', async () => {
+      await give()
+      meddle = lost
+      await daily(8)
+      expect(await client.lostSince(SHARE)).not.toBeNull()
+      meddle = () => undefined
+      expect(await client.receive(SHARE)).toEqual(received(0))
+      expect(await client.lostSince(SHARE)).toBeNull()
+      await expect(client.stopFollowing(SHARE)).rejects.toThrow('whose relay is lost')
+      meddle = lost
+      await daily(7)
+      expect(await client.lostSince(SHARE)).toBeNull()
+    })
+
+    it.each<[string, () => Promise<Response>, boolean]>([
+      ['a clock that has drifted', answering(401, { error: 'outside the time window' }), true],
+      ['an ending nobody signed', answering(410, { status: 'ended' }), true],
+      ['that clock, with check-ins that do not open', answering(401, { error: 'outside the time window' }), false],
+      ['that ending, with check-ins that do not open', answering(410, { status: 'ended' }), false],
+    ])('neither counts %s, nor starts again at it', async (_what, answer, opens) => {
+      await give()
+      if (!opens) kept.files.kept.set(`check-ins-${SHARE}`, '{"version":99}')
+      meddle = answer
+      await daily(9)
+      expect(await client.lostSince(SHARE)).toBeNull()
+      meddle = lost
+      await daily(4)
+      meddle = answer
+      await daily(1)
+      meddle = lost
+      await daily(3)
+      expect(await client.lostSince(SHARE)).not.toBeNull()
+    })
+
+    it('counts, and lets go, where the check-ins do not open either', async () => {
+      await give()
+      kept.files.kept.set(`check-ins-${SHARE}`, '{"version":99}')
+      await daily(9)
+      expect(await client.lostSince(SHARE)).toBeNull()
+      meddle = lost
+      await daily(8)
+      expect(await client.lostSince(SHARE)).not.toBeNull()
+      await client.stopFollowing(SHARE)
+      expect(kept.files.kept.size).toBe(0)
+    })
+
+    it('writes nothing for an ask that adds nothing, and hides no answer when it cannot be kept', async () => {
+      meddle = lost
+      await client.receive(SHARE)
+      const before = kept.secrets.writes.length
+      await client.receive(SHARE)
+      meddle = () => undefined
+      await client.receive(SHARE)
+      expect(kept.secrets.writes.length).toBe(before + 1)
+      await client.receive(SHARE)
+      expect(kept.secrets.writes.length).toBe(before + 1)
+      kept.secrets.before = () => {
+        throw new Error('disk full')
+      }
+      meddle = lost
+      expect(await client.receive(SHARE)).toEqual({ kind: 'unreachable' })
+    })
+
+    it('leaves the others followed on this phone, and frees the name', async () => {
+      const store = createShareStore(kept.secrets)
+      const other = { ...share, id: '22222222-2222-4333-8444-555555555555', secrets: await newSecrets() }
+      await store.add(other)
+      await client.rename(SHARE, 'Mum')
+      expect(await client.rename(other.id, 'Mum')).toMatchObject({ ok: false })
+      meddle = lost
+      await daily(8)
+      await client.stopFollowing(SHARE)
+      expect((await client.shares()).map((s) => s.id)).toEqual([other.id])
+      expect(await client.rename(other.id, 'Mum')).toEqual({ ok: true })
     })
   })
 

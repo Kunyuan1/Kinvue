@@ -19,6 +19,8 @@ export interface ShareState {
   saidEnded: boolean
   /** That a recovery card is in use, or was called off; null when there is nothing to say of one. */
   card: CardSaid | null
+  /** Since when the relay has been no use (`CaregiverClient.lostSince`), once that is about a week. */
+  lostSince: number | null
   /** The phone's own storage failing, in words. */
   failed: string | null
   asking: boolean
@@ -48,6 +50,7 @@ const NOTHING_YET: ShareState = {
   answer: null,
   saidEnded: false,
   card: null,
+  lostSince: null,
   failed: null,
   asking: false,
 }
@@ -70,6 +73,14 @@ export function createShareStates(client: CaregiverClient, now: () => number): S
   const readCard = async (share: string): Promise<void> => {
     set(share, { card: await client.card(share) })
   }
+  /** What was known stays when this cannot be read: `stopFollowing` looks again before it does anything. */
+  const readLost = async (share: string): Promise<void> => {
+    try {
+      set(share, { lostSince: await client.lostSince(share) })
+    } catch (e) {
+      console.error('Could not read how long the relay has been no use.', e)
+    }
+  }
 
   const askOnce = async (share: string): Promise<void> => {
     askedAt.set(share, performance.now())
@@ -82,6 +93,7 @@ export function createShareStates(client: CaregiverClient, now: () => number): S
       console.error('Could not receive check-ins.', e)
       change.failed = storageWords(e)
     }
+    await readLost(share)
     // By itself: said also when the check-ins will not open, or the relay did not answer.
     try {
       await readCard(share)
@@ -110,6 +122,7 @@ export function createShareStates(client: CaregiverClient, now: () => number): S
       if (of(share).held !== null) return
       // As below: `ask` says when it cannot be read.
       readCard(share).catch(() => undefined)
+      void readLost(share)
       void client
         .read(share)
         .then((held) => {
