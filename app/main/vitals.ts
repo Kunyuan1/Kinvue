@@ -21,14 +21,15 @@ import {
   CaptureCancelledError,
   MissingApiKeyError,
   captureError,
-  emptyCaptureFailure,
+  keptOffline,
   sdkErrorCode,
   sdkFailure,
   setupFailure,
+  whyEmpty,
 } from './capture-errors'
 import type { CaptureGuidance } from '@kinvue/core/capture/guidance'
 import type { SdkFrame } from './frames'
-import type { Vitals } from '@kinvue/core/session/types'
+import type { Measured } from '@kinvue/core/session/types'
 import {
   createVitalsAccumulator,
   type HrvReading,
@@ -209,7 +210,7 @@ export interface CaptureOptions {
  * a rating nobody gave is not a rating of worthless. See
  * `createVitalsAccumulator`.
  */
-export async function captureVitals(options: CaptureOptions): Promise<Vitals> {
+export async function captureVitals(options: CaptureOptions): Promise<Measured> {
   const {
     apiKey,
     durationSec = DEFAULT_CAPTURE_SECONDS,
@@ -284,7 +285,7 @@ export async function captureVitals(options: CaptureOptions): Promise<Vitals> {
   // from `start()` leaves nothing of ours holding it.
   let opened = false
 
-  return await new Promise<Vitals>((resolve, reject) => {
+  return await new Promise<Measured>((resolve, reject) => {
     const cleanUp = (): void => {
       clearInterval(ticker)
       clearTimeout(timer)
@@ -311,9 +312,22 @@ export async function captureVitals(options: CaptureOptions): Promise<Vitals> {
     const finish = (): void => {
       cleanUp()
       const vitals = collected.result(recorded())
-      const failure = emptyCaptureFailure(vitals, online)
-      if (failure === null) resolve(vitals)
-      else reject(captureError(failure, 'nothing was measured, and the device was offline.'))
+      const noReading = whyEmpty(vitals, online)
+      resolve(noReading === undefined ? { vitals } : { vitals, noReading })
+    }
+
+    /** Ends a capture the SDK failed: kept with no reading where it was the connection. */
+    const failed = (code: number | undefined, detail: string, cause?: unknown): void => {
+      cleanUp()
+      const failure = sdkFailure(code, online, framesJudged)
+      const kept = keptOffline(failure, collected.result(recorded()))
+      if (kept === null) {
+        reject(captureError(failure, detail, cause))
+        return
+      }
+      // Not a rejection any more, so Electron does not log it.
+      console.warn(`[capture] offline, and nothing was measured: ${detail}`)
+      resolve(kept)
     }
 
     // When every scorable metric had arrived, or undefined while one is still
@@ -430,7 +444,6 @@ export async function captureVitals(options: CaptureOptions): Promise<Vitals> {
       )
 
       sdk.on('error', (code: number, message: string) => {
-        cleanUp()
         // Not all of the SDK's failures are the camera's. An account code — should
         // the SDK send one; a wrong key was measured arriving as 8 — surfaces
         // here, and calling that
@@ -438,7 +451,7 @@ export async function captureVitals(options: CaptureOptions): Promise<Vitals> {
         // the problem. `sdkFailure` keeps the two apart (KV-7) — and keeps a
         // capture that failed with the network down from being called a camera
         // fault either, which the SDK's own code cannot tell us (KV-104).
-        reject(captureError(sdkFailure(code, online, framesJudged), `SmartSpectra — ${message}`))
+        failed(code, `SmartSpectra — ${message}`)
       })
     } catch (err) {
       cleanUp()
@@ -451,14 +464,12 @@ export async function captureVitals(options: CaptureOptions): Promise<Vitals> {
       sdk.start()
       opened = true
     } catch (err) {
-      cleanUp()
       // Opening the camera is where "another application is using it" lands —
       // but a rejected key throws from `start()` too, so the code decides
       // which it was rather than the call site assuming. The original error
       // rides along as `cause`: the tag must be in the message to cross IPC,
       // the class and stack need not be lost to a log on this side.
-      const failure = sdkFailure(sdkErrorCode(err), online, framesJudged)
-      reject(captureError(failure, 'the camera could not be started.', err))
+      failed(sdkErrorCode(err), 'the camera could not be started.', err)
     }
   }).finally(async () => {
     // `finally` waits for a promise the callback returns, so the capture does

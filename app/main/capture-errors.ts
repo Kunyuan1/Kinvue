@@ -1,6 +1,6 @@
 import { failureTag, type TaggedFailure } from '@kinvue/core/capture/failure'
 import { hasScorableVitals } from '@kinvue/core/session/usable'
-import type { Vitals } from '@kinvue/core/session/types'
+import type { Measured, Vitals } from '@kinvue/core/session/types'
 
 /**
  * The errors the capture throws, and what the SDK's own error codes mean.
@@ -148,8 +148,26 @@ export function sdkFailure(
 }
 
 /**
- * The failure a capture that ran to its ceiling should report instead of
- * resolving, or null when what it collected should be kept (KV-104).
+ * What a capture the SDK failed is kept as, or null where it is a failure to report (KV-347).
+ *
+ * Kept only where the connection explains it and nothing was measured. Offline, the SDK was
+ * measured failing at once rather than running to the ceiling (KV-104), so this is how being
+ * offline usually arrives: the person sat down as much as for the other, and is asked the
+ * questions the same. One that had measured something and then failed is reported, as any
+ * failure after a measurement is.
+ */
+export function keptOffline(
+  failure: ReturnType<typeof sdkFailure>,
+  vitals: Vitals,
+): Measured | null {
+  return failure === 'no-connection' && !hasScorableVitals(vitals)
+    ? { vitals, noReading: 'offline' }
+    : null
+}
+
+/**
+ * Why a capture that ran to its ceiling measured nothing, where that is known:
+ * the connection, or undefined (KV-104).
  *
  * The one fast offline failure measured arrived as an error, but that is two
  * runs on one machine. If the SDK ever goes quiet instead, the capture runs
@@ -158,9 +176,13 @@ export function sdkFailure(
  * nothing and the connection is the likeliest reason. Only *nothing* counts:
  * a capture that measured anything at all was not stopped by the connection,
  * and is kept and judged by the scorer like any other.
+ *
+ * Beside the vitals and not instead of them (KV-347): it was a failure until
+ * then, so the questions were never asked and the day was lost, though the
+ * person had sat through all of it.
  */
-export function emptyCaptureFailure(vitals: Vitals, online: boolean): 'no-connection' | null {
-  return !online && !hasScorableVitals(vitals) ? 'no-connection' : null
+export function whyEmpty(vitals: Vitals, online: boolean): Measured['noReading'] {
+  return !online && !hasScorableVitals(vitals) ? 'offline' : undefined
 }
 
 /**

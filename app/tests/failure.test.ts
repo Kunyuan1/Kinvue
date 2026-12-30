@@ -40,7 +40,6 @@ describe('reading a failure off the wire', () => {
     ['service-refused'],
     ['cancelled'],
     ['capture-in-progress'],
-    ['expired'],
     ['no-capture'],
   ] as [TaggedFailure][])('reads %s back off the wire', (failure) => {
     expect(taggedFailure(new Error(`${failureTag(failure)}: something`))).toBe(failure)
@@ -51,7 +50,7 @@ describe('reading a failure off the wire', () => {
    * raised is `unknown` here rather than a confident wrong sentence — the same
    * answer an untagged throw gets, and for the same reason.
    */
-  it.each([['expired'], ['no-capture']] as [TaggedFailure][])(
+  it.each([['no-capture']] as [TaggedFailure][])(
     'will not show %s on the capture screen, because that path cannot raise it',
     (failure) => {
       expect(classifyCaptureError(new Error(`${failureTag(failure)}: x`))).toBe('unknown')
@@ -111,8 +110,8 @@ describe('reading a failure off the wire', () => {
   it('does not depend on the wording after the tag', () => {
     // The point of a tag: the sentence can be rewritten for the person reading
     // it without silently reclassifying the failure.
-    const before = new Error(`${failureTag('expired')}: that capture is too old.`)
-    const after = new Error(`${failureTag('expired')}: rewritten entirely, in another voice.`)
+    const before = new Error(`${failureTag('no-capture')}: that capture is too old.`)
+    const after = new Error(`${failureTag('no-capture')}: rewritten entirely, in another voice.`)
     expect(classifyCaptureError(before)).toBe(classifyCaptureError(after))
   })
 })
@@ -220,7 +219,7 @@ describe('the dashboard, when the history will not open (KV-95)', () => {
 
   it('reads a tagged sentence out of any wrapping, and says nothing when the tag is absent', () => {
     expect(failureDetail(unreadable, 'store-unreadable')).toMatch(/^The check-in history at /)
-    expect(failureDetail(unreadable, 'expired')).toBeNull()
+    expect(failureDetail(unreadable, 'no-capture')).toBeNull()
     expect(failureDetail(new Error(`${failureTag('store-unreadable')}: `), 'store-unreadable'))
       .toBeNull()
   })

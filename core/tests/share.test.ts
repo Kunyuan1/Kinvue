@@ -63,6 +63,9 @@ function everything(): SessionRecord {
     answers: { painReported: true, painNote: 'left hip, since yesterday' },
   })
   record.assessment = structuredClone(ASSESSMENT)
+  // Not a pair the app writes, with a reading beside it: here so that every field is.
+  record.noReading = 'offline'
+  record.datedBy = 'answers'
   // Set, and false, so even the field that never leaves is present to be left behind.
   record.seeded = false
   return record

@@ -50,7 +50,6 @@ import {
  * answers — and none of it is about them.
  */
 const SUBMIT_FAILURE: Record<SubmitFailure, string> = {
-  expired: 'Too long passed since the reading was taken. Taking a new one is the way forward.',
   'no-capture': 'That reading is no longer available. Taking a new one is the way forward.',
   // The one submit failure that retrying cannot fix, so it is the one that
   // must not say "try again" (KV-13). The file will fail to parse identically

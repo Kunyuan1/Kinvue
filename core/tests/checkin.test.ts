@@ -7,9 +7,10 @@ import {
   PENDING_CAPTURE_TTL_MS,
   type CheckInDeps,
 } from '@kinvue/core/session/checkin'
-import type { CheckInAnswers, SessionRecord, Vitals } from '@kinvue/core/session/types'
+import { computeBaseline } from '@kinvue/core/baseline'
+import type { CheckInAnswers, Measured, SessionRecord, Vitals } from '@kinvue/core/session/types'
 import { DEMO_PERSON_ID, recordsOf } from '@kinvue/core/session/people'
-import { session } from './helpers'
+import { NOTHING, session } from './helpers'
 
 const PERSON = 'test-person'
 const ANSWERS: CheckInAnswers = session().answers
@@ -48,8 +49,11 @@ function setup(overrides: Partial<CheckInDeps> = {}) {
   }
 }
 
-const measure = (vitals: Vitals = READING) => async (): Promise<Vitals> => vitals
-const failing = async (): Promise<Vitals> => {
+const measure =
+  (vitals: Vitals = READING, noReading?: Measured['noReading']) =>
+  async (): Promise<Measured> => (noReading === undefined ? { vitals } : { vitals, noReading })
+const EMPTY: Vitals = { ...READING, ...NOTHING }
+const failing = async (): Promise<Measured> => {
   throw new Error('camera busy')
 }
 
@@ -146,11 +150,11 @@ describe('createCheckIn', () => {
 
   it('rejects a second capture while one is running', async () => {
     const { checkIn } = setup()
-    let finish: (v: Vitals) => void = () => undefined
-    const running = checkIn.capture(PERSON, () => new Promise<Vitals>((r) => (finish = r)))
+    let finish: (v: Measured) => void = () => undefined
+    const running = checkIn.capture(PERSON, () => new Promise<Measured>((r) => (finish = r)))
 
     await expect(checkIn.capture(PERSON, measure())).rejects.toThrow('already running')
-    finish(READING)
+    finish({ vitals: READING })
     await running
   })
 
@@ -176,14 +180,132 @@ describe('createCheckIn', () => {
     expect(stored.map((s) => s.personId)).toEqual([PERSON])
   })
 
-  it('rejects a reading older than the TTL, and will not take it afterwards either', async () => {
-    const { checkIn, stored, advance } = setup()
+  it('keeps the answers without a reading too old for them, dated when they were given (KV-347)', async () => {
+    let zone = 'Europe/London'
+    const { checkIn, stored, advance } = setup({ timeZone: () => zone })
     const { captureId } = await checkIn.capture(PERSON, measure())
     advance(PENDING_CAPTURE_TTL_MS + 1)
+    zone = 'Europe/Paris'
+    const record = await checkIn.submit(PERSON, captureId, ANSWERS)
 
-    await expect(checkIn.submit(PERSON, captureId, ANSWERS)).rejects.toThrow('too old')
-    await expect(checkIn.submit(PERSON, captureId, ANSWERS)).rejects.toThrow()
+    expect(stored).toEqual([record])
+    expect(record.answers).toEqual(ANSWERS)
+    // Nothing of the reading is on it, and nothing stands in for it.
+    // How long the camera ran is, since it did.
+    expect(record.vitals).toEqual({
+      ...EMPTY,
+      confidence: null,
+      stable: false,
+      durationSec: READING.durationSec,
+    })
+    expect(record.noReading).toBe('expired')
+    expect(record.datedBy).toBe('answers')
+    expect(record.capturedAt).toBe(
+      new Date(START.getTime() + PENDING_CAPTURE_TTL_MS + 1).toISOString(),
+    )
+    expect(record.timeZone).toBe('Europe/Paris')
+    expect(record.assessment?.flag).toBe('insufficient-signal')
+    expect(record.assessment?.withheld).toBe('nothing-measured')
+    expect(computeBaseline(stored).sessions).toBe(0)
+    // And once: the old reading is not there to be sent again.
+    await expect(checkIn.submit(PERSON, captureId, ANSWERS)).rejects.toThrow('already')
+    expect(stored).toHaveLength(1)
+  })
+
+  it('stores nothing of a reading nobody answered for, however long it is left (KV-347)', async () => {
+    const { checkIn, stored, advance } = setup()
+    const first = await checkIn.capture(PERSON, measure())
+    advance(PENDING_CAPTURE_TTL_MS * 10)
+    const second = await checkIn.capture(PERSON, measure())
     expect(stored).toEqual([])
+    await expect(checkIn.submit(PERSON, first.captureId, ANSWERS)).rejects.toThrow('newer')
+    const record = await checkIn.submit(PERSON, second.captureId, ANSWERS)
+    expect(record).not.toHaveProperty('noReading')
+    expect(record.vitals).toEqual(READING)
+  })
+
+  it('keeps the day an offline capture measured nothing on, and says why (KV-347)', async () => {
+    const { checkIn, stored } = setup()
+    const result = await checkIn.capture(PERSON, measure(EMPTY, 'offline'))
+    expect(result.noReading).toBe('offline')
+    const record = await checkIn.submit(PERSON, result.captureId, ANSWERS)
+
+    expect(record.noReading).toBe('offline')
+    expect(record.capturedAt).toBe(START.toISOString())
+    expect(record).not.toHaveProperty('datedBy')
+    expect(record.assessment?.summary).toMatch(/offline/)
+    expect(record.assessment?.summary).not.toMatch(/camera ran/)
+    expect(computeBaseline(stored).sessions).toBe(0)
+  })
+
+  it('keeps a good reading when a retake measured nothing offline (review of #349)', async () => {
+    const { checkIn, stored } = setup()
+    const { captureId, capturedAt } = await checkIn.capture(PERSON, measure())
+    expect(capturedAt).toBe(START.toISOString())
+    const retake: unknown = await checkIn
+      .capture(PERSON, measure(EMPTY, 'offline'))
+      .then(() => null, (e: unknown) => e)
+    expect(classifyCaptureError(retake)).toBe('no-connection')
+    await checkIn.submit(PERSON, captureId, ANSWERS)
+    expect(stored.map((r) => r.vitals)).toEqual([READING])
+  })
+
+  it('takes the empty offline capture where there is no good reading of theirs to keep', async () => {
+    const empty = measure(EMPTY, 'offline')
+    const cases: [string, (t: ReturnType<typeof setup>) => Promise<unknown>][] = [
+      ['nothing measured before either', (t) => t.checkIn.capture(PERSON, empty)],
+      ['someone else’s', (t) => t.checkIn.capture('someone-else', measure())],
+      ['too old', async (t) => {
+        await t.checkIn.capture(PERSON, measure())
+        t.advance(PENDING_CAPTURE_TTL_MS + 1)
+      }],
+      ['already submitted', async (t) => {
+        const { captureId } = await t.checkIn.capture(PERSON, measure())
+        await t.checkIn.submit(PERSON, captureId, ANSWERS)
+      }],
+    ]
+    for (const [name, before] of cases) {
+      const t = setup()
+      await before(t)
+      const { captureId } = await t.checkIn.capture(PERSON, empty)
+      expect((await t.checkIn.submit(PERSON, captureId, ANSWERS)).noReading, name).toBe('offline')
+    }
+  })
+
+  it('does not say a reading timed out where there was none (KV-347)', async () => {
+    for (const why of ['offline', undefined] as const) {
+      const { checkIn, advance } = setup()
+      const { captureId } = await checkIn.capture(PERSON, measure(EMPTY, why))
+      advance(PENDING_CAPTURE_TTL_MS + 1)
+      const record = await checkIn.submit(PERSON, captureId, ANSWERS)
+      expect(record.noReading).toBe(why)
+      expect(Object.hasOwn(record, 'noReading')).toBe(why !== undefined)
+      // Dated by the answers all the same, and the record says so (review of #349).
+      expect(Date.parse(record.capturedAt)).toBeGreaterThan(START.getTime())
+      expect(record.datedBy).toBe('answers')
+    }
+  })
+
+  it('leaves the reading held, still too old, when storing the answers alone fails', async () => {
+    let failNext = true
+    const kept: SessionRecord[] = []
+    const { checkIn, advance } = setup({
+      store: {
+        list: async () => [],
+        append: async (record) => {
+          if (failNext) {
+            failNext = false
+            throw new Error('disk full')
+          }
+          kept.push(record)
+        },
+      },
+    })
+    const { captureId } = await checkIn.capture(PERSON, measure())
+    advance(PENDING_CAPTURE_TTL_MS + 1)
+    await expect(checkIn.submit(PERSON, captureId, ANSWERS)).rejects.toThrow('disk full')
+    await checkIn.submit(PERSON, captureId, ANSWERS)
+    expect(kept.map((r) => r.noReading)).toEqual(['expired'])
   })
 
   it('accepts a reading exactly at the TTL', async () => {
@@ -192,7 +314,9 @@ describe('createCheckIn', () => {
     advance(PENDING_CAPTURE_TTL_MS)
 
     await checkIn.submit(PERSON, captureId, ANSWERS)
-    expect(stored).toHaveLength(1)
+    expect(stored.map((r) => r.vitals)).toEqual([READING])
+    expect(stored[0]).not.toHaveProperty('datedBy')
+    expect(stored[0]).not.toHaveProperty('noReading')
   })
 
   it('keeps the reading submittable when storing it fails', async () => {
@@ -333,34 +457,17 @@ describe('createCheckIn tags every refusal it can raise', () => {
     expect(await submitFailureOf(checkIn.submit('someone-else', captureId, ANSWERS))).toBe('no-capture')
   })
 
-  it('tags a reading that outlived its TTL', async () => {
-    const { checkIn, advance } = setup()
-    const { captureId } = await checkIn.capture(PERSON, measure())
-    advance(PENDING_CAPTURE_TTL_MS + 1)
-    expect(await submitFailureOf(checkIn.submit(PERSON, captureId, ANSWERS))).toBe('expired')
-  })
-
-  it('still says expired when Save is pressed a second time', async () => {
-    // One state, one sentence. Before this the second press fell through to
-    // "that is not the latest capture" and said something else entirely.
-    const { checkIn, advance } = setup()
-    const { captureId } = await checkIn.capture(PERSON, measure())
-    advance(PENDING_CAPTURE_TTL_MS + 1)
-    await submitFailureOf(checkIn.submit(PERSON, captureId, ANSWERS))
-    expect(await submitFailureOf(checkIn.submit(PERSON, captureId, ANSWERS))).toBe('expired')
-  })
-
   it('tags a second capture started while one is running', async () => {
     const { checkIn } = setup()
-    let release: (v: Vitals) => void = () => undefined
-    const slow = async (): Promise<Vitals> =>
-      await new Promise<Vitals>((resolve) => {
+    let release: (v: Measured) => void = () => undefined
+    const slow = async (): Promise<Measured> =>
+      await new Promise<Measured>((resolve) => {
         release = resolve
       })
     const running = checkIn.capture(PERSON, slow)
     await new Promise((r) => setTimeout(r, 0))
     expect(await captureFailureOf(checkIn.capture(PERSON, measure()))).toBe('capture-in-progress')
-    release(READING)
+    release({ vitals: READING })
     await running
   })
 

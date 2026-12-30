@@ -249,11 +249,6 @@ describe('QuestionFlow says which failure it was', () => {
     return document.body.textContent ?? ''
   }
 
-  // Check 4: the questions left for fifteen minutes.
-  it('tells the person a reading expired rather than that saving broke', () => {
-    expect(show('expired')).toMatch(/too long passed/i)
-  })
-
   it('tells the person a reading is gone', () => {
     expect(show('no-capture')).toMatch(/no longer available/i)
   })
@@ -292,7 +287,7 @@ describe('QuestionFlow says which failure it was', () => {
   })
 
   it('leaks no tag into what the person reads', () => {
-    for (const failure of ['expired', 'no-capture', 'store-unreadable', 'unknown'] as const) {
+    for (const failure of ['no-capture', 'store-unreadable', 'unknown'] as const) {
       cleanup()
       expect(show(failure)).not.toMatch(/kinvue\//)
     }

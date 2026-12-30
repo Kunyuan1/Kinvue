@@ -4,6 +4,7 @@ import type {
   ComparedMetric,
   FiredRule,
   Flag,
+  NoReading,
   SessionRecord,
   UncomparedMetric,
   WithheldReason,
@@ -49,8 +50,10 @@ export const ELEVATED_SEVERITY_THRESHOLD = 0.6
  * from rules:
  * - 2 (KV-227): words only. A normal day's headline counts what the card
  *   lists. No verdict, rule or severity moved.
+ * - 3 (KV-347): words only. A check-in with no reading says when it was the
+ *   connection, or the time that passed, and not the camera.
  */
-export const RULES_VERSION = 2
+export const RULES_VERSION = 3
 
 /**
  * The last of those that moved a verdict, a rule or a severity, not only words (KV-318): set
@@ -90,6 +93,19 @@ const UNUSABLE_SUMMARY: Record<UnusableReason, string> = {
     'The camera did not say how reliable this reading was, so this check-in is not being compared.',
   'low-confidence':
     'The camera reading was not clear enough to use, so this check-in is not being compared.',
+}
+
+/**
+ * In place of `nothing-measured`'s, where the record says that it was not the camera (KV-347).
+ * Not a `WithheldReason`: the verdict was withheld because nothing was measured, for either.
+ */
+const NO_READING_SUMMARY: Record<NoReading, string> = {
+  offline:
+    'The computer was offline when a reading was tried, and one needs the internet, so ' +
+    'this check-in is not being compared.',
+  expired:
+    'Too long passed between the reading and these answers to keep the two together, so only ' +
+    'the answers were kept and this check-in is not being compared.',
 }
 
 function fire(rules: readonly Rule[], session: SessionRecord, baseline: Baseline): FiredRule[] {
@@ -451,12 +467,15 @@ export function scoreSession(
     // Four different things, said differently: nothing measured, a capture cut
     // short, a reading the camera judged and found poor, and one it never
     // judged at all. Collapsing any of them hides which one happened.
-    return withSummary({
-      flag: 'insufficient-signal',
-      withheld: unusable,
-      firedRules: [],
-      ...baselineFacts(baseline),
-    })
+    return withSummary(
+      {
+        flag: 'insufficient-signal',
+        withheld: unusable,
+        firedRules: [],
+        ...baselineFacts(baseline),
+      },
+      session.noReading,
+    )
   }
 
   // Every rule runs. A rule that quotes "their usual" decides for itself
@@ -535,7 +554,7 @@ type AssessmentFacts = Omit<Assessment, 'summary' | 'flag' | 'withheld'> &
  * than by a mirror kept in step by hand (KV-138 review) — the objection
  * `BASELINE_RULE_IDS` makes to two encodings of one concept.
  */
-function summaryOf(facts: AssessmentFacts): string {
+function summaryOf(facts: AssessmentFacts, noReading?: NoReading): string {
   if (facts.flag !== 'insufficient-signal') return summarise(facts.flag, facts.firedRules, [])
   const { withheld } = facts
   if (withheld === 'still-learning') {
@@ -544,11 +563,16 @@ function summaryOf(facts: AssessmentFacts): string {
   if (withheld === 'uncompared') {
     return summarise('normal', facts.firedRules, facts.uncomparedMetrics ?? [])
   }
-  return UNUSABLE_SUMMARY[withheld]
+  // Looked for and not assumed: a newer version's reason is one this has no words for.
+  return withheld === 'nothing-measured' &&
+    noReading !== undefined &&
+    Object.hasOwn(NO_READING_SUMMARY, noReading)
+    ? NO_READING_SUMMARY[noReading]
+    : UNUSABLE_SUMMARY[withheld]
 }
 
-function withSummary(facts: AssessmentFacts): Assessment {
-  return { ...facts, summary: summaryOf(facts), rulesVersion: RULES_VERSION }
+function withSummary(facts: AssessmentFacts, noReading?: NoReading): Assessment {
+  return { ...facts, summary: summaryOf(facts, noReading), rulesVersion: RULES_VERSION }
 }
 
 /**
@@ -843,13 +867,14 @@ function composeSummary(
   stored: Assessment,
   withheld: Recovered | undefined,
   firedRules: FiredRule[],
+  noReading: NoReading | undefined,
 ): string {
   if (stored.flag !== 'insufficient-signal') {
     return summaryOf({ ...stored, flag: stored.flag, withheld: undefined, firedRules })
   }
   return withheld === undefined || withheld === 'unusable'
     ? inTodaysWords(stored.summary)
-    : summaryOf({ ...stored, flag: 'insufficient-signal', withheld, firedRules })
+    : summaryOf({ ...stored, flag: 'insufficient-signal', withheld, firedRules }, noReading)
 }
 
 /**
@@ -892,7 +917,7 @@ export function present(
 
   const firedRules = stored.firedRules.map((rule) => composeRule(session, rule))
   const withheld = stored.flag === 'insufficient-signal' ? withheldOf(stored) : undefined
-  const summary = composeSummary(stored, withheld, firedRules)
+  const summary = composeSummary(stored, withheld, firedRules, session.noReading)
   const gaps = stored.uncomparedMetrics ?? rescored.uncomparedMetrics
   const uncomparedNote =
     gaps === undefined ? null : uncomparedDisclosure({ ...stored, uncomparedMetrics: gaps })
@@ -968,7 +993,7 @@ export function presentAsSent(session: SessionRecord): Presentation | null {
   return {
     flag: stored.flag,
     label: labelOf(stored.flag, withheld),
-    summary: newer ? stored.summary : composeSummary(stored, withheld, firedRules),
+    summary: newer ? stored.summary : composeSummary(stored, withheld, firedRules, session.noReading),
     firedRules,
     uncomparedNote: uncomparedDisclosure(stored),
     spanNote: staleUsualDisclosure(stored, session.capturedAt),

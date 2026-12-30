@@ -268,8 +268,14 @@ export const RECORD_SPEC: Spec<SessionRecord> = {
   id,
   personId: id,
   capturedAt: instant,
+  // Strict: another moment here would change what `capturedAt` means, which is a new format.
+  datedBy: optional(oneOf(['answers'])),
   timeZone: optional(string),
   vitals: nested(VITALS_SPEC),
+  // Any text, not only today's reasons (review of #349): a list would make a new one a
+  // reason to refuse the record, and it changes nothing but a sentence, for which the
+  // scorer falls back on the one it had before there were reasons.
+  noReading: optional(string),
   answers: nested(ANSWERS_SPEC, mealAnswered),
   assessment: optional(nested(ASSESSMENT_SPEC)),
   seeded: optional(boolean),

@@ -7,10 +7,11 @@ import {
   CaptureCancelledError,
   MissingApiKeyError,
   captureError,
-  emptyCaptureFailure,
   sdkErrorCode,
   sdkFailure,
   setupFailure,
+  keptOffline,
+  whyEmpty,
 } from '../main/capture-errors'
 import { session } from '../../core/tests/helpers'
 
@@ -56,7 +57,7 @@ describe('the errors the capture throws', () => {
   })
 
   it('leaves cause unset rather than undefined-valued when there is none', () => {
-    expect('cause' in captureError('expired', 'gone.')).toBe(false)
+    expect('cause' in captureError('no-capture', 'gone.')).toBe(false)
   })
 })
 
@@ -174,7 +175,29 @@ describe('setupFailure', () => {
   })
 })
 
-describe('emptyCaptureFailure', () => {
+describe('keptOffline (review of #349)', () => {
+  const NOTHING = session({
+    vitals: { pulseRateBpm: null, breathingRateBrpm: null, hrvRmssdMs: null, hrvSdnnMs: null },
+  }).vitals
+
+  it('keeps the day when the connection explains the failure and nothing was measured', () => {
+    // As the offline machine was measured failing: code 8, at once.
+    expect(keptOffline(sdkFailure(8, false, false), NOTHING)).toEqual({
+      vitals: NOTHING,
+      noReading: 'offline',
+    })
+  })
+
+  it('reports every other failure, offline or not', () => {
+    for (const [code, online] of [[8, true], [2, false], [5, true], [undefined, false]] as const) {
+      expect(keptOffline(sdkFailure(code, online, false), NOTHING), String(code)).toBeNull()
+    }
+    // Something was measured before it failed: not nothing, and not a capture to keep either.
+    expect(keptOffline('no-connection', { ...NOTHING, pulseRateBpm: 70 })).toBeNull()
+  })
+})
+
+describe('whyEmpty', () => {
   const NOTHING = session({
     vitals: { pulseRateBpm: null, breathingRateBrpm: null, hrvRmssdMs: null, hrvSdnnMs: null },
   }).vitals
@@ -182,21 +205,21 @@ describe('emptyCaptureFailure', () => {
   it('names the connection when an offline capture ran out its ceiling with nothing', () => {
     // The path the SDK told us nothing on. Without this the person sits
     // through the whole ceiling and reads that no reading came out (KV-104).
-    expect(emptyCaptureFailure(NOTHING, false)).toBe('no-connection')
+    expect(whyEmpty(NOTHING, false)).toBe('offline')
   })
 
   it('keeps anything that was measured, offline or not', () => {
     // A capture that measured something was not stopped by the connection.
     // It is the scorer's to judge, not this function's to throw away.
     const onePulse = { ...NOTHING, pulseRateBpm: 70 }
-    expect(emptyCaptureFailure(onePulse, false)).toBeNull()
-    expect(emptyCaptureFailure(session().vitals, false)).toBeNull()
+    expect(whyEmpty(onePulse, false)).toBeUndefined()
+    expect(whyEmpty(session().vitals, false)).toBeUndefined()
   })
 
   it('says nothing about an empty capture when the device was online', () => {
     // `true` is inconclusive, so the empty capture is kept and the card says
     // "nothing measured", as it always has.
-    expect(emptyCaptureFailure(NOTHING, true)).toBeNull()
+    expect(whyEmpty(NOTHING, true)).toBeUndefined()
   })
 })
 

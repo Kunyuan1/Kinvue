@@ -1,4 +1,4 @@
-import type { CheckInAnswers, SessionRecord, Vitals } from '@kinvue/core/session/types'
+import type { CheckInAnswers, NoReading, SessionRecord, Vitals } from '@kinvue/core/session/types'
 
 /** The answers a check-in written today carries: the meal question as asked now (KV-16). */
 type NewAnswers = Extract<CheckInAnswers, { skippedMeal: boolean }>
@@ -30,6 +30,8 @@ export function session(
     seeded?: true
     timeZone?: string
     format?: number
+    noReading?: NoReading
+    datedBy?: 'answers'
   } = {},
 ): SessionRecord {
   const record: SessionRecord = {
@@ -46,6 +48,8 @@ export function session(
   if (overrides.timeZone !== undefined) record.timeZone = overrides.timeZone
   // Absent unless asked for too, as on every record from before KV-30.
   if (overrides.format !== undefined) record.format = overrides.format
+  if (overrides.noReading !== undefined) record.noReading = overrides.noReading
+  if (overrides.datedBy !== undefined) record.datedBy = overrides.datedBy
   return record
 }
 
@@ -64,6 +68,14 @@ export function sessionBeforeKV16(
   const { skippedMeal: _asked, ...rest } = record.answers
   record.answers = { ...rest, eatenToday }
   return record
+}
+
+/** Vitals no rule can read: every metric null, as a capture that measured nothing has. */
+export const NOTHING: Partial<Vitals> = {
+  pulseRateBpm: null,
+  breathingRateBrpm: null,
+  hrvRmssdMs: null,
+  hrvSdnnMs: null,
 }
 
 /** `count` unremarkable prior sessions, one per day, ending before the scored one. */

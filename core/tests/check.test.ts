@@ -76,6 +76,10 @@ describe('checkRecord passes every shape the store has ever written (KV-181)', (
       ['a pain note', set('answers.painNote', 'left hip')],
       ['KV-28: a zone', set('timeZone', 'Europe/London')],
       ['KV-30: a format', set('format', 1)],
+      ['KV-347: a day dated by its answers', set('datedBy', 'answers')],
+      ['KV-347: a day with no reading, offline', set('noReading', 'offline')],
+      ['KV-347: a day whose reading was too old', set('noReading', 'expired')],
+      ['KV-347: a reason only a newer version gives', set('noReading', 'unplugged')],
       ['KV-53: seeded days behind it', set('assessment.baselineSeededSessions', 3)],
       [
         'KV-87: metrics not compared',
@@ -119,7 +123,7 @@ describe('checkRecord passes every shape the store has ever written (KV-181)', (
       newId: () => 'today',
       timeZone: () => 'Europe/London',
     })
-    const { captureId } = await checkIn.capture('test-person', async () => session().vitals)
+    const { captureId } = await checkIn.capture('test-person', async () => ({ vitals: session().vitals }))
     await checkIn.submit('test-person', captureId, session().answers)
     expect(checkRecord(stored[0])).toBeNull()
 
@@ -146,6 +150,8 @@ describe('checkRecord refuses a field that is not what its type says, and names 
     ['not a record', () => 'a check-in', 'it is not a check-in at all'],
     ['an empty id', set('id', ''), 'id is not an id'],
     ['an id that is only space', set('id', '   '), 'id is not an id'],
+    ['a moment nobody dates by', set('datedBy', 'capture'), 'datedBy is not one of answers'],
+    ['a reason for no reading that is not text', set('noReading', 3), 'noReading is not text'],
     ['an id with space around it', set('personId', ' demo-margaret'), 'personId is not an id'],
     ['no id', set('id', undefined), 'id is missing'],
     ['no person', set('personId', undefined), 'personId is missing'],
