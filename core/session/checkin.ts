@@ -34,16 +34,21 @@ import { hasScorableVitals } from './usable'
  */
 export const PENDING_CAPTURE_TTL_MS = 15 * 60 * 1000
 
-/** The vitals of a check-in whose reading was too old to keep: none, and never a zero. */
-const NOT_KEPT: Vitals = {
+/**
+ * The vitals of a check-in whose reading was too old to keep: none, as a capture that measured
+ * nothing has. How long the camera ran is kept, since it did run, and it says nothing of how
+ * they were. Written out, so that a metric added to `Vitals` does not compile until it is
+ * dropped here too.
+ */
+const withoutReading = ({ durationSec }: Vitals): Vitals => ({
   pulseRateBpm: null,
   breathingRateBrpm: null,
   hrvRmssdMs: null,
   hrvSdnnMs: null,
   confidence: null,
   stable: false,
-  durationSec: 0,
-}
+  durationSec,
+})
 
 export interface CheckInDeps {
   store: Pick<SessionStore, 'list' | 'append'>
@@ -51,11 +56,11 @@ export interface CheckInDeps {
   now: () => Date
   newId: () => string
   /**
-   * The device's IANA time zone, read when a capture starts, or undefined when
-   * the device cannot say. Injected rather than read here so the rules stay
-   * testable, and captured with the reading rather than with the answers: a
-   * check-in taken at 23:50 and submitted at 00:05 belongs to the day it was
-   * taken (KV-28).
+   * The device's IANA time zone, or undefined when the device cannot say.
+   * Injected rather than read here so the rules stay testable. Read at the
+   * moment the check-in is dated by: as the capture starts, so one taken at
+   * 23:50 and submitted at 00:05 belongs to the day it was taken (KV-28), and
+   * again with answers that came too late to be dated by it (KV-347).
    */
   timeZone: () => string | undefined
 }
@@ -72,11 +77,13 @@ export interface CheckIn {
 
 interface Held extends CaptureResult {
   personId: string
-  capturedAt: string
   timeZone: string | undefined
 }
 
 export function createCheckIn(deps: CheckInDeps): CheckIn {
+  const tooOld = (held: Held, now: Date): boolean =>
+    now.getTime() - Date.parse(held.capturedAt) > PENDING_CAPTURE_TTL_MS
+
   let pending: Held | null = null
   // The newest successful capture, submitted or not. A reading is only ever
   // submittable while it is this one.
@@ -102,13 +109,29 @@ export function createCheckIn(deps: CheckInDeps): CheckIn {
         // retake that fails (camera busy, SDK error) must not throw away a good
         // reading the person is still looking at.
         const { vitals, noReading } = await measure()
+        // Nor must one that measured nothing because the device was offline (KV-347).
+        // It says nothing against the reading before it, so it fails, as it always did,
+        // and that one is still there to answer for.
+        if (
+          noReading === 'offline' &&
+          pending !== null &&
+          pending.personId === personId &&
+          hasScorableVitals(pending.vitals) &&
+          !tooOld(pending, deps.now())
+        ) {
+          throw new Error(
+            `${failureTag('no-connection')}: nothing was measured, and the device was offline. ` +
+              'The reading before it is kept.',
+          )
+        }
         const captureId = deps.newId()
         const result: CaptureResult = {
           captureId,
+          capturedAt,
           vitals,
           ...(noReading === undefined ? {} : { noReading }),
         }
-        pending = { ...result, personId, capturedAt, timeZone }
+        pending = { ...result, personId, timeZone }
         latestCaptureId = captureId
         return result
       } finally {
@@ -139,10 +162,14 @@ export function createCheckIn(deps: CheckInDeps): CheckIn {
 
       try {
         const now = deps.now()
-        const expired = now.getTime() - Date.parse(held.capturedAt) > PENDING_CAPTURE_TTL_MS
+        const expired = tooOld(held, now)
         // Dated by what is in it: the capture, or the answers once they are all there is.
         const taken = expired
-          ? { capturedAt: now.toISOString(), timeZone: deps.timeZone(), vitals: NOT_KEPT }
+          ? {
+              capturedAt: now.toISOString(),
+              timeZone: deps.timeZone(),
+              vitals: withoutReading(held.vitals),
+            }
           : held
         // A capture that measured nothing had nothing to expire, so its own reason stands.
         const noReading =
@@ -159,6 +186,7 @@ export function createCheckIn(deps: CheckInDeps): CheckIn {
           vitals: taken.vitals,
           answers,
         }
+        if (expired) session.datedBy = 'answers'
         if (noReading !== undefined) session.noReading = noReading
         // Set only when the device could say: a record with no zone is honest,
         // a record with a guessed one is not (KV-28).

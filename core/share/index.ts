@@ -202,6 +202,7 @@ export const RECORD_POLICY = {
   id: 'shared',
   personId: 'replaced',
   capturedAt: 'shared',
+  datedBy: 'shared',
   // Names a region, and over time shows travel — the cost KV-32 accepted, since
   // a viewer elsewhere needs the person's own day, not theirs (KV-28).
   timeZone: 'shared',

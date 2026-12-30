@@ -91,7 +91,7 @@ describe('the format and what leaves are decided together (review of #182)', () 
   }
 
   /** What leaves, pinned beside the format it leaves in. */
-  const PINNED = { recordFormat: 1, sharedShape: 'b1775f60a2068c17' }
+  const PINNED = { recordFormat: 1, sharedShape: 'bef2bd7bdb7b09aa' }
 
   it('fails when what leaves changes, until someone decides whether the format must move', () => {
     const sharedShape = createHash('sha256')

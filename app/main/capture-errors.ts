@@ -148,6 +148,24 @@ export function sdkFailure(
 }
 
 /**
+ * What a capture the SDK failed is kept as, or null where it is a failure to report (KV-347).
+ *
+ * Kept only where the connection explains it and nothing was measured. Offline, the SDK was
+ * measured failing at once rather than running to the ceiling (KV-104), so this is how being
+ * offline usually arrives: the person sat down as much as for the other, and is asked the
+ * questions the same. One that had measured something and then failed is reported, as any
+ * failure after a measurement is.
+ */
+export function keptOffline(
+  failure: ReturnType<typeof sdkFailure>,
+  vitals: Vitals,
+): Measured | null {
+  return failure === 'no-connection' && !hasScorableVitals(vitals)
+    ? { vitals, noReading: 'offline' }
+    : null
+}
+
+/**
  * Why a capture that ran to its ceiling measured nothing, where that is known:
  * the connection, or undefined (KV-104).
  *

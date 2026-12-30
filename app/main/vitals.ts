@@ -21,6 +21,7 @@ import {
   CaptureCancelledError,
   MissingApiKeyError,
   captureError,
+  keptOffline,
   sdkErrorCode,
   sdkFailure,
   setupFailure,
@@ -315,6 +316,20 @@ export async function captureVitals(options: CaptureOptions): Promise<Measured> 
       resolve(noReading === undefined ? { vitals } : { vitals, noReading })
     }
 
+    /** Ends a capture the SDK failed: kept with no reading where it was the connection. */
+    const failed = (code: number | undefined, detail: string, cause?: unknown): void => {
+      cleanUp()
+      const failure = sdkFailure(code, online, framesJudged)
+      const kept = keptOffline(failure, collected.result(recorded()))
+      if (kept === null) {
+        reject(captureError(failure, detail, cause))
+        return
+      }
+      // Not a rejection any more, so Electron does not log it.
+      console.warn(`[capture] offline, and nothing was measured: ${detail}`)
+      resolve(kept)
+    }
+
     // When every scorable metric had arrived, or undefined while one is still
     // missing. The capture runs on for a settle margin after this rather than
     // stopping on the instant, because the metric that completes the set is
@@ -429,7 +444,6 @@ export async function captureVitals(options: CaptureOptions): Promise<Measured> 
       )
 
       sdk.on('error', (code: number, message: string) => {
-        cleanUp()
         // Not all of the SDK's failures are the camera's. An account code — should
         // the SDK send one; a wrong key was measured arriving as 8 — surfaces
         // here, and calling that
@@ -437,7 +451,7 @@ export async function captureVitals(options: CaptureOptions): Promise<Measured> 
         // the problem. `sdkFailure` keeps the two apart (KV-7) — and keeps a
         // capture that failed with the network down from being called a camera
         // fault either, which the SDK's own code cannot tell us (KV-104).
-        reject(captureError(sdkFailure(code, online, framesJudged), `SmartSpectra — ${message}`))
+        failed(code, `SmartSpectra — ${message}`)
       })
     } catch (err) {
       cleanUp()
@@ -450,14 +464,12 @@ export async function captureVitals(options: CaptureOptions): Promise<Measured> 
       sdk.start()
       opened = true
     } catch (err) {
-      cleanUp()
       // Opening the camera is where "another application is using it" lands —
       // but a rejected key throws from `start()` too, so the code decides
       // which it was rather than the call site assuming. The original error
       // rides along as `cause`: the tag must be in the message to cross IPC,
       // the class and stack need not be lost to a log on this side.
-      const failure = sdkFailure(sdkErrorCode(err), online, framesJudged)
-      reject(captureError(failure, 'the camera could not be started.', err))
+      failed(sdkErrorCode(err), 'the camera could not be started.', err)
     }
   }).finally(async () => {
     // `finally` waits for a promise the callback returns, so the capture does

@@ -101,7 +101,7 @@ const UNUSABLE_SUMMARY: Record<UnusableReason, string> = {
  */
 const NO_READING_SUMMARY: Record<NoReading, string> = {
   offline:
-    'The computer was offline when the camera started, and a reading needs the internet, so ' +
+    'The computer was offline when a reading was tried, and one needs the internet, so ' +
     'this check-in is not being compared.',
   expired:
     'Too long passed between the reading and these answers to keep the two together, so only ' +
@@ -563,7 +563,10 @@ function summaryOf(facts: AssessmentFacts, noReading?: NoReading): string {
   if (withheld === 'uncompared') {
     return summarise('normal', facts.firedRules, facts.uncomparedMetrics ?? [])
   }
-  return withheld === 'nothing-measured' && noReading !== undefined
+  // Looked for and not assumed: a newer version's reason is one this has no words for.
+  return withheld === 'nothing-measured' &&
+    noReading !== undefined &&
+    Object.hasOwn(NO_READING_SUMMARY, noReading)
     ? NO_READING_SUMMARY[noReading]
     : UNUSABLE_SUMMARY[withheld]
 }

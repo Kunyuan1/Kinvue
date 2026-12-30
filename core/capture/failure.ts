@@ -12,13 +12,13 @@
  * it is why the prefixes are never shown to anyone.
  *
  * **Two unions, not one (KV-75).** A failure belongs to a path. Nothing in the
- * capture path can find a reading already submitted, and nothing in the submit path can find the camera
- * busy — so one flat union meant each screen's copy table was exhaustive over
- * a set half of which could not reach it. That reads as "every failure is
- * handled" while most of the entries are dead, which is the same
- * reassuring-and-wrong signal KV-7 set out to remove. Each path now has its own
- * union, and `unknown` is in both because either can fail in a way nothing
- * tagged.
+ * capture path can find a reading already submitted, and nothing in the submit
+ * path can find the camera busy — so one flat union meant each screen's copy
+ * table was exhaustive over a set half of which could not reach it. That reads
+ * as "every failure is handled" while most of the entries are dead, which is
+ * the same reassuring-and-wrong signal KV-7 set out to remove. Each path now
+ * has its own union, and `unknown` is in both because either can fail in a way
+ * nothing tagged.
  */
 
 /**
@@ -144,7 +144,7 @@ export type DashboardFailure =
   /** Anything else. Shown as a plain sentence; the original goes to the console. */
   | 'unknown'
 
-/** The prefix a thrown message carries, e.g. `kinvue/expired: …`. */
+/** The prefix a thrown message carries, e.g. `kinvue/no-capture: …`. */
 export const failureTag = (failure: TaggedFailure): string => `kinvue/${failure}`
 
 /**

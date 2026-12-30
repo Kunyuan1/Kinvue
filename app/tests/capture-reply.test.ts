@@ -17,6 +17,7 @@ import type { CaptureResult } from '@kinvue/core/session/types'
  */
 
 const result: CaptureResult = {
+  capturedAt: '2026-09-15T09:00:00.000Z',
   captureId: 'c1',
   vitals: {
     pulseRateBpm: 70,

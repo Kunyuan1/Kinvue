@@ -59,6 +59,14 @@ describe('a check-in as a viewer shows it (KV-318)', () => {
     expect(read?.summary).toMatch(/not clear enough/)
   })
 
+  it('falls back on the sentence without a reason for one it does not know (review of #349)', () => {
+    for (const unknown of ['unplugged', 'toString']) {
+      const record = taken({ vitals: NOTHING, noReading: unknown as 'offline' })
+      expect(presentAsSent(sent(record))?.summary, unknown).toMatch(/^The camera ran but no reading/)
+      expect(present(record, before)?.summary, unknown).toMatch(/^The camera ran but no reading/)
+    }
+  })
+
   it('never rescores: with none of the history, the verdict is the one that was sent', () => {
     const record = taken(FAST)
     expect(record.assessment?.firedRules.length).toBeGreaterThan(0)

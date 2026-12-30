@@ -191,8 +191,15 @@ describe('createCheckIn', () => {
     expect(stored).toEqual([record])
     expect(record.answers).toEqual(ANSWERS)
     // Nothing of the reading is on it, and nothing stands in for it.
-    expect(record.vitals).toEqual({ ...EMPTY, confidence: null, stable: false, durationSec: 0 })
+    // How long the camera ran is, since it did.
+    expect(record.vitals).toEqual({
+      ...EMPTY,
+      confidence: null,
+      stable: false,
+      durationSec: READING.durationSec,
+    })
     expect(record.noReading).toBe('expired')
+    expect(record.datedBy).toBe('answers')
     expect(record.capturedAt).toBe(
       new Date(START.getTime() + PENDING_CAPTURE_TTL_MS + 1).toISOString(),
     )
@@ -225,9 +232,44 @@ describe('createCheckIn', () => {
 
     expect(record.noReading).toBe('offline')
     expect(record.capturedAt).toBe(START.toISOString())
+    expect(record).not.toHaveProperty('datedBy')
     expect(record.assessment?.summary).toMatch(/offline/)
     expect(record.assessment?.summary).not.toMatch(/camera ran/)
     expect(computeBaseline(stored).sessions).toBe(0)
+  })
+
+  it('keeps a good reading when a retake measured nothing offline (review of #349)', async () => {
+    const { checkIn, stored } = setup()
+    const { captureId, capturedAt } = await checkIn.capture(PERSON, measure())
+    expect(capturedAt).toBe(START.toISOString())
+    const retake: unknown = await checkIn
+      .capture(PERSON, measure(EMPTY, 'offline'))
+      .then(() => null, (e: unknown) => e)
+    expect(classifyCaptureError(retake)).toBe('no-connection')
+    await checkIn.submit(PERSON, captureId, ANSWERS)
+    expect(stored.map((r) => r.vitals)).toEqual([READING])
+  })
+
+  it('takes the empty offline capture where there is no good reading of theirs to keep', async () => {
+    const empty = measure(EMPTY, 'offline')
+    const cases: [string, (t: ReturnType<typeof setup>) => Promise<unknown>][] = [
+      ['nothing measured before either', (t) => t.checkIn.capture(PERSON, empty)],
+      ['someone else’s', (t) => t.checkIn.capture('someone-else', measure())],
+      ['too old', async (t) => {
+        await t.checkIn.capture(PERSON, measure())
+        t.advance(PENDING_CAPTURE_TTL_MS + 1)
+      }],
+      ['already submitted', async (t) => {
+        const { captureId } = await t.checkIn.capture(PERSON, measure())
+        await t.checkIn.submit(PERSON, captureId, ANSWERS)
+      }],
+    ]
+    for (const [name, before] of cases) {
+      const t = setup()
+      await before(t)
+      const { captureId } = await t.checkIn.capture(PERSON, empty)
+      expect((await t.checkIn.submit(PERSON, captureId, ANSWERS)).noReading, name).toBe('offline')
+    }
   })
 
   it('does not say a reading timed out where there was none (KV-347)', async () => {
@@ -238,7 +280,9 @@ describe('createCheckIn', () => {
       const record = await checkIn.submit(PERSON, captureId, ANSWERS)
       expect(record.noReading).toBe(why)
       expect(Object.hasOwn(record, 'noReading')).toBe(why !== undefined)
+      // Dated by the answers all the same, and the record says so (review of #349).
       expect(Date.parse(record.capturedAt)).toBeGreaterThan(START.getTime())
+      expect(record.datedBy).toBe('answers')
     }
   })
 
@@ -271,6 +315,7 @@ describe('createCheckIn', () => {
 
     await checkIn.submit(PERSON, captureId, ANSWERS)
     expect(stored.map((r) => r.vitals)).toEqual([READING])
+    expect(stored[0]).not.toHaveProperty('datedBy')
     expect(stored[0]).not.toHaveProperty('noReading')
   })
 

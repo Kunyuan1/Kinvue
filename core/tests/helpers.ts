@@ -31,6 +31,7 @@ export function session(
     timeZone?: string
     format?: number
     noReading?: NoReading
+    datedBy?: 'answers'
   } = {},
 ): SessionRecord {
   const record: SessionRecord = {
@@ -48,6 +49,7 @@ export function session(
   // Absent unless asked for too, as on every record from before KV-30.
   if (overrides.format !== undefined) record.format = overrides.format
   if (overrides.noReading !== undefined) record.noReading = overrides.noReading
+  if (overrides.datedBy !== undefined) record.datedBy = overrides.datedBy
   return record
 }
 

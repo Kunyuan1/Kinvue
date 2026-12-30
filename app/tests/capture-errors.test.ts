@@ -10,6 +10,7 @@ import {
   sdkErrorCode,
   sdkFailure,
   setupFailure,
+  keptOffline,
   whyEmpty,
 } from '../main/capture-errors'
 import { session } from '../../core/tests/helpers'
@@ -171,6 +172,28 @@ describe('setupFailure', () => {
 
   it('does not name the connection either, since the SDK reaches Presage only at start', () => {
     expect(classifyCaptureError(setupFailure(sdkError(8)))).toBe('unknown')
+  })
+})
+
+describe('keptOffline (review of #349)', () => {
+  const NOTHING = session({
+    vitals: { pulseRateBpm: null, breathingRateBrpm: null, hrvRmssdMs: null, hrvSdnnMs: null },
+  }).vitals
+
+  it('keeps the day when the connection explains the failure and nothing was measured', () => {
+    // As the offline machine was measured failing: code 8, at once.
+    expect(keptOffline(sdkFailure(8, false, false), NOTHING)).toEqual({
+      vitals: NOTHING,
+      noReading: 'offline',
+    })
+  })
+
+  it('reports every other failure, offline or not', () => {
+    for (const [code, online] of [[8, true], [2, false], [5, true], [undefined, false]] as const) {
+      expect(keptOffline(sdkFailure(code, online, false), NOTHING), String(code)).toBeNull()
+    }
+    // Something was measured before it failed: not nothing, and not a capture to keep either.
+    expect(keptOffline('no-connection', { ...NOTHING, pulseRateBpm: 70 })).toBeNull()
   })
 })
 

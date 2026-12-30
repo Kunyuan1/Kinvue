@@ -18,6 +18,7 @@ import { scoreSession } from '@kinvue/core/scoring'
 import { history, session } from '../../core/tests/helpers'
 import { expectPersonSized } from './person-sized'
 import type { PeopleNow, PersonShown } from '../shared/people'
+import { PENDING_CAPTURE_TTL_MS } from '@kinvue/core/session/checkin'
 import { DEMO_PERSON_ID as THE_DEMO } from '@kinvue/core/session/people'
 
 /**
@@ -1354,6 +1355,62 @@ describe('the cared-for person’s path through the dashboard (KV-20)', () => {
   }
   const heading = (): HTMLElement =>
     screen.getByRole('heading', { level: 1, name: `${DEMO_PERSON_NAME}’s check-ins` })
+
+  describe('a reading that is waiting for its answers (review of #349)', () => {
+    const at = '2026-09-15T09:00:00.000Z'
+    const good = {
+      captureId: 'c-1',
+      capturedAt: at,
+      vitals: { pulseRateBpm: 71, breathingRateBrpm: 14, hrvRmssdMs: 40 },
+    }
+    afterEach(() => vi.useRealTimers())
+    /** A good reading, on the dashboard: the questions could not be drawn. */
+    const waiting = async (): Promise<void> => {
+      drawControl.questionsThrow = true
+      await startReading(() => Promise.resolve(good))
+      await screen.findByRole('heading', { name: 'Reading taken' })
+    }
+
+    it('says once it is too old to use, while there is still a choice', async () => {
+      vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'], now: new Date(at) })
+      await waiting()
+      act(() => void vi.advanceTimersByTime(PENDING_CAPTURE_TTL_MS))
+      expect(screen.getByText(/pulse 71 bpm/)).toBeDefined()
+      act(() => void vi.advanceTimersByTime(20_000))
+      expect(screen.getByRole('heading', { name: 'That reading is too old to use now' })).toBeDefined()
+      expect(screen.getByText(/more than 15 minutes ago/)).toBeDefined()
+      // Not kept, so not shown.
+      expect(screen.queryByText(/pulse 71 bpm/)).toBeNull()
+      expect(screen.getByRole('button', { name: 'Take a new reading' })).toBeDefined()
+      drawControl.questionsThrow = false
+      fireEvent.click(screen.getByRole('button', { name: 'Answer the questions without it' }))
+      await screen.findByRole('button', { name: 'Finish the questions' })
+    })
+
+    it('says nothing of the sort of a capture that measured nothing', async () => {
+      vi.useFakeTimers({ toFake: ['Date'], now: Date.parse(at) + PENDING_CAPTURE_TTL_MS * 2 })
+      await startReading(() => Promise.resolve({ ...nothingMeasured, capturedAt: at }))
+      await screen.findByRole('heading', { name: 'Nothing was measured' })
+      expect(screen.getByRole('button', { name: 'Try the camera again' })).toBeDefined()
+      expect(screen.queryByText(/too old/)).toBeNull()
+    })
+
+    it('is still there after a retake that failed, and gone after one that did not', async () => {
+      vi.useFakeTimers({ toFake: ['Date'], now: new Date(at) })
+      await waiting()
+      const retake = async (capture: () => Promise<unknown>): Promise<void> => {
+        Object.assign(window.kinvue, { capture: vi.fn(capture) })
+        fireEvent.click(screen.getByRole('button', { name: 'Try the camera again' }))
+      }
+      await retake(() => Promise.reject(new Error('kinvue/no-connection: offline.')))
+      fireEvent.click(await screen.findByRole('button', { name: 'Go back' }))
+      expect(screen.getByText(/pulse 71 bpm/)).toBeDefined()
+
+      await retake(() => Promise.resolve(nothingMeasured))
+      await screen.findByRole('heading', { name: 'Nothing was measured' })
+      expect(screen.queryByText(/pulse 71 bpm/)).toBeNull()
+    })
+  })
 
   it('starts at a Take a reading sized for them, not for the caregiver’s desk', async () => {
     listSessions.mockResolvedValue(sessions())
@@ -3322,10 +3379,37 @@ describe('more than one person: who is taking the reading, and whose check-ins a
       await screen.findByRole('heading', { name: 'Who is taking the reading?' })
       fireEvent.click(screen.getByRole('button', { name: 'Bill' }))
       await screen.findByRole('heading', { name: 'Nothing was measured' })
-      expect(screen.getByText(/no internet connection when the camera started/)).toBeDefined()
+      expect(screen.getByText(/There was no internet connection/)).toBeDefined()
       expect(screen.queryByText(/framing/)).toBeNull()
-      fireEvent.click(screen.getByRole('button', { name: 'Answer the questions anyway' }))
+      // The way forward first: another try gains nothing until the connection is back.
+      const names = screen.getAllByRole('button').map((b) => b.textContent)
+      expect(names.indexOf('Answer the questions')).toBeGreaterThan(-1)
+      expect(names.indexOf('Answer the questions')).toBeLessThan(
+        names.indexOf('Try the camera again'),
+      )
+      fireEvent.click(screen.getByRole('button', { name: 'Answer the questions' }))
       await screen.findByRole('button', { name: 'Finish the questions' })
+    })
+
+    it('does not go back to one person’s reading after another’s fails (review of #349)', async () => {
+      two()
+      const nothing = { pulseRateBpm: null, breathingRateBrpm: null, hrvRmssdMs: null }
+      const capture = vi.fn((): Promise<unknown> => Promise.resolve({ captureId: 'c-1', vitals: nothing }))
+      Object.assign(window.kinvue, { capture })
+      render(<App />)
+      await dashboard('Ann')
+      const as = async (name: string): Promise<void> => {
+        fireEvent.click(screen.getByRole('button', { name: 'Take a reading' }))
+        await screen.findByRole('heading', { name: 'Who is taking the reading?' })
+        fireEvent.click(screen.getByRole('button', { name }))
+      }
+      await as('Ann')
+      await screen.findByRole('heading', { name: 'Nothing was measured' })
+      capture.mockRejectedValue(new Error('kinvue/camera-unavailable: busy.'))
+      await as('Bill')
+      fireEvent.click(await screen.findByRole('button', { name: 'Go back' }))
+      await dashboard('Bill')
+      expect(screen.queryByRole('heading', { name: 'Nothing was measured' })).toBeNull()
     })
 
     it('drops a reading held for the person deleted, which could no longer be theirs', async () => {
@@ -3558,6 +3642,18 @@ describe('who can see the check-ins, shown after one without anyone asking (KV-3
     submit.mockResolvedValue({ noReading: 'expired' })
     await checkIn()
     await screen.findByText(SAID)
+  })
+
+  it('still says the reading was dropped when the list will not reload (review of #349)', async () => {
+    set()
+    submit.mockImplementation(() => {
+      listSessions.mockRejectedValue(new Error('disk'))
+      return Promise.resolve({ noReading: 'expired' })
+    })
+    render(<App />)
+    await checkIn()
+    const said = await screen.findByText(/saved without the reading/)
+    expect(said.textContent).toMatch(/could not be reloaded/)
   })
 
   it('keeps nobody from the check-in while main is slow to say, or cannot', async () => {

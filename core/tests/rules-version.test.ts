@@ -29,7 +29,7 @@ import { NOTHING, session, sessionBeforeKV16 } from './helpers'
  */
 const PINNED = {
   rulesVersion: 3,
-  fingerprint: '6b4434ff7c6c0117',
+  fingerprint: '5de8e4e21b874a65',
 }
 
 /** The same, for the verdicts alone: what no change of words may move (KV-318). */

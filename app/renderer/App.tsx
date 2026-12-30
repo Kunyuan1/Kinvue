@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { CaptureResult, CheckInAnswers, SessionRecord } from '@kinvue/core/session/types'
+import { PENDING_CAPTURE_TTL_MS } from '@kinvue/core/session/checkin'
 import { DEMO_PERSON_ID, DEMO_PERSON_NAME } from '@kinvue/core/seed/persona'
 import {
   hasScorableVitals,
@@ -48,6 +49,20 @@ import { dashboardErrorText, staleText } from './dashboardError'
 import { describeDeleted } from '@kinvue/core/session/lifecycle'
 
 /**
+ * Whether a reading taken at `capturedAt` is now too old to go with answers, asked again while
+ * it waits. Main decides what is stored (`core/session/checkin.ts`); this only says it sooner.
+ */
+function useTooOld(capturedAt: string): boolean {
+  const ask = (): boolean => Date.now() - Date.parse(capturedAt) > PENDING_CAPTURE_TTL_MS
+  const [, asked] = useState(0)
+  useEffect(() => {
+    const again = setInterval(() => asked((n) => n + 1), 10_000)
+    return () => clearInterval(again)
+  }, [])
+  return ask()
+}
+
+/**
  * What a finished capture actually produced.
  *
  * A capture that measured nothing must not read as a success: the first real
@@ -78,7 +93,29 @@ function ReadingSummary({
   // Asked of the scorer rather than decided again here: the retake is offered
   // on exactly the question the scorer answers with `insufficient-signal`.
   const measuredSomething = hasScorableVitals(result.vitals)
+  const offline = result.noReading === 'offline'
+  const tooOld = useTooOld(result.capturedAt)
   const heading = useFocusWhenShown<HTMLHeadingElement>()
+  const retake = (
+    <button key="retake" type="button" onClick={onRetake} className={PERSON_BUTTON}>
+      {measuredSomething && tooOld ? 'Take a new reading' : 'Try the camera again'}
+    </button>
+  )
+  // Offline, the step forward: another try gains nothing until the connection is back.
+  const questions = (
+    <button
+      key="questions"
+      type="button"
+      onClick={onContinue}
+      className={offline ? PERSON_PRIMARY : PERSON_BUTTON}
+    >
+      {measuredSomething && tooOld
+        ? 'Answer the questions without it'
+        : offline
+          ? 'Answer the questions'
+          : 'Answer the questions anyway'}
+    </button>
+  )
 
   return (
     <div className="mb-8 rounded-xl border border-(--color-line) bg-(--color-raised) p-5">
@@ -93,12 +130,12 @@ function ReadingSummary({
           </h2>
           {/* The connection, where main knows it was that (KV-347): advice about the
               framing would send them back to sit through it all again. */}
-          {result.noReading === 'offline' ? (
+          {offline ? (
             <p className={`mt-1 ${PERSON_NOTE}`}>
-              There was no internet connection when the camera started, and a reading needs
-              one. Nothing was wrong with how you were sitting. The day is still worth
-              recording: the questions can be answered without a reading, or the camera
-              tried again once the connection is back.
+              There was no internet connection, and a reading needs one. Nothing was wrong
+              with how you were sitting. The day is still worth recording: the questions can
+              be answered without a reading, or the camera tried again once the connection
+              is back.
             </p>
           ) : (
             <>
@@ -115,6 +152,19 @@ function ReadingSummary({
             </>
           )}
         </>
+      ) : tooOld ? (
+        // Said while there is still a choice (review of #349), and without the numbers,
+        // which are not going to be kept.
+        <>
+          <h2 ref={heading} tabIndex={-1} className="text-xl font-semibold">
+            That reading is too old to use now
+          </h2>
+          <p className={`mt-1 ${PERSON_NOTE}`}>
+            It was taken more than {PENDING_CAPTURE_TTL_MS / 60_000} minutes ago, and the
+            questions are about how you are now. A new reading can go with them, or they can
+            be answered without one.
+          </p>
+        </>
       ) : (
         <>
           <h2 ref={heading} tabIndex={-1} className="text-xl font-semibold">
@@ -129,12 +179,7 @@ function ReadingSummary({
         </>
       )}
       <div className="mt-4 flex flex-wrap gap-3">
-        <button type="button" onClick={onRetake} className={PERSON_BUTTON}>
-          Try the camera again
-        </button>
-        <button type="button" onClick={onContinue} className={PERSON_BUTTON}>
-          Answer the questions anyway
-        </button>
+        {offline ? [questions, retake] : [retake, questions]}
       </div>
       {/* A failed camera reading is a fact about the day, not an error to
           swallow (KV-7). The questions still get answered and the check-in is
@@ -731,7 +776,9 @@ function Dashboard(): React.JSX.Element {
   // through it, so Windows is asked about the camera first (review of #193).
   const startCaptureUnchecked = useCallback((personId: string): void => {
     setReadingFor(personId)
-    setReading(null)
+    // The reading before it is kept until this one succeeds, as main keeps it: a retake
+    // that is stopped or fails goes back to it (review of #349). Never another person's.
+    if (personId !== readingFor) setReading(null)
     setJustSaved(null)
     setCaptureFailure(null)
     setCapturing(true)
@@ -754,8 +801,10 @@ function Dashboard(): React.JSX.Element {
         // questions are what turn it into a check-in. A capture that measured
         // nothing is shown first: answering four questions about a reading
         // that does not exist should be a choice, not something that happens.
-        if (hasScorableVitals(result.vitals)) setAnswering(result)
-        else setReading(result)
+        if (hasScorableVitals(result.vitals)) {
+          setReading(null)
+          setAnswering(result)
+        } else setReading(result)
       })
       .catch((e: unknown) => {
         if (started !== captureGeneration.current) return
@@ -777,7 +826,7 @@ function Dashboard(): React.JSX.Element {
         if (failure === 'no-api-key' || failure === 'service-refused') setKeySuspect(true)
         setCaptureFailure(failure)
       })
-  }, [])
+  }, [readingFor])
 
   /** Stops the camera, then leaves the screen. */
   const stopCapture = useCallback((): void => {
@@ -809,12 +858,14 @@ function Dashboard(): React.JSX.Element {
           // The sentence is deliberate (KV-95): see `showStale`.
           // Said only where the reading they sat for is not in it (KV-347): the
           // questions gave no sign of it, and another can still be taken today.
+          // In both sentences: a list that would not reload must not lose it (review of #349).
+          const dropped = saved.noReading === 'expired'
           await reloadAfter(
-            'The check-in was saved.',
-            saved.noReading === 'expired'
+            dropped
               ? 'The answers were saved without the reading, which was taken too long before ' +
                   'them to go with them. Another reading can be taken at any time.'
-              : null,
+              : 'The check-in was saved.',
+            dropped ? undefined : null,
           )
           setAnswering(null)
           setReading(null)
@@ -940,10 +991,10 @@ function Dashboard(): React.JSX.Element {
             onCancel={() => {
               // Nothing is stored, which is the honest outcome of a check-in
               // someone chose not to finish. But main holds that reading, good
-              // for fifteen minutes, so it goes back to the
-              // dashboard rather than becoming unreachable — "Not now" sits
-              // under the answer buttons on a screen built for an unsteady hand,
-              // and a mis-tap there should not cost a good 30-second reading.
+              // for fifteen minutes, so it goes back to the dashboard rather
+              // than becoming unreachable — "Not now" sits under the answer
+              // buttons on a screen built for an unsteady hand, and a mis-tap
+              // there should not cost a good 30-second reading.
               setReading(answering)
               setAnswering(null)
               setSubmitFailure(null)

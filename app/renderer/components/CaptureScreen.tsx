@@ -102,8 +102,8 @@ const FAILURE: Record<CaptureFailure, { title: string; detail: string }> = {
   'no-connection': {
     title: 'There is no internet connection',
     detail:
-      'A reading needs the internet, and there is none right now, so this check-in ' +
-      'could not be finished. It can be taken once the connection is back.',
+      'A reading needs the internet, and there is none right now, so this one could not ' +
+      'be taken. It can be taken once the connection is back.',
   },
   'service-refused': {
     // Online, and the service would not run it: a network or server code, or a
