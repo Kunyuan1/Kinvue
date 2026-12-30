@@ -791,11 +791,13 @@ about restoring only the newest is then yours to see to.
 If the relay's file is lost and the check-in computer is not, sharing can go on without a backup:
 start the relay with no file and enter its new token there, and that computer puts every phone back
 without pairing again (KV-363). A backup saves the token. It also keeps what only the relay has:
-when each phone fetched, and who was removed but whose phone has not heard yet. If the check-in
-computer is lost as well, a backup is the only way the recovery card goes on working. **After a
-break-in, do not restore one**: see [`relay/RUNNING.md`](relay/RUNNING.md). Every command here is
-run as the relay's own user, with
-`KINVUE_RELAY_DATA` and the two backup variables set.
+when each phone fetched, who was removed but whose phone has not heard yet, and that a recovery
+card was used. If the check-in computer is lost as well, a backup is the only way the recovery card
+goes on working. **After a break-in, do not restore one**, but for the one case in
+[`relay/RUNNING.md`](relay/RUNNING.md#restoring-a-backup-instead).
+
+Every command here is run as the relay's own user, with `KINVUE_RELAY_DATA` and the two backup
+variables set.
 
 **Once, make the key:**
 

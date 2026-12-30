@@ -3489,23 +3489,40 @@ and `caregiver/tests/restored-relay.test.ts` runs its main step.
   Since KV-351 the check-in device puts back whoever the relay does not know, and a relay with no
   file is only the extreme of one restored from an old backup. So it needs the one-time token and
   nothing more: every phone is put back by the keys the person approved, what was not collected is
-  sent again, and the recovery card on paper is given back (KV-352). A backup is not used, since
-  whoever read the server has its half of the key and can make one that opens (KV-359). What is
-  lost: when phones fetched, and that anyone was removed whose phone had not heard.
+  sent again, and the recovery card on paper is given back (KV-352). What is lost: when phones
+  fetched, that anyone was removed whose phone had not heard, and that a card was in use, which
+  only the card can sign again (T21), so the guide says to use it again.
+- **A backup only if the server could never have touched it since**, and from before the break-in.
+  Whoever read the server has its half of the key and can make a false one that opens, with any
+  date (KV-359), and a server that sends its copies away can plant it among them. A false one adds
+  no reader, as the device seals only to those approved there (KV-351), but it could name another
+  check-in device or a used card. A clean one keeps what an empty relay forgets (review of #365).
 - **At the same address**, as phones and the device keep the one they were paired at. At another,
-  everyone is removed and paired again.
-- **No key is changed for a breach of the relay.** It holds none that opens or signs anything.
-  Pairing each phone again is offered for one reason: the phone deletes its old key, and then what
-  was copied opens for nobody who comes to that phone later.
+  everyone is removed and paired again. **So the relay's name is its identity, and its
+  certificate's key is worth stealing.** Nothing here asks whether a certificate was revoked, so
+  a copied key can stand in for the relay, for anyone whose connection can be redirected, until
+  the certificate runs out. That reads nothing and makes nothing up (T4's metadata, and
+  holding check-ins back). Only a short life limits it, so the guide asks for certificates that
+  renew by themselves, and two-step sign-in where the name is registered (review of #365).
+- **No key of the device's or the phones' is changed for a breach of the relay**, which never has
+  one. What is replaced is the server's own: its sign-in keys, its certificate's, its half of the
+  backup key. Pairing each phone again is offered for one reason: the phone deletes its old key,
+  and then what was copied opens for nobody who comes to that phone later. It costs the phone its
+  older history, and does nothing until the phone has heard that it was removed.
 - **The log is kept for 14 days**, `ENVELOPE_RETENTION_MS`: the relay lets go of an arrival's time
-  then, and a log kept longer would undo that. Not something the relay does, which would mean a
-  file of its own to rotate: it writes to standard output, and what collects that has limits by
-  age. **Behind a proxy the proxy's log is the worse one**, with callers' addresses, and with a
+  then, and a log kept longer would undo that. journald deletes a file by when it was begun, and
+  only as another is, so the guide's two limits add up to that, and a relay that has stopped needs
+  its log deleted by hand. That is from systemd's source, and not tried on a server. The relay
+  does not do this itself, which would mean a file of its own to rotate: it writes to standard
+  output, and what collects that has limits by age. **Behind a proxy the proxy's log is the worse one**, with callers' addresses, and with a
   viewer's key or a pairing's id in some paths, which the relay's own leaves out.
 - **Repeated failure lines are not grouped** (left to #46 by #253). A full disk with a device
   retrying writes one a request. Since KV-361 the dashboard and `status` say it once, so nobody has
   to count lines, and the log's size is limited where it is kept. Grouping them would add a count
   and a timer to the path that is already failing.
+- **Written to whoever runs the relay**, which is not always who looks after the person, and best
+  not one of those who follow them. That is this guide's exception, like the README's part on
+  running the relay, and no licence for it in anything the apps say.
 - **Not possible yet:** a phone whose relay will never know it again cannot let go of it (#364).
   The guide has the way round it, which is to clear the app.
 - **Not tried:** the service on a real server. Its file passes systemd's own check.
@@ -5179,8 +5196,8 @@ which needs qualified advice first. It closes #35 for that scope only.
     rewritten to say so before work on it starts.
   - **#46:** running the relay becomes the household's job — backups, monitoring, and a
     breach plan sized for one operator (`relay/RUNNING.md`, KV-363): a new relay, given
-    nothing from the old one, and tell the people whose check-ins were on it. **No key has to
-    be changed for a breach of the relay**, which never holds a private one. With no forward
+    nothing from the old one, and tell the people whose check-ins were on it. **No key of the
+    device's or the phones' has to be changed for it**: the relay never has one. With no forward
     secrecy (KV-33, T5), envelopes copied off it stay readable to whoever later holds a
     viewer's key, so telling the people involved is the remedy, not a formality; removing a
     phone and pairing it again has it delete that key. No regulator notice is assumed under

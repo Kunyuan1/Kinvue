@@ -580,6 +580,33 @@ describe('a relay started again with nothing, at its address', () => {
     expect(await receive(ana)).toEqual({ kind: 'ended' })
   })
 
+  it('forgets a card in use: said where the computer had seen it, and sharing ends once it is used again', async () => {
+    const ana = await approved('Ana')
+    const paper = await card()
+    await paper.use()
+    await noteUse(list, cardStandingOf(await home.client.card())!)
+    await afresh()
+    await pass()
+    expect(await noteOf()).toEqual({ card: 'works', calledOff: false, useLost: true })
+    home.clock.at += CARD_WAIT_MS
+    expect(await receive(ana)).toMatchObject({ kind: 'received' })
+    await paper.use()
+    home.clock.at += CARD_WAIT_MS
+    expect(await receive(ana)).toEqual({ kind: 'ended' })
+  })
+
+  it('forgets a card in use that the computer had not seen: nothing says so, and it can be used again', async () => {
+    const ana = await approved('Ana')
+    const paper = await card()
+    await paper.use()
+    await afresh()
+    await pass()
+    expect((await noteOf())?.useLost).toBe(false)
+    await paper.use()
+    home.clock.at += CARD_WAIT_MS
+    expect(await receive(ana)).toEqual({ kind: 'ended' })
+  })
+
   it('cannot tell a phone removed before it, which had not heard: a limit', async () => {
     const ana = await approved('Ana')
     await approved('Ben')
