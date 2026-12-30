@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -9,6 +9,7 @@ import { createOutboxStore, type OutboxStore } from '../../app/main/outbox'
 import { type Sent, sendOnce } from '../../app/main/outbox-send'
 import { noteUse } from '../../app/main/card-agrees'
 import { cardKeyOf, cardStandingOf, createCardClient, makeCard } from '../../app/main/recovery-card'
+import { runCommand } from '../../relay/main'
 import { createCheckInStore, whoseOf } from '../check-ins'
 import { newSecrets, publicKeys, random32 } from '../crypto'
 import { type CaregiverClient, createCaregiverClient } from '../phone'
@@ -410,5 +411,88 @@ describe('the recovery card, and a relay restored from a backup (KV-352)', () =>
     await pass()
     expect(await home.backUp()).toBe(before)
     expect(list.disagreed.now()).toBeNull()
+  })
+})
+
+/** The same, by the commands whoever runs the relay has (KV-359): encrypted, and from the newest. */
+describe('a relay restored by its own commands', () => {
+  let env: Record<string, string>
+  let restoreKey: string
+  let printed: string[]
+  const run = async (...args: string[]): Promise<void> => {
+    const to = { print: (l: string) => void printed.push(l), tell: () => undefined, askKey: async () => restoreKey }
+    expect(await runCommand(args, env, to, () => home.clock.at)).toBe(0)
+  }
+  /** The server's disk gone, and the relay restored on another. */
+  const restore = (...args: string[]) =>
+    home.restore(async (file) => {
+      await rm(file)
+      await run('restore', ...args)
+    })
+  beforeEach(async () => {
+    printed = []
+    env = {
+      KINVUE_RELAY_DATA: home.file,
+      KINVUE_RELAY_BACKUP_DIR: join(dir, 'backups'),
+      KINVUE_RELAY_BACKUP_KEY: join(dir, 'backup-key.json'),
+    }
+    await mkdir(join(dir, 'backups'))
+    await run('backup-key')
+    restoreKey = printed[0]!
+  })
+
+  it('has everyone carry on: who was there, who was approved since, and who was removed since', async () => {
+    const ana = await approved('Ana')
+    const ben = await approved('Ben')
+    await checkIn(ana, 'one')
+    await checkIn(ben, 'one')
+    await pass()
+    await receive(ben)
+    await run('backup')
+    home.clock.at += 60_000
+    const cleo = await approved('Cleo')
+    await remove(ben)
+    await checkIn(ana, 'two')
+    await checkIn(cleo, 'one')
+    await pass()
+    await restore()
+
+    expect(await pass()).toMatchObject({ kind: 'sent', stuck: [] })
+    expect(await receive(ana)).toMatchObject({ kind: 'received', added: 2 })
+    expect(await receive(cleo)).toMatchObject({ kind: 'received', added: 1 })
+    expect(await receive(ben)).toEqual({ kind: 'ended' })
+    expect(await ben.held()).toBeNull()
+    expect(failures).toEqual([])
+  })
+
+  // The one case the check-in device cannot mend (T21), above: whoever restores it can.
+  it('from while a card since called off was in use, its 72 hours over: nobody’s sharing ends', async () => {
+    const ana = await approved('Ana')
+    const paper = await card()
+    await paper.use()
+    await run('backup')
+    await callOff()
+    home.clock.at += CARD_WAIT_MS
+    await restore('--card-was-called-off')
+
+    await checkIn(ana, 'one')
+    expect(await pass()).toMatchObject({ kind: 'sent', stuck: [] })
+    expect(await receive(ana)).toMatchObject({ kind: 'received', added: 1 })
+    // And the card called off is good for nothing, as before.
+    expect(await paper.use()).toEqual({ outcome: 'not-known' })
+    expect(failures).toEqual([])
+  })
+
+  it('said by mistake to have been called off: the card can be used again', async () => {
+    const ana = await approved('Ana')
+    const paper = await card()
+    await paper.use()
+    await run('backup')
+    home.clock.at += CARD_WAIT_MS
+    await restore('--card-was-called-off')
+    expect(await receive(ana)).toMatchObject({ kind: 'received' })
+    expect(await paper.use()).toMatchObject({ standing: { use: { at: home.clock.at } } })
+    home.clock.at += CARD_WAIT_MS
+    expect(await receive(ana)).toEqual({ kind: 'ended' })
   })
 })

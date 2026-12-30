@@ -14,6 +14,7 @@ import {
   isPairingId,
   type Envelope,
 } from '@kinvue/core/sync/protocol'
+import { KEEP_BACKUPS_MS } from '../backup'
 import { configFrom } from '../main'
 import {
   ATTEMPT_WINDOW_MS,
@@ -123,6 +124,7 @@ describe('the threat model (KV-36), revisited against the relay (KV-233)', () =>
       `at most ${String(ENVELOPE_RETENTION_MS / DAY_MS)} days of arrivals and ` +
         `${String(DELIVERY_RETENTION_MS / DAY_MS)} of fetches`,
     )
+    expect(row('T20')).toContain(`kept ${String(KEEP_BACKUPS_MS / DAY_MS)} days past`)
     // The device seals again a day before the relay would drop it (KV-304, review of #309).
     expect(row('T13')).toContain(`One waiting ${String(ENVELOPE_RETENTION_MS / DAY_MS - 1)} days is sealed again`)
   })

@@ -115,8 +115,13 @@ export interface Household {
   keys: Keys
   /** The relay's file, as a backup would copy it. */
   backUp(): Promise<string>
-  /** The relay stopped, its file put back as `backup`, and started again at its address. */
-  restore(backup: string): Promise<void>
+  /** Where that file is, for the relay's own backup command (KV-359). */
+  file: string
+  /**
+   * The relay stopped, its file put back as `backup`, or by what is given, and started again at
+   * its address.
+   */
+  restore(backup: string | ((file: string) => Promise<void>)): Promise<void>
   close(): Promise<void>
 }
 
@@ -153,11 +158,13 @@ export async function household(): Promise<Household> {
     secrets,
     keys,
     pairing: createDevicePairing({ client, now: () => clock.at }),
+    file: path,
     backUp: () => readFile(path, 'utf8'),
     restore: async (backup) => {
       const { port } = server.address() as AddressInfo
       await stop()
-      await writeFile(path, backup)
+      if (typeof backup === 'string') await writeFile(path, backup)
+      else await backup(path)
       home.relay = createRelayStore(path)
       server = createRelayServer({ store: home.relay, now: () => clock.at })
       await new Promise<void>((resolve) => server.listen(port, '127.0.0.1', resolve))

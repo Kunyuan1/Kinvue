@@ -1,10 +1,13 @@
-import { link, readFile, rename, rm, writeFile } from 'node:fs/promises'
+import { link, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { uptime } from 'node:os'
-import { isAbsolute } from 'node:path'
+import { dirname, isAbsolute } from 'node:path'
+import { createInterface } from 'node:readline'
+import { Writable } from 'node:stream'
 import { BlockList, isIP } from 'node:net'
 import type { AddressInfo } from 'node:net'
 import { pathToFileURL } from 'node:url'
 import { ENROL_TOKEN_TTL_MS } from '@kinvue/core/sync/protocol'
+import { BACKUP_DIR_WANTED, backupConfigFrom, makeBackup, makeBackupKey, restoreBackup, type RestoreChoices } from './backup'
 import { createRelayServer, plainAddress } from './server'
 import { keepToOwnUser } from '@kinvue/core/session/replace'
 import { createRelayStore, DeviceEnrolledError, RELAY_FILE_MODE } from './store'
@@ -29,6 +32,8 @@ import { createRelayStore, DeviceEnrolledError, RELAY_FILE_MODE } from './store'
  *   POSIX only: on Windows a mode does not say who may read a file.
  * - **Its log is one JSON line a request** on standard output — method, route, status,
  *   time; never a key, a body or an address (`relay/server.ts`).
+ * - **Backups are commands of their own** (KV-359, `backup.ts`): `backup` beside a running
+ *   relay, whose file it only reads, and `restore` never beside one, since it takes the lock.
  * - **Its own failures are told on standard error** (KV-225), under the same rule: a
  *   request it could not carry out, and a retention run that failed. A pipe closed behind
  *   either stream does not stop it (`writerTo`).
@@ -430,14 +435,132 @@ export async function startRelay(
   }
 }
 
-/** `node main.js start`: the relay, until it is stopped. */
+const USAGE = `Usage: node main.js start
+         Runs the relay. In a checkout: npm run relay
+       node main.js backup-key
+         Makes the key backups are encrypted with, and prints the half to keep elsewhere, once.
+       node main.js backup
+         Backs the relay's file up, running or not.
+       node main.js restore [--check] [--not-newest]
+                            [--card-was-called-off | --card-still-in-use] [file]
+         Restores the newest backup, or the one named, and asks for the restore key.
+         --check opens it and says what it is, and restores nothing.
+`
+
+/** `restore`'s options from what was typed, or null when they are not ones it has. */
+export function restoreChoicesFrom(args: string[]): RestoreChoices | null {
+  const files = args.filter((arg) => !arg.startsWith('--'))
+  const options = new Set(args.filter((arg) => arg.startsWith('--')))
+  const has = (option: string): boolean => options.delete(option)
+  const check = has('--check')
+  const notNewest = has('--not-newest')
+  const calledOff = has('--card-was-called-off')
+  const inUse = has('--card-still-in-use')
+  if (options.size > 0 || files.length > 1 || (calledOff && inUse)) return null
+  return {
+    file: files[0] ?? null,
+    check,
+    notNewest,
+    card: calledOff ? 'called-off' : inUse ? 'in-use' : null,
+  }
+}
+
+/** Where a command that ends says things, and is given the restore key. */
+export interface Console {
+  /** Standard output: what was asked for, and nothing else. */
+  print: (line: string) => void
+  /** Standard error: what a person running it should know. */
+  tell: (line: string) => void
+  /** The restore key, typed or piped in: never an argument, which every user here can list. */
+  askKey: () => Promise<string>
+}
+
+/** `backup-key`, `backup` or `restore`, with its exit code. Throws what it could not do, in words. */
+export async function runCommand(
+  [command, ...args]: string[],
+  env: Record<string, string | undefined>,
+  { print, tell, askKey }: Console,
+  now: () => number = Date.now,
+): Promise<number> {
+  const choices = command === 'restore' ? restoreChoicesFrom(args) : null
+  const known = command === 'restore' ? choices !== null : command === 'backup' || command === 'backup-key'
+  if (!known || (choices === null && args.length > 0)) {
+    tell(USAGE.trimEnd())
+    return 2
+  }
+  const wrong = (problem: string): number => {
+    tell(problem)
+    return 1
+  }
+  if (choices === null) {
+    const backups = backupConfigFrom(env)
+    if (typeof backups === 'string') return wrong(backups)
+    if (command === 'backup-key') {
+      const key = await makeBackupKey(backups.keyFile)
+      print(key)
+      tell(
+        'This is the restore key, and this is the only time it is shown. Keep it somewhere other ' +
+          'than this server, such as a password manager or on paper: without it no backup opens. ' +
+          `This server's half is in ${backups.keyFile}, and cannot open one.`,
+      )
+      return 0
+    }
+    const config = configFrom(env)
+    if (typeof config === 'string') return wrong(config)
+    const { path, removed } = await makeBackup(config.dataFile, backups, now())
+    print(path)
+    if (removed > 0) tell(`Removed ${String(removed)} older than a week.`)
+    return 0
+  }
+  // The folder alone, and not needed where a backup is named: the server these were set on may
+  // be gone, with everything but a copy of its backups.
+  const dir = env.KINVUE_RELAY_BACKUP_DIR ?? null
+  if (dir !== null && !isAbsolute(dir)) return wrong(BACKUP_DIR_WANTED)
+  if (choices.check) {
+    await restoreBackup(null, dir, choices, await askKey(), tell, now())
+    return 0
+  }
+  const config = configFrom(env)
+  if (typeof config === 'string') return wrong(config)
+  // A new server has no folder yet, and the lock goes in it.
+  await mkdir(dirname(config.dataFile), { recursive: true })
+  const unlock = await lock(config.dataFile, now)
+  try {
+    await restoreBackup(config.dataFile, dir, choices, await askKey(), tell, now())
+  } finally {
+    await unlock()
+  }
+  return 0
+}
+
+/** One line from standard input. At a terminal it is asked for, and not shown as it is typed. */
+function keyFromInput(): Promise<string> {
+  const terminal = process.stdin.isTTY === true
+  if (terminal) process.stderr.write('Restore key (not shown as you type): ')
+  const nowhere = new Writable({ write: (_chunk, _encoding, done) => done() })
+  const lines = createInterface({ input: process.stdin, output: nowhere, terminal })
+  return new Promise((resolve) => {
+    lines.once('line', (line) => {
+      resolve(line)
+      lines.close()
+    })
+    // Ended with nothing typed: no key, which is then said.
+    lines.once('close', () => {
+      if (terminal) process.stderr.write('\n')
+      resolve('')
+    })
+  })
+}
+
+/** `node main.js start`: the relay, until it is stopped. Any other command, until it is done. */
 async function main(): Promise<void> {
-  const [command] = process.argv.slice(2)
-  if (command !== 'start') {
-    process.stderr.write(
-      'Usage: node relay/dist/main.js start  (or, in a checkout: npm run relay)\n',
-    )
-    process.exitCode = 2
+  const args = process.argv.slice(2)
+  if (args[0] !== 'start') {
+    process.exitCode = await runCommand(args, process.env, {
+      print: writerTo(process.stdout),
+      tell: writerTo(process.stderr),
+      askKey: keyFromInput,
+    })
     return
   }
   const config = configFrom(process.env)
