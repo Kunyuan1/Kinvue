@@ -191,7 +191,14 @@ export function confirmationDialog(asked: Confirmation): ConfirmationDialog {
         `Let ${asked.viewer} see ${whose} check-ins?`,
         `Whose check-ins: ${asked.person ?? 'this person, not named on this computer yet'}\n` +
           `Who will see them: ${asked.viewer}\n` +
-          `The pain note: ${asked.painNote ? 'shared with them' : 'not shared with them'}\n` +
+          // Ones already written go with the history they are given (KV-355).
+          `The pain note: ${
+            !asked.painNote
+              ? 'not shared with them'
+              : asked.from === null
+                ? 'shared with them'
+                : 'shared with them, any already written in their history included'
+          }\n` +
           `Their history: ${
             asked.from === null
               ? 'from now on, nothing from before today'

@@ -42,6 +42,7 @@ import {
   type AccessNow, type CardNow, type CheckInDelivery, type DeletedThere, DISAGREED_POINTER, type OnPhones,
   type SharingStatus,
 } from '../shared/sharing'
+import { checkPersonSized } from './person-sized'
 
 /**
  * A card, or the chart, that can be made to throw while drawing (KV-163).
@@ -82,12 +83,24 @@ vi.mock('@renderer/components/CaptureScreen', () => ({
 }))
 
 vi.mock('@renderer/components/QuestionFlow', () => ({
-  default: ({ name, onDone }: { name?: string | null; onDone: (answers: never) => void }) => {
+  // And whom it is told to ask about the note's readers (KV-355), `note-readers.test.tsx`'s to check.
+  default: ({
+    name,
+    personId,
+    accessChanges,
+    onDone,
+  }: {
+    name?: string | null
+    personId: string | null
+    accessChanges?: number
+    onDone: (answers: never) => void
+  }) => {
     if (drawControl.questionsThrow) throw new Error('questions failed to draw')
     return (
       <>
         <p>the questions</p>
         <p>questions for {name ?? 'nobody named'}</p>
+        <p>{`note of ${String(personId)}, asked ${String(accessChanges)}`}</p>
         <button type="button" onClick={() => onDone({} as never)}>
           Finish the questions
         </button>
@@ -2953,6 +2966,9 @@ describe('more than one person: who is taking the reading, and whose check-ins a
 
   it('names the person on the questions too', async () => {
     two()
+    listSessions.mockImplementation((id: string) =>
+      id === BILL.id ? new Promise(() => undefined) : Promise.resolve(theirs(id)),
+    )
     Object.assign(window.kinvue, { capture: vi.fn(() => Promise.resolve(measured)) })
     render(<App />)
     await dashboard('Ann')
@@ -2962,6 +2978,11 @@ describe('more than one person: who is taking the reading, and whose check-ins a
     fireEvent.click(screen.getByRole('button', { name: 'Bill' }))
 
     expect(await screen.findByText('questions for Bill')).toBeTruthy()
+    // Bill's readers, though his check-ins never came and Ann's are still shown behind the
+    // questions; and asked of again on a change.
+    expect(screen.getByText(`note of ${BILL.id}, asked 0`)).toBeTruthy()
+    act(() => relayNoted.forEach((tell) => tell()))
+    expect(screen.getByText(`note of ${BILL.id}, asked 1`)).toBeTruthy()
   })
 
   it('moves no focus between the name pressed and the capture (review of #203)', async () => {
@@ -3552,6 +3573,7 @@ describe('a relay found to have forgotten something (KV-352)', () => {
     act(() => relayNoted.forEach((fn) => fn()))
     const said = await screen.findByText(DISAGREED_POINTER)
     expect(said.getAttribute('aria-live')).toBe('polite')
+    expect(checkPersonSized(said)).toBe(1)
     const note = await screen.findByRole('group', { name: 'The relay and this computer' })
     expect(said.compareDocumentPosition(note) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0)
 

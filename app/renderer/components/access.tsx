@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { PERSON_BUTTON } from './person'
 import {
   type AccessNow,
   FETCHED_CUT,
@@ -8,6 +9,9 @@ import {
   fetchedNotAsked,
   type FetchedNow,
   fetchedTitle,
+  NOTE_ASKING,
+  noteLine,
+  type NoteReaders,
   type RemoveResult,
 } from '../../shared/sharing'
 
@@ -31,6 +35,32 @@ export const readAccess = (): Promise<AccessNow> =>
     console.error('Could not ask who has access.', e)
     return ACCESS_UNREAD
   })
+
+/**
+ * Who will be able to read this person's pain note, in words (KV-355). Asked as the questions
+ * open, so it is known by the one with the note. What was said is kept while it is asked again,
+ * but only for the same person: another's readers are never shown as theirs (review of #356).
+ */
+export function useNoteLine(personId: string | null, changes: number): string {
+  const [said, setSaid] = useState<{ of: string | null; line: string } | null>(null)
+  useEffect(() => {
+    let live = true
+    const say = (readers: NoteReaders): void => {
+      if (live) setSaid({ of: personId, line: noteLine(readers) })
+    }
+    if (personId === null) say({ known: false })
+    else {
+      window.kinvue.noteReaders(personId).then(say, (e: unknown) => {
+        console.error('Could not ask who will be able to read the pain note.', e)
+        say({ known: false })
+      })
+    }
+    return () => {
+      live = false
+    }
+  }, [personId, changes])
+  return said !== null && said.of === personId ? said.line : NOTE_ASKING
+}
 
 /** When each phone fetched check-ins, when asking threw: never shown as nobody fetching. */
 const FETCHED_UNREAD: FetchedNow = {
@@ -97,7 +127,7 @@ export const clock = (at: number): string =>
   new Date(at).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })
 
 /** What the times are, or that they are not known, said once under the list; and asking again. */
-export function FetchedNote({ asked, button }: { asked: AskedFetched; button: string }) {
+export function FetchedNote({ asked }: { asked: AskedFetched }) {
   const { fetched, asking, askAgain } = asked
   return (
     <>
@@ -114,7 +144,7 @@ export function FetchedNote({ asked, button }: { asked: AskedFetched; button: st
         disabled={asking}
         onClick={askAgain}
         aria-label="Ask again when each phone last fetched check-ins"
-        className={`mt-2 ${button}`}
+        className={`mt-2 ${PERSON_BUTTON}`}
       >
         Ask again
       </button>
@@ -131,13 +161,10 @@ export function FetchedBy({
   name,
   shareId,
   fetched,
-  opener,
 }: {
   name: string
   shareId: string
   fetched: FetchedNow | null
-  /** The size of the line that opens the times, where the screen has one for its controls. */
-  opener?: string
 }) {
   if (fetched?.known !== true) return null
   const theirs = fetched.viewers.find((f) => f.shareId === shareId)
@@ -149,7 +176,8 @@ export function FetchedBy({
       <p>{fetchedLine(name, theirs)}</p>
       {theirs.times !== null && theirs.times.length > 0 && (
         <details className="mt-1">
-          <summary className={opener}>{fetchedTitle(name, theirs.times)}</summary>
+          {/* Pressed to open, so as tall as any control for the person (KV-20). */}
+          <summary className="min-h-12 py-2">{fetchedTitle(name, theirs.times)}</summary>
           <ul className="mt-1 space-y-1 pl-4">
             {fetchedDays(theirs.times).map((day) => (
               <li key={day}>{day}</li>

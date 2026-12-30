@@ -5,6 +5,7 @@ import type { PersonShown } from '../../shared/people'
 import { type AskedCard, RecoveryCard } from './RecoveryCard'
 import UseCard from './UseCard'
 import { clock, FetchedBy, FetchedNote, readAccess, removedWords, UNREACHABLE, useFetched } from './access'
+import { PERSON_BUTTON, PERSON_FIELD } from './person'
 import {
   type AccessNow,
   type ApproveResult,
@@ -20,11 +21,6 @@ import {
   type SetUpResult,
   type SharingStatus,
 } from '../../shared/sharing'
-
-const BUTTON =
-  'rounded-lg border border-(--color-line) px-4 py-2' +
-  ' enabled:hover:bg-(--color-raised) disabled:cursor-not-allowed disabled:opacity-50'
-const FIELD = 'min-w-64 rounded-lg border border-(--color-line) bg-transparent px-2 py-1'
 
 /** How often a pairing that is open is asked about (#40). */
 export const POLL_MS = 3000
@@ -196,15 +192,15 @@ export default function SharingSettings({
   return (
     <section
       aria-labelledby="sharing-heading"
-      className="mt-10 border-t border-(--color-line) pt-6 text-sm"
+      className="mt-10 border-t border-(--color-line) pt-6 text-lg"
     >
-      <h2 id="sharing-heading" ref={top} tabIndex={-1} className="text-base font-semibold">
+      <h2 id="sharing-heading" ref={top} tabIndex={-1} className="text-xl font-semibold">
         Sharing check-ins
       </h2>
       {failed ? (
         <>
           <p className="mt-2 text-(--color-muted)">{UNREACHABLE}</p>
-          <button type="button" onClick={askAgain} className={`mt-3 ${BUTTON}`}>
+          <button type="button" onClick={askAgain} className={`mt-3 ${PERSON_BUTTON}`}>
             Ask again
           </button>
         </>
@@ -221,7 +217,7 @@ export default function SharingSettings({
           </p>
           {status.step === 'not-offered' && status.why === 'not-yet' && (
             // Main's words say to try again in a minute (KV-290): the way to, here.
-            <button type="button" onClick={askAgain} className={`mt-3 ${BUTTON}`}>
+            <button type="button" onClick={askAgain} className={`mt-3 ${PERSON_BUTTON}`}>
               Ask again
             </button>
           )}
@@ -236,7 +232,7 @@ export default function SharingSettings({
           )}
           {status.step === 'unreachable' && (
             <>
-              <button type="button" onClick={askAgain} className={`mt-3 ${BUTTON}`}>
+              <button type="button" onClick={askAgain} className={`mt-3 ${PERSON_BUTTON}`}>
                 Ask the relay again
               </button>
               <Access access={access} people={people} onChanged={onChanged} />
@@ -285,7 +281,7 @@ export default function SharingSettings({
           <RecoveryCard asked={card} />
         </>
       )}
-      <UseCard heading="h3" button={BUTTON} />
+      <UseCard heading="h3" />
     </section>
   )
 }
@@ -342,13 +338,13 @@ function SetUpField({
           value={typed}
           onChange={(e) => setTyped(e.target.value)}
           aria-describedby={`${id}-said`}
-          className={FIELD}
+          className={PERSON_FIELD}
         />
-        <button type="submit" disabled={busy || typed.trim() === ''} className={BUTTON}>
+        <button type="submit" disabled={busy || typed.trim() === ''} className={PERSON_BUTTON}>
           {button}
         </button>
       </form>
-      <p id={`${id}-said`} aria-live="polite" className="mt-2 min-h-5 text-(--color-muted)">
+      <p id={`${id}-said`} aria-live="polite" className="mt-2 min-h-7 text-(--color-muted)">
         {said ?? hint}
       </p>
     </div>
@@ -431,7 +427,7 @@ function Access({
               })
             }
             aria-label="Close what is said of the relay"
-            className={`mt-2 ${BUTTON}`}
+            className={`mt-2 ${PERSON_BUTTON}`}
           >
             Close
           </button>
@@ -469,7 +465,7 @@ function Access({
                 // cannot be reached: two buttons alike would be two things to tell apart (seen
                 // in the built app).
                 aria-label={v.ending ? `Finish removing ${v.name}` : `Remove ${v.name}…`}
-                className={BUTTON}
+                className={PERSON_BUTTON}
               >
                 {v.ending ? 'Finish removing' : 'Remove…'}
               </button>
@@ -481,7 +477,7 @@ function Access({
                     void run(async () => forgottenWords(v.name, await window.kinvue.forgetViewer(v.shareId)))
                   }
                   aria-label={`Take ${v.name} off this list without the relay…`}
-                  className={BUTTON}
+                  className={PERSON_BUTTON}
                 >
                   Take off this list…
                 </button>
@@ -491,12 +487,12 @@ function Access({
           ))}
         </ul>
       )}
-      <p aria-live="polite" className="mt-2 min-h-5">
+      <p aria-live="polite" className="mt-2 min-h-7">
         {said}
       </p>
       {access.viewers.length > 0 && (
         <>
-          <FetchedNote asked={asked} button={BUTTON} />
+          <FetchedNote asked={asked} />
           <p className="mt-2 text-(--color-muted)">
             Each new check-in is sent, through the relay, to everyone listed for that person,
             except anyone being removed. Under the latest check-in it says whether each phone has
@@ -566,7 +562,7 @@ function HadAccess({
             type="button"
             disabled={busy}
             onClick={() => void press()}
-            className={`mt-3 ${BUTTON}`}
+            className={`mt-3 ${PERSON_BUTTON}`}
           >
             Clear this list&hellip;
           </button>
@@ -724,7 +720,7 @@ function Pairing({
                   type="button"
                   disabled={busy}
                   onClick={() => void call(() => window.kinvue.openPairing())}
-                  className={`mt-3 ${BUTTON}`}
+                  className={`mt-3 ${PERSON_BUTTON}`}
                 >
                   {pairing.step === 'none' ? 'Pair a phone…' : 'Pair another phone…'}
                 </button>
@@ -741,9 +737,9 @@ function Pairing({
                 <p className="mt-2">On their phone, in Kinvue, enter:</p>
                 <dl className="mt-2 grid grid-cols-[auto_1fr] gap-x-4 gap-y-1">
                   <dt className="text-(--color-muted)">Relay</dt>
-                  <dd className="font-mono">{address}</dd>
+                  <dd className="font-mono break-all">{address}</dd>
                   <dt className="text-(--color-muted)">Pairing</dt>
-                  <dd className="font-mono text-lg tracking-widest">{grouped(pairing.pairing)}</dd>
+                  <dd className="font-mono text-xl tracking-widest">{grouped(pairing.pairing)}</dd>
                 </dl>
               </>
             ) : (
@@ -757,7 +753,7 @@ function Pairing({
                 type="button"
                 disabled={busy}
                 onClick={() => close('cancelled')}
-                className={BUTTON}
+                className={PERSON_BUTTON}
               >
                 Cancel
               </button>
@@ -766,7 +762,7 @@ function Pairing({
                   type="button"
                   disabled={busy}
                   onClick={() => close('other-code')}
-                  className={BUTTON}
+                  className={PERSON_BUTTON}
                 >
                   Their phone shows a code, and this computer does not
                 </button>
@@ -849,7 +845,7 @@ function Pairing({
         {STEP_HEADING[pairing.step]}
       </h3>
       {body}
-      <p aria-live="polite" className="mt-2 min-h-5 text-(--color-muted)">
+      <p aria-live="polite" className="mt-2 min-h-7 text-(--color-muted)">
         {said ?? polled}
       </p>
     </div>
@@ -945,29 +941,31 @@ function Approval({
           readOnly={kept !== null}
           onChange={(e) => setName(e.target.value)}
           aria-describedby={`${id}-problem`}
-          className={FIELD}
+          className={PERSON_FIELD}
         />
       </div>
-      <p id={`${id}-problem`} aria-live="polite" className="mt-2 min-h-5 text-(--color-muted)">
+      <p id={`${id}-problem`} aria-live="polite" className="mt-2 min-h-7 text-(--color-muted)">
         {problem ??
           `How they will appear on the list of who has access. Up to ${String(MAX_NAME_LENGTH)} characters.`}
       </p>
-      <div className="mt-2 flex items-start gap-2">
-        <input
-          id={`${id}-pain`}
-          type="checkbox"
-          checked={kept?.painNote ?? painNote}
-          disabled={kept !== null}
-          onChange={(e) => setPainNote(e.target.checked)}
-          aria-describedby={`${id}-pain-said`}
-          className="mt-1"
-        />
-        <div>
-          <label htmlFor={`${id}-pain`}>Share the pain note with them</label>
-          <p id={`${id}-pain-said`} className="text-(--color-muted)">
-            Off unless you choose it. The note is in your own words.
-          </p>
-        </div>
+      <div className="mt-2">
+        {/* The box and its words are one control, as tall as a button. */}
+        <label className="flex min-h-12 items-center gap-3">
+          <input
+            type="checkbox"
+            checked={kept?.painNote ?? painNote}
+            disabled={kept !== null}
+            onChange={(e) => setPainNote(e.target.checked)}
+            aria-describedby={`${id}-pain-said`}
+            className="size-6 shrink-0"
+          />
+          Share the pain note with them
+        </label>
+        <p id={`${id}-pain-said`} className="text-(--color-muted)">
+          Off unless you choose it. The note is in your own words.
+          {typeof from === 'string' &&
+            ' If you choose it, any already written in their history are shared too.'}
+        </p>
       </div>
       {kept === null ? (
         <p className="mt-3 text-(--color-muted)">
@@ -988,7 +986,7 @@ function Approval({
         <button
           type="submit"
           disabled={busy || (kept === null && blank) || from === undefined || fromFailed}
-          className={BUTTON}
+          className={PERSON_BUTTON}
         >
           {kept === null ? <>The codes match: let them see check-ins&hellip;</> : 'Confirm again'}
         </button>
@@ -996,7 +994,7 @@ function Approval({
           type="button"
           disabled={busy}
           onClick={() => onClose('codes-differ')}
-          className={BUTTON}
+          className={PERSON_BUTTON}
         >
           The codes differ
         </button>
@@ -1004,7 +1002,7 @@ function Approval({
           type="button"
           disabled={busy}
           onClick={() => onClose('cancelled')}
-          className={BUTTON}
+          className={PERSON_BUTTON}
         >
           Cancel
         </button>

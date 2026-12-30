@@ -133,13 +133,7 @@ export default function AccessReview({
                 </p>
                 {!over && (
                   <>
-                    {/* Pressed to open, so as tall as any control on this path (KV-20). */}
-                    <FetchedBy
-                      name={v.name}
-                      shareId={v.shareId}
-                      fetched={asked.fetched}
-                      opener="min-h-12 py-2"
-                    />
+                    <FetchedBy name={v.name} shareId={v.shareId} fetched={asked.fetched} />
                     <button
                       type="button"
                       disabled={busy}
@@ -156,9 +150,7 @@ export default function AccessReview({
           <p aria-live="polite" className="mt-3 min-h-7">
             {said}
           </p>
-          {access.viewers.length > 0 && !over && (
-            <FetchedNote asked={asked} button={PERSON_BUTTON} />
-          )}
+          {access.viewers.length > 0 && !over && <FetchedNote asked={asked} />}
           <p className={`mt-4 ${PERSON_NOTE}`}>
             This is shown every four weeks, after a check-in. It is always further down this page,
             under Sharing check-ins.

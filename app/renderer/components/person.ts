@@ -2,7 +2,14 @@ export { useFocusWhenShown } from '@kinvue/ui/focus'
 
 /**
  * The cared-for person's path: Take a reading, the capture, the card that says
- * what it measured, and the four questions (KV-20).
+ * what it measured, and the four questions (KV-20); and *Sharing check-ins*,
+ * where they decide who sees their check-ins (KV-355). All of that section is,
+ * though whoever looks after the computer may be the one to type the relay's
+ * address: a step in smaller text would stand between the person and their own
+ * decision, and larger text costs the other reader nothing (review of #356).
+ *
+ * So is the way to use a recovery card, on the first screen too, where all else
+ * is the caregiver's: it is there for someone whose own computer is gone.
  *
  * Everywhere else is the caregiver's, at a desk. These are read by an older
  * adult who may not have a steady hand or sharp eyes, so they are sized for
@@ -19,7 +26,7 @@ export { useFocusWhenShown } from '@kinvue/ui/focus'
  */
 export const PERSON_BUTTON =
   'min-h-12 rounded-lg border-2 border-(--color-control) px-5 py-2 text-lg ' +
-  'enabled:hover:border-(--color-ink) disabled:opacity-50'
+  'enabled:hover:border-(--color-ink) disabled:cursor-not-allowed disabled:opacity-50'
 
 /**
  * The step forward: Take a reading, Finish. Outlined in ink, not grey, so its
@@ -30,7 +37,7 @@ export const PERSON_BUTTON =
  */
 export const PERSON_PRIMARY =
   'min-h-12 rounded-lg border-2 border-(--color-ink) px-6 py-2 text-lg font-medium ' +
-  'hover:bg-(--color-raised) disabled:opacity-50'
+  'hover:bg-(--color-raised) disabled:cursor-not-allowed disabled:opacity-50'
 
 /**
  * One of several things to pick, a full-width row: an answer to a question, a
@@ -41,6 +48,10 @@ export const PERSON_PRIMARY =
 export const PERSON_CHOICE =
   'flex min-h-16 w-full items-center rounded-xl border-2 bg-(--color-raised) px-5 py-3 ' +
   'text-left text-xl'
+
+/** A field to type in: as tall as a button, and edged as one. */
+export const PERSON_FIELD =
+  'min-h-12 min-w-64 rounded-lg border-2 border-(--color-control) bg-(--color-raised) px-3 py-2 text-lg'
 
 /** A line the person reads beside the main one: still 18px, only quieter. */
 export const PERSON_NOTE = 'text-lg text-(--color-muted)'

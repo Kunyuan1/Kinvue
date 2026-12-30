@@ -1013,6 +1013,8 @@ function Dashboard(): React.JSX.Element {
             }}
             submitting={submitting}
             failure={submitFailure}
+            personId={readingFor}
+            accessChanges={accessChanges}
             name={readingName}
           />
         </SectionBoundary>

@@ -108,6 +108,14 @@ describe('the pages', () => {
     expect(useCardPage({ ...FOUND, address: bad, problem: bad })).not.toContain('<img')
   })
 
+  it('draw their fields as tall as the app’s, with an edge that shows (KV-20; review of #356)', () => {
+    const page = useCardPage(FORM)
+    const field = /\ninput \{([^}]*)\}/.exec(page)?.[1]
+    expect(field).toMatch(/box-sizing: border-box;.* min-height: 3rem;.* border: 2px solid #595959;/)
+    // One with a problem stands out from the rest by more than its colour.
+    expect(page).toMatch(/\ninput\[aria-invalid\] \{ border: 3px /)
+  })
+
   it('tie a problem to its field', () => {
     const page = useCardPage({ ...FORM, problem: { field: 'address', words: 'No.' } })
     expect(page).toMatch(/<input id="address"[^>]*aria-describedby="problem address-hint" aria-invalid="true" autofocus>/)

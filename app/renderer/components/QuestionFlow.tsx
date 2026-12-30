@@ -8,6 +8,7 @@ import {
 import type { SubmitFailure } from '@kinvue/core/capture/failure'
 import type { CheckInAnswers } from '@kinvue/core/session/types'
 import { MAX_PAIN_NOTE_LENGTH } from '@kinvue/core/session/validate'
+import { useNoteLine } from './access'
 import {
   PERSON_BUTTON,
   PERSON_CHOICE,
@@ -93,12 +94,18 @@ export default function QuestionFlow({
   onCancel,
   submitting,
   failure,
+  personId,
+  accessChanges = 0,
   name = null,
 }: {
   onDone: (answers: CheckInAnswers) => void
   onCancel: () => void
   submitting: boolean
   failure: SubmitFailure | null
+  /** Who is answering, so the note can say who will be able to read it (KV-355). */
+  personId: string | null
+  /** Counts up when who has access may have changed. */
+  accessChanges?: number
   /**
    * Whose answers these are, where more than one person takes readings
    * (KV-18): said with each question, so a reading taken as the wrong person
@@ -108,6 +115,8 @@ export default function QuestionFlow({
 }): React.JSX.Element {
   const [draft, setDraft] = useState<AnswerDraft>({})
   const [step, setStep] = useState(0)
+  const note = useId()
+  const readers = useNoteLine(personId, accessChanges)
 
   const answer = (patch: AnswerDraft): void => {
     setDraft({ ...draft, ...patch })
@@ -201,23 +210,30 @@ export default function QuestionFlow({
           </Choice>
 
           {draft.painReported === true && (
-            <label className="block text-left">
-              <span className={PERSON_NOTE}>
+            <div className="text-left">
+              <label htmlFor={note} className={PERSON_NOTE}>
                 If you would like to say where, you can. It is not required.
-              </span>
+              </label>
+              {/* In ink, not muted, and before the box, so it is read before anything is
+                  written; and read out with the box. */}
+              <p id={`${note}-readers`} aria-live="polite" className="mt-2 text-lg">
+                {readers}
+              </p>
               {/* Capped where the caller can see it rather than at the process
                   boundary, which rejects the whole check-in for a note that is
                   too long and cannot say which of the five answers was the
                   problem. `draftToAnswers` trims, so a note that fits here
                   fits there. */}
               <textarea
+                id={note}
+                aria-describedby={`${note}-readers`}
                 value={draft.painNote ?? ''}
                 onChange={(e) => setDraft({ ...draft, painNote: e.target.value })}
                 maxLength={MAX_PAIN_NOTE_LENGTH}
                 rows={3}
                 className="mt-2 w-full rounded-lg border-2 border-(--color-control) bg-(--color-raised) p-3 text-lg"
               />
-            </label>
+            </div>
           )}
         </Question>
       )}

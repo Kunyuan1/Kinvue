@@ -65,7 +65,7 @@ body {
  * Keyed on the heading, not on `tabindex="-1"` alone, so a control taken out
  * of the tab order later — a roving tabindex — keeps the ring it needs.
  */
-:is(h1, h2)[tabindex='-1']:focus-visible {
+:is(h1, h2, h3)[tabindex='-1']:focus-visible {
   outline: 2px dashed var(--color-focus);
   outline-offset: 6px;
 }

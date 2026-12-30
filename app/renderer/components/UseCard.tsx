@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { PERSON_BUTTON } from './person'
 
 /**
  * The way to use a recovery card (KV-342, #45): under Sharing, and on the first screen of a
@@ -9,12 +10,9 @@ import { useState } from 'react'
  */
 export default function UseCard({
   heading: Heading,
-  button,
 }: {
   /** The level its heading is at, where it is put. */
   heading: 'h2' | 'h3'
-  /** The look of the buttons beside it. */
-  button: string
 }) {
   const [busy, setBusy] = useState(false)
   const [said, setSaid] = useState<string | null>(null)
@@ -31,16 +29,16 @@ export default function UseCard({
     }
   }
   return (
-    <div className="mt-6 text-sm">
+    <div className="mt-6 text-lg">
       <Heading className="font-semibold">Use a recovery card</Heading>
       <p className="mt-2 text-(--color-muted)">
         For someone whose check-ins were shared from another computer that is now lost, stolen or
         broken. With their card, sharing can be ended from here.
       </p>
-      <button type="button" disabled={busy} onClick={() => void open()} className={`mt-3 ${button}`}>
+      <button type="button" disabled={busy} onClick={() => void open()} className={`mt-3 ${PERSON_BUTTON}`}>
         Use a recovery card&hellip;
       </button>
-      <p aria-live="polite" className="mt-2 min-h-5">
+      <p aria-live="polite" className="mt-2 min-h-7">
         {said}
       </p>
     </div>

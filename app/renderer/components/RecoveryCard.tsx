@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { type CardNow, type CardResult, cardUsedLine } from '../../shared/sharing'
 import { UNREACHABLE } from './access'
+import { PERSON_BUTTON } from './person'
 
 /**
  * The household's recovery card on the dashboard (KV-340, #45): whether there is one, making
@@ -10,10 +11,6 @@ import { UNREACHABLE } from './access'
  * window of its own; this page is told only how that went, so code in it cannot read the one
  * thing that ends every share (#36's T8).
  */
-
-const BUTTON =
-  'rounded-lg border border-(--color-line) px-4 py-2' +
-  ' enabled:hover:bg-(--color-raised) disabled:cursor-not-allowed disabled:opacity-50'
 
 /**
  * How often the relay is asked again while the dashboard is open. A card used has 72 hours to
@@ -126,7 +123,7 @@ function CancelUse({
         type="button"
         disabled={cancelling}
         onClick={() => void cancel().then(onDone)}
-        className={`mt-3 ${BUTTON}`}
+        className={`mt-3 ${PERSON_BUTTON}`}
       >
         Cancel, and go on sharing&hellip;
       </button>
@@ -154,7 +151,7 @@ export function CardUsed({
     <section
       aria-label={used === null ? undefined : 'A recovery card was used'}
       className={
-        used === null ? undefined : 'mb-6 rounded-lg border border-(--color-line) p-4 text-sm'
+        used === null ? undefined : 'mb-6 rounded-lg border border-(--color-line) p-4 text-lg'
       }
     >
       <p aria-live="polite" className="text-(--color-elevated)">
@@ -192,7 +189,7 @@ export function RecoveryCard({ asked }: { asked: AskedCard }) {
               type="button"
               onClick={ask}
               aria-label="Ask again about the recovery card"
-              className={`mt-3 ${BUTTON}`}
+              className={`mt-3 ${PERSON_BUTTON}`}
             >
               Ask again
             </button>
@@ -240,7 +237,7 @@ export function RecoveryCard({ asked }: { asked: AskedCard }) {
               type="button"
               disabled={busy}
               onClick={() => void make()}
-              className={`mt-3 ${BUTTON}`}
+              className={`mt-3 ${PERSON_BUTTON}`}
             >
               {card.unfinished !== null
                 ? 'Finish making the card'
@@ -259,7 +256,7 @@ export function RecoveryCard({ asked }: { asked: AskedCard }) {
         Recovery card
       </h3>
       {body}
-      <p aria-live="polite" className="mt-2 min-h-5">
+      <p aria-live="polite" className="mt-2 min-h-7">
         {said}
       </p>
     </div>

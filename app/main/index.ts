@@ -82,6 +82,7 @@ import type { Protection } from "../shared/protection";
 import { namedResult, shown, type NamedResult, type PeopleNow } from "../shared/people";
 import type {
   AccessNow,
+  NoteReaders,
   FetchedNow,
   ApproveResult,
   CardNow,
@@ -860,6 +861,10 @@ function registerIpc(
     return enrolled;
   });
   handle("sharing:access", (): Promise<AccessNow> => sharing.access());
+  // KV-355. Names only, for the question the pain note is written under.
+  handle("sharing:noteReaders", (_e, personId: unknown): Promise<NoteReaders> =>
+    sharing.noteReaders(personFor("sharing:noteReaders", personId)),
+  );
   // KV-313. The page says the list was closed, and main dates it, and only when it was due
   // to be shown after a check-in: said at any other time, or again, it puts nothing off
   // (review of #314).

@@ -12,6 +12,7 @@ import SharingSettings, {
 import { CARD_ASK_MS, CARD_RETRY_MS, CardUsed, useRecoveryCard } from '@renderer/components/RecoveryCard'
 import { UNREACHABLE } from '@renderer/components/access'
 import type { PersonShown } from '../shared/people'
+import { checkPersonSized, expectPersonSized } from './person-sized'
 import {
   type AccessNow,
   type ApprovalAsked,
@@ -108,7 +109,12 @@ beforeEach(() => {
   vi.spyOn(console, 'error').mockImplementation(() => undefined)
 })
 afterEach(() => {
-  cleanup()
+  try {
+    // Whatever a test here leaves drawn is at the person's sizes (KV-355).
+    checkPersonSized(document.body)
+  } finally {
+    cleanup()
+  }
   vi.useRealTimers()
   vi.restoreAllMocks()
 })
@@ -775,6 +781,9 @@ describe('the person’s decision', () => {
       await screen.findByText(`Their history would begin on ${dayOf(start!)}`, { exact: false }),
     ).toBeTruthy()
     expect(api.listSessions).toHaveBeenCalledWith(PAT.id)
+    expect(screen.getByText(/If you choose it, any already written in their history are shared too\./)).toBeTruthy()
+    // The code compared, the name, the box to tick and its label, and each button (KV-355).
+    expectPersonSized(document.body)
   })
 
   it('names the day in the zone the check-in was taken in', () => {
@@ -793,6 +802,7 @@ describe('the person’s decision', () => {
   it('says nothing from before today is shared when nothing would be sent', async () => {
     await atCode()
     expect(await screen.findByText(/Nothing from before today would be shared/)).toBeTruthy()
+    expect(screen.queryByText(/any already written/)).toBeNull()
   })
 
   it('cannot approve without a name, or before the date is worked out, or when it could not be', async () => {

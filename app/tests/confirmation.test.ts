@@ -131,7 +131,11 @@ describe('the dialog', () => {
     expect(box.message).toBe("Let Ana see Pat's check-ins?")
     expect(box.detail).toContain('Whose check-ins: Pat\n')
     expect(box.detail).toContain('Who will see them: Ana\n')
-    expect(box.detail).toContain('The pain note: shared with them\n')
+    // Those already written go with the history they are given (KV-355).
+    expect(box.detail).toContain('The pain note: shared with them, any already written in their history included\n')
+    expect(confirmationDialog({ ...VIEWER, from: null } as Confirmation).box.detail).toContain(
+      'The pain note: shared with them\n',
+    )
     expect(box.detail).toContain('\n\napple river 42\n\n')
     expect(confirmationDialog({ ...VIEWER, painNote: false } as Confirmation).box.detail).toContain(
       'The pain note: not shared with them\n',
