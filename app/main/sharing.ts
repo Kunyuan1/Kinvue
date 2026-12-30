@@ -38,6 +38,7 @@ import {
 } from './device-viewers'
 import type { DeviceSigner } from './envelope-seal'
 import type { OpenedPlace } from './card-place'
+import type { OutboxStore } from './outbox'
 import { noteUse } from './card-agrees'
 import { fetchedIn } from './fetched'
 import { cardStandingOf, type MadeCard, makeCard, UNFINISHED_MS } from './recovery-card'
@@ -53,6 +54,7 @@ import {
   type RelayAnswer,
   type RelayClient,
 } from './relay-client'
+import type { StartAgain } from './set-aside'
 import { type Answer, type Confirm, type Confirmation, notConfirmed } from './confirmation'
 
 /**
@@ -71,6 +73,10 @@ import { type Answer, type Confirm, type Confirmation, notConfirmed } from './co
  *   removed. A viewer kept here is a viewer at one relay; moving relays is starting again.
  *   Someone being removed at a relay gone for good can be taken off without it, once the
  *   person confirms (`forget`; review of #301), so the device is not held to that relay.
+ * - **Keys that will never open are set aside, once the person confirms** (KV-357), with the
+ *   list, the outbox and the address, in one folder: each belongs to the device those keys
+ *   made it. It ends nobody's share, which nothing here can sign for any more, and every
+ *   word it is offered with says so.
  * - **A viewer is kept before the confirmation is sent** (KV-286): kept pending, then the
  *   pairing confirmed, then marked confirmed once the relay took it, or dropped once it is
  *   known it did not. Whatever a pairing call comes to is settled on the list straight away.
@@ -106,6 +112,10 @@ export interface SharingOptions {
   keys: DeviceKeyStore
   viewers: ViewerStore
   relay: RelayAddressStore
+  /** The outbox's file, moved out of the way with the rest when sharing starts again (KV-357). */
+  outbox: Pick<OutboxStore, 'load' | 'setAside' | 'putBack'>
+  /** Where those files go, and whether that is still being got over (KV-357). */
+  again: StartAgain
   /** When each person was last shown who can see their check-ins (KV-313). */
   shown: AccessShownStore
   /** The people who take readings here, never the demo: the history's `people()`. */
@@ -218,6 +228,17 @@ export interface Sharing {
    * could otherwise have the list of who holds their check-ins gone.
    */
   clearEnded(confirm: Confirm): Promise<ForgetResult>
+  /**
+   * Starts sharing again from the beginning, where the device's keys will never open (KV-357),
+   * once `confirm` says yes: every file of sharing's is set aside, never deleted, or none is.
+   */
+  startAgain(confirm: Confirm): Promise<SetUpResult>
+  /**
+   * Puts back what a start-again moved that stopped part way, as when the app was ended in the
+   * middle of one: asked as the app starts. Never throws; one that fails is tried again before
+   * the next start-again, and as the app next starts.
+   */
+  undoUnfinished(): Promise<void>
   /** Closes the note that the relay disagreed with this computer (KV-351). */
   closeDisagreed(): Promise<void>
   /**
@@ -283,12 +304,46 @@ const NOT_OFFERED: Record<'no-key-store' | 'not-yet' | 'more-than-one', string> 
 }
 
 function keysWords(status: DeviceKeysStatus): string {
+  if (status === 'lost') return "This computer's sharing keys will not open any more."
   return status === 'locked'
     ? "This computer's sharing keys could not be read just now. They are kept, and read " +
         'again when asked.'
     : "This computer's sharing keys will not open here. They are kept as they are, and " +
         'sharing cannot be set up over them.'
 }
+
+/** The keys will never open (KV-357): what that stops, and how it comes about. */
+const KEYS_LOST =
+  "This computer's sharing keys will not open any more, so nothing is sent from here, and " +
+  'nobody can be given access or have it ended from here. That can happen when a password is ' +
+  "reset, when Kinvue's files are copied from another computer, or when a file is damaged."
+
+const NOT_LOST =
+  "This computer's sharing keys are not known to be lost, so nothing was set aside. Ask again " +
+  'where sharing stands.'
+
+/**
+ * Lost when it was offered, and open by the time the person said yes (review of #358). Opened
+ * again rather than gone on with: the list, the address or the outbox may have been read as
+ * unreadable while the keys were, which is kept to until the app ends, and sending gave up when
+ * there was nothing to seal with, until something next asks for it.
+ */
+const KEYS_BACK =
+  "This computer's sharing keys open again, so nothing was set aside. Close Kinvue and open it " +
+  'again to go on sharing as before.'
+
+const NOT_READ_FOR_ASIDE =
+  "Some of sharing's files could not be read just now, so nothing was set aside. Try again in a " +
+  'moment.'
+
+const NOT_ALL_ASIDE =
+  'Not every file could be set aside, so sharing has not started again here, and the files are ' +
+  'back where they were. Try again in a moment.'
+
+/** Some of the files are in a folder of their own, and could not be put back from it. */
+const NOT_PUT_BACK =
+  'Starting sharing again stopped part way, and some of its files could not be put back. Nothing ' +
+  'was deleted: they are kept on this computer. Close Kinvue and open it again, which tries again.'
 
 function viewersWords(status: ViewersStatus): string {
   return status === 'locked'
@@ -490,7 +545,7 @@ type Local =
   | { ready: true; address: string; signer: DeviceSigner }
 
 export function createSharing(options: SharingOptions): Sharing {
-  const { keys, viewers, relay, people, sessions, connect, shown: dates } = options
+  const { keys, viewers, relay, outbox, again, people, sessions, connect, shown: dates } = options
   const now = options.now ?? Date.now
   const pair = options.pair ?? ((client: RelayClient) => createDevicePairing({ client }))
   const queue = createCallQueue(MOST_CALLS_WAITING)
@@ -634,6 +689,9 @@ export function createSharing(options: SharingOptions): Sharing {
     if (k === 'no-key-store' || k === 'not-yet') {
       return { ready: false, status: { step: 'not-offered', why: k, words: NOT_OFFERED[k] } }
     }
+    if (k === 'lost') {
+      return { ready: false, status: { step: 'will-not-open', words: KEYS_LOST, startAgain: true } }
+    }
     if (k === 'locked' || k === 'unreadable' || k === 'unread') {
       return { ready: false, status: { step: 'will-not-open', words: keysWords(k) } }
     }
@@ -657,7 +715,10 @@ export function createSharing(options: SharingOptions): Sharing {
     }
     const address = relay.address()
     const signer = keys.signer()
-    if (address === null || signer === null) return { ready: false, status: { step: 'no-relay' } }
+    if (address === null || signer === null) {
+      const startedAgain = await again.underWay()
+      return { ready: false, status: { step: 'no-relay', ...(startedAgain && { startedAgain }) } }
+    }
     // Kept by a build whose rule for an address was not this one's: said, not thrown. A new
     // one replaces it only while nobody has access (review of #291), so it says which.
     const problem = addressProblem(address)
@@ -670,6 +731,29 @@ export function createSharing(options: SharingOptions): Sharing {
       return { ready: false, status: { step: 'will-not-open', words }, settable: true }
     }
     return { ready: true, address, signer }
+  }
+
+  /**
+   * Puts back every file a start-again moved and did not finish (second review of #358), so that
+   * all four are here or none is. Half of them gone would have to be read rightly by all that
+   * reads any: the outbox begun again from the list, keys that open after all with no relay.
+   * The list before the outbox, so that no fill for nobody meets the outbox back. Whether all
+   * were; never throws.
+   */
+  const undo = async (): Promise<boolean> => {
+    try {
+      for (const folder of await again.unfinished()) {
+        await keys.putBack(folder)
+        await viewers.putBack(folder)
+        await relay.putBack(folder)
+        await outbox.putBack(folder)
+        await again.undone(folder)
+      }
+      return true
+    } catch (err) {
+      console.error('Files set aside to start sharing again could not all be put back.', err)
+      return false
+    }
   }
 
   /** Whether anyone is kept here, confirmed or pending: a viewer at the relay kept now. */
@@ -798,7 +882,7 @@ export function createSharing(options: SharingOptions): Sharing {
     if (address !== null && signer !== null) return { step: 'ready', address, signer }
     if (k === 'none') return { step: 'none' }
     if (k === 'no-key-store') return { step: 'cannot', words: NOT_OFFERED[k] }
-    return k === 'unreadable' ? { step: 'cannot', words: keysWords(k) } : { step: 'later' }
+    return k === 'unreadable' || k === 'lost' ? { step: 'cannot', words: keysWords(k) } : { step: 'later' }
   }
 
   /**
@@ -928,7 +1012,12 @@ export function createSharing(options: SharingOptions): Sharing {
       return { step: 'unreachable', address: here.address, words }
     }
     if (sharingOver) return { step: 'ended', address: here.address }
-    if (!enrolled) return { step: 'not-enrolled', address: here.address }
+    if (!enrolled) {
+      const startedAgain = await again.underWay()
+      return { step: 'not-enrolled', address: here.address, ...(startedAgain && { startedAgain }) }
+    }
+    // Here too, for an enrolment whose answer was lost.
+    await again.enrolled()
     const at = now()
     await settle(answer, client)
     statusRead = { address: client.address, of: sharesOf(viewers.list() ?? []), answer, at }
@@ -1001,6 +1090,8 @@ export function createSharing(options: SharingOptions): Sharing {
     setRelay: (typed, confirm) =>
       exclusive(async (): Promise<SetUpResult> => {
         if (typeof typed !== 'string') throw new Error('sharing:setRelay needs an address.')
+        // The first step that makes files of its own: never while older ones are to be put back.
+        if (!(await undo())) return { ok: false, words: NOT_PUT_BACK }
         const here = await local()
         if (!here.ready && here.status.step !== 'no-relay' && here.settable !== true) {
           return { ok: false, words: 'words' in here.status ? here.status.words : NOT_READY }
@@ -1063,6 +1154,7 @@ export function createSharing(options: SharingOptions): Sharing {
         }
         const enrolment = await client.enrol(token)
         if (enrolment.outcome !== 'enrolled') return { ok: false, words: enrolment.words }
+        await again.enrolled()
         return { ok: true, status: await status() }
       }),
 
@@ -1300,6 +1392,54 @@ export function createSharing(options: SharingOptions): Sharing {
           return { ok: true }
         }),
       ),
+
+    startAgain: (confirm) =>
+      exclusive(() =>
+        inWords(async (): Promise<SetUpResult> => {
+          // First what an earlier one left, if it could not be put back then: what is asked and
+          // said below is of all four files.
+          if (!(await undo())) return { ok: false, words: NOT_PUT_BACK }
+          if ((await keys.load()) !== 'lost') return { ok: false, words: NOT_LOST }
+          // One out of reach now may be read, and stand, after the keys it goes with have gone.
+          const kept = [await viewers.load(), await outbox.load(), await relay.load()]
+          if (kept.includes('locked')) return { ok: false, words: NOT_READ_FOR_ASIDE }
+          // Said where they open, as when only the keys' own file is damaged: once the list has
+          // gone, this computer cannot say whose phones those are.
+          const answer = await confirm({
+            kind: 'start-again',
+            viewers: [...(viewers.list() ?? []), ...(viewers.pending() ?? [])].map(({ name }) => name),
+            address: relay.address(),
+          })
+          if (answer !== 'yes') return { ok: false, words: refused('start-again', answer) }
+          // Read again now, before anything moves (review of #358): keys that open after all can
+          // still end each share at the relay, and would be left with no list of whose.
+          const still = await keys.recheck()
+          if (still !== 'lost') return { ok: false, words: still === 'ready' ? KEYS_BACK : NOT_LOST }
+          try {
+            const folder = await again.folder(new Date(now()))
+            // The outbox before the list (review of #358): the list gone has the outbox filled
+            // for nobody, which would empty one still here. The keys last: until they go, this
+            // computer is one whose keys are lost, and starting again is offered.
+            await outbox.setAside(folder)
+            await relay.setAside(folder)
+            await viewers.setAside(folder)
+            await keys.setAside(folder)
+            await again.finished(folder)
+          } catch (err) {
+            console.error('Not every file of sharing could be set aside.', err)
+            return { ok: false, words: (await undo()) ? NOT_ALL_ASIDE : NOT_PUT_BACK }
+          }
+          await again.begin()
+          // Nothing held in memory is of the keys that went: lost, they never signed since the
+          // app started, so no relay was asked of a card or who is there.
+          return { ok: true, status: await status() }
+        }),
+      ),
+
+    undoUnfinished: () =>
+      exclusive(async () => {
+        await undo()
+      }),
 
     // Not queued behind a slow relay: it changes only the note.
     closeDisagreed: () => viewers.disagreed.clear(),

@@ -29,6 +29,17 @@ export const POLL_MS = 3000
 const whose = (person: PersonShown): string =>
   person.name === null ? "this person's" : `${person.name}'s`
 
+/** Of phones given access before sharing was started again here (KV-357): it ended nothing. */
+const STILL_HELD =
+  'Phones that had access before keep the check-ins on them until a recovery card ends that sharing.'
+
+/** Why the relay may give no token, once sharing was started again here (KV-357). */
+const ONE_COMPUTER =
+  'If it still has this computer from before sharing was started again, it gives no token until ' +
+  'a recovery card has been used and its 72 hours are over. With no card, whoever runs the relay ' +
+  'can stop it, remove its data file and start it again. The phones from before are then never ' +
+  'told that sharing ended, and keep the check-ins on them.'
+
 /**
  * Where sharing stands, in words, for each status. Total over `SharingStatus` (as the
  * key's `LINE` is), so a status added later does not compile until it is said here.
@@ -37,12 +48,16 @@ const STATUS: { [K in SharingStatus['step']]: (s: Extract<SharingStatus, { step:
   {
     'not-offered': (s) => s.words,
     'will-not-open': (s) => s.words,
-    'no-relay': () =>
-      "Nobody else can see check-ins from this computer. Sharing them starts with the address of your household's own relay.",
+    'no-relay': (s) =>
+      s.startedAgain === true
+        ? `Sharing is starting again on this computer. ${STILL_HELD} Sharing again starts with ` +
+          "the address of your household's own relay."
+        : "Nobody else can see check-ins from this computer. Sharing them starts with the address of your household's own relay.",
     unreachable: (s) => s.words,
     'not-enrolled': (s) =>
       `The relay at ${s.address} does not know this computer yet. Enter the one-time token from ` +
-      'whoever runs it.',
+      'whoever runs it.' +
+      (s.startedAgain === true ? ` ${ONE_COMPUTER}` : ''),
     ended: (s) =>
       `The relay at ${s.address} says a recovery card ended sharing with everyone. Nothing more ` +
       'is sent from this computer. To share again, enrol it with a new one-time token from ' +
@@ -85,8 +100,12 @@ export default function SharingSettings({
   const [access, setAccess] = useState<AccessNow | null>(null)
   const [pairing, setPairing] = useState<PairingShown>({ step: 'none' })
   const [failed, setFailed] = useState(false)
-  /** What clearing the list came to: said here, since asking again may draw another part of this. */
-  const [cleared, setCleared] = useState<string | null>(null)
+  /**
+   * What clearing the list, or starting sharing again, came to: said here, since asking again may
+   * draw another part of this. Gone with the next step taken (review of #358).
+   */
+  const [outcome, setOutcome] = useState<string | null>(null)
+  const [starting, setStarting] = useState(false)
   const top = useRef<HTMLHeadingElement>(null)
   const { ask: askCard } = card
   // Who has access is read by `load` and after each change, which can overlap: only the
@@ -134,6 +153,7 @@ export default function SharingSettings({
   // access and any pairing held come with it, whichever field got there (review of #299).
   const kept = useCallback(
     (next: SharingStatus): void => {
+      setOutcome(null)
       if (next.step === 'ready') void load()
       else setStatus(next)
       // There may be a relay to ask of it now, where there was none.
@@ -142,7 +162,7 @@ export default function SharingSettings({
     [load, askCard],
   )
   const askAgain = (): void => {
-    setCleared(null)
+    setOutcome(null)
     void load()
     askCard()
   }
@@ -161,19 +181,43 @@ export default function SharingSettings({
   // people under “Who has access”, which is drawn only once this knows the relay is silent, or
   // says something else.
   const clear = async (): Promise<void> => {
-    setCleared(null)
+    setOutcome(null)
     let ok = false
     try {
       const result = await window.kinvue.clearEnded()
       ok = result.ok
-      setCleared(result.ok ? 'The list is cleared.' : result.words)
+      setOutcome(result.ok ? 'The list is cleared.' : result.words)
     } catch (e) {
       console.error('Could not ask to clear who had access.', e)
-      setCleared(UNREACHABLE)
+      setOutcome(UNREACHABLE)
     }
     onChanged()
     if (!ok) await load()
     // The button pressed may be gone: the focus is given to what stays, not lost.
+    top.current?.focus()
+  }
+
+  // Sharing started again, where this computer's keys will never open (KV-357).
+  const startAgain = async (): Promise<void> => {
+    setStarting(true)
+    setOutcome(null)
+    let words = UNREACHABLE
+    try {
+      const result = await window.kinvue.startSharingAgain()
+      words = result.ok
+        ? 'Sharing was started again here. The old files were set aside, not deleted.'
+        : result.words
+    } catch (e) {
+      console.error('Could not ask to start sharing again.', e)
+    }
+    // Asked whatever came of it: some of the files may have gone, and the card and the list too.
+    onChanged()
+    askCard()
+    await load()
+    // Only now, with where it stands drawn (review of #358): before, the button was there to be
+    // pressed a second time, and the refusal took the place of what it had come to.
+    setOutcome(words)
+    setStarting(false)
     top.current?.focus()
   }
 
@@ -212,14 +256,17 @@ export default function SharingSettings({
             {(STATUS[status.step] as (s: SharingStatus) => string)(status)}
           </p>
           {/* Here whatever the step, so what arrives in it is said. */}
-          <p aria-live="polite" className={cleared === null ? 'sr-only' : 'mt-2'}>
-            {cleared}
+          <p aria-live="polite" className={outcome === null ? 'sr-only' : 'mt-2'}>
+            {outcome}
           </p>
           {status.step === 'not-offered' && status.why === 'not-yet' && (
             // Main's words say to try again in a minute (KV-290): the way to, here.
             <button type="button" onClick={askAgain} className={`mt-3 ${PERSON_BUTTON}`}>
               Ask again
             </button>
+          )}
+          {status.step === 'will-not-open' && status.startAgain === true && (
+            <StartAgain busy={starting} start={startAgain} />
           )}
           {status.step === 'no-relay' && (
             <SetUpField
@@ -283,6 +330,37 @@ export default function SharingSettings({
       )}
       <UseCard heading="h3" />
     </section>
+  )
+}
+
+/**
+ * Where this computer's sharing keys will never open (KV-357): ending the sharing from before,
+ * which only the recovery card can do, said ahead of starting again, which ends nothing.
+ */
+function StartAgain({ busy, start }: { busy: boolean; start: () => Promise<void> }) {
+  return (
+    <div className="mt-6">
+      <h3 className="font-semibold">Start sharing again</h3>
+      <p className="mt-2">
+        Phones that had access keep the check-ins on them, and can still collect any waiting at the
+        relay. To end that, use the recovery card, under &ldquo;Use a recovery card&rdquo; below. It
+        takes 72 hours, and can be done before or after starting again.
+      </p>
+      <p className="mt-2">
+        Starting again sets the old sharing files aside, without deleting them, so that sharing can
+        be set up here from the beginning and each phone paired again. The relay takes this computer
+        only once the card has ended the sharing from before. With no card, whoever runs the relay
+        has to start it afresh.
+      </p>
+      <button
+        type="button"
+        disabled={busy}
+        onClick={() => void start()}
+        className={`mt-3 ${PERSON_BUTTON}`}
+      >
+        Start sharing again&hellip;
+      </button>
+    </div>
   )
 }
 

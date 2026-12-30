@@ -1,6 +1,7 @@
+import { writeFileSync } from 'node:fs'
 import { generateKeyPairSync, sign } from 'node:crypto'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { REFUSED, type Keys } from '@kinvue/core/sync/protocol'
@@ -14,6 +15,7 @@ import type { TrustCipher } from '../main/cipher'
 import { createDeviceKeyStore } from '../main/device-keys'
 import type { DevicePairing, PairingState } from '../main/device-pairing'
 import { type Consent, createViewerStore, sharingWith, type ViewerStore } from '../main/device-viewers'
+import { createOutboxStore } from '../main/outbox'
 import { createRelayAddressStore } from '../main/relay-address'
 import { type CancelledCard, enrolledBy, type Enrolment, type RelayAnswer, type RelayClient } from '../main/relay-client'
 import { notConfirmed, type Answer, type Confirm, type Confirmation } from '../main/confirmation'
@@ -21,6 +23,8 @@ import { closedWords } from '../main/device-pairing'
 import { createAccessShownStore } from '../main/access-shown'
 import { TOO_MANY_WAITING } from '../main/call-queue'
 import { UNFINISHED_MS } from '../main/recovery-card'
+import { fillOnce } from '../main/outbox-fill'
+import { createStartAgain } from '../main/set-aside'
 import { createSharing, MOST_CALLS_WAITING, WRITE_FIRST_MS } from '../main/sharing'
 
 /**
@@ -29,8 +33,9 @@ import { createSharing, MOST_CALLS_WAITING, WRITE_FIRST_MS } from '../main/shari
  * client and the pairing, whose answers each test scripts.
  */
 
-function cipher(state: { holds?: boolean; landed?: boolean; reachable?: boolean } = {}) {
-  const s = { holds: true, landed: true, reachable: true, ...state }
+function cipher(state: { holds?: boolean; landed?: boolean; reachable?: boolean; key?: string } = {}) {
+  /** `key`: which key the operating system holds, so a file sealed under another will not open. */
+  const s = { holds: true, landed: true, reachable: true, key: '', ...state }
   const c: TrustCipher & { s: typeof s } = {
     s,
     get holdsKey() {
@@ -41,8 +46,12 @@ function cipher(state: { holds?: boolean; landed?: boolean; reachable?: boolean 
     },
     available: () => s.reachable,
     lockedLooksLikeForeign: false,
-    seal: (text) => Buffer.from(`v11:${text}`).toString('base64'),
-    open: (sealed) => Buffer.from(sealed, 'base64').toString().replace(/^v11:/, ''),
+    seal: (text) => Buffer.from(`v11:${s.key}${text}`).toString('base64'),
+    open: (sealed) => {
+      const text = Buffer.from(sealed, 'base64').toString().replace(/^v11:/, '')
+      if (!text.startsWith(s.key)) throw new Error('not this key')
+      return text.slice(s.key.length)
+    },
     keyed: (sealed) => Buffer.from(sealed, 'base64').toString().startsWith('v11:'),
   }
   return c
@@ -242,6 +251,7 @@ async function setUp(
     keys: join(dir, 'device-keys.json'),
     viewers: join(dir, 'viewers.json'),
     relay: join(dir, 'relay.json'),
+    outbox: join(dir, 'outbox.json'),
     shown: join(dir, 'access-shown.json'),
   }
   const keys = createDeviceKeyStore(paths.keys, os)
@@ -250,6 +260,8 @@ async function setUp(
   })
   lists.push(viewers)
   const address = createRelayAddressStore(paths.relay, os)
+  const outbox = createOutboxStore(paths.outbox, os)
+  const again = createStartAgain(dir)
   const { r, client } = relay()
   const { p, pair } = pairing()
   const clock = { at: NOW }
@@ -257,6 +269,8 @@ async function setUp(
     keys,
     viewers,
     relay: address,
+    outbox,
+    again,
     shown: createAccessShownStore(paths.shown, os),
     people: peopleNow,
     sessions: options.sessions ?? (() => Promise.resolve([])),
@@ -313,8 +327,9 @@ async function setUp(
       }),
     cancelCard: (c: Confirm = confirm) => made.cancelCard(c),
     clearEnded: (c: Confirm = confirm) => made.clearEnded(c),
+    startAgain: (c: Confirm = confirm) => made.startAgain(c),
   }
-  return { window, sharing, keys, viewers, address, r, p, paths, os, counted, asked, answer, clock }
+  return { window, sharing, keys, viewers, address, outbox, again, dir, r, p, paths, os, counted, asked, answer, clock }
 }
 afterEach(async () => {
   // In the list's own queue: done once every write before it is.
@@ -814,6 +829,303 @@ describe('where sharing stands', () => {
     })
     t.r.enrolled = false
     expect(await t.sharing.status()).toEqual({ step: 'not-enrolled', address: RELAY })
+  })
+})
+
+describe('starting again, where the keys will never open (KV-357)', () => {
+  const FILES = ['device-keys.json', 'viewers.json', 'relay.json', 'outbox.json'] as const
+  const names = async (dir: string): Promise<string[]> => (await readdir(dir)).sort()
+  const FOLDER = 'sharing-set-aside-2026-12-27'
+  const MARK = 'sharing-started-again'
+
+  /** A computer that shared with Ana, and what each of its files held. */
+  async function shared() {
+    const t = await enrolled()
+    await t.viewers.add({ personId: PERSON, viewer: phone(2), name: 'Ana', painNote: false }, YES)
+    const [ana] = t.viewers.pending()!
+    await t.viewers.confirm(ana!.shareId)
+    await t.outbox.give({ shareId: ana!.shareId, key: phone(2).key }, [{ id: 'a-check-in', message: 'a message' }])
+    const held = Object.fromEntries(
+      await Promise.all(FILES.map(async (f) => [f, await readFile(join(t.dir, f), 'utf8')] as const)),
+    )
+    return { t, held }
+  }
+  /** The same computer started once more, after a reset lost the key they were sealed with. */
+  async function afterReset(state: Parameters<typeof cipher>[0] = {}) {
+    const { t, held } = await shared()
+    const u = await setUp({ dir: t.dir, os: cipher({ key: 'new|', ...state }) })
+    u.r.enrolled = false
+    return { u, held }
+  }
+
+  it('is offered, saying what the lost keys stop, and nothing is asked of the relay', async () => {
+    const { u } = await afterReset()
+    expect(await u.sharing.status()).toEqual({
+      step: 'will-not-open',
+      startAgain: true,
+      words: expect.stringMatching(/nothing is sent from here.*password is reset/),
+    })
+    expect(u.r.connected).toEqual([])
+  })
+
+  it('keeps every file as it was, under another name, and starts with none', async () => {
+    const { u, held } = await afterReset()
+    expect(await u.sharing.startAgain()).toEqual({ ok: true, status: { step: 'no-relay', startedAgain: true } })
+    // Nobody's names, and no relay: neither file opens to say them.
+    expect(u.asked).toEqual([{ kind: 'start-again', viewers: [], address: null }])
+    expect(await names(u.dir)).toEqual([FOLDER, MARK])
+    expect(await names(join(u.dir, FOLDER))).toEqual([...FILES, 'README.txt'].sort())
+    for (const f of FILES) expect(await readFile(join(u.dir, FOLDER, f), 'utf8')).toBe(held[f])
+    expect(await u.sharing.access()).toMatchObject({ known: true, viewers: [] })
+  })
+
+  it('is then set up as a new computer, with new keys, and says the relay may still have the old one', async () => {
+    const { u, held } = await afterReset()
+    await u.sharing.startAgain()
+    const status = { step: 'not-enrolled', address: RELAY, startedAgain: true }
+    expect(await u.sharing.setRelay(RELAY)).toEqual({ ok: true, status })
+    expect(await readFile(u.paths.keys, 'utf8')).not.toBe(held['device-keys.json'])
+    expect(await u.sharing.enrol('a-token')).toEqual({ ok: true, status: { step: 'ready', address: RELAY } })
+    // And after a restart it is the same.
+    const v = await setUp({ dir: u.dir, os: u.os })
+    v.r.enrolled = true
+    expect(await v.sharing.status()).toEqual({ step: 'ready', address: RELAY })
+  })
+
+  it.each(['no', 'timed-out', 'not-shown'] as const)('moves nothing on %s', async (says) => {
+    const { u } = await afterReset()
+    u.answer.says = says
+    expect(await u.sharing.startAgain()).toEqual({ ok: false, words: notConfirmed('start-again', says) })
+    expect(await names(u.dir)).toEqual([...FILES].sort())
+  })
+
+  it('names who was on the list, and the relay, where only the keys are damaged', async () => {
+    const { t } = await shared()
+    await writeFile(t.paths.keys, 'damaged')
+    const u = await setUp({ dir: t.dir, os: t.os })
+    expect(await u.sharing.startAgain()).toMatchObject({ ok: true })
+    expect(u.asked).toEqual([{ kind: 'start-again', viewers: ['Ana'], address: RELAY }])
+    expect(await u.sharing.access()).toMatchObject({ known: true, viewers: [] })
+    expect(u.address.address()).toBeNull()
+    expect(u.outbox.streams()).toEqual([])
+  })
+
+  it('refuses while the keys open, or may later, and asks nothing', async () => {
+    const open = (await shared()).t
+    const locked = (await afterReset({ reachable: false })).u
+    const noKeyStore = (await afterReset({ holds: false })).u
+    for (const t of [open, locked, noKeyStore, await setUp()]) {
+      const before = await names(t.dir)
+      t.asked.length = 0
+      expect((await t.sharing.status()) as object).not.toHaveProperty('startAgain')
+      expect(await t.sharing.startAgain()).toEqual({ ok: false, words: expect.stringMatching(/not known to be lost/) })
+      expect(t.asked).toEqual([])
+      expect(await names(t.dir)).toEqual(before)
+    }
+  })
+
+  it.each([
+    ['open again', (t: Awaited<ReturnType<typeof setUp>>) => (t.os.s.key = ''), /open again.*Close Kinvue/],
+    ['are out of reach', (t: Awaited<ReturnType<typeof setUp>>) => (t.os.s.reachable = false), /not known to be lost/],
+  ])('moves nothing where the keys %s by the time the person has said yes (review of #358)', async (_, turn, words) => {
+    const { u, held } = await afterReset()
+    // The first is the profile's own key put back, as from a backup of it.
+    u.answer.onAsk = () => turn(u)
+    expect(await u.sharing.startAgain()).toEqual({ ok: false, words: expect.stringMatching(words) })
+    // Not one of the four: the keys could still end each share of the list they go with.
+    expect(await names(u.dir)).toEqual([...FILES].sort())
+    for (const f of FILES) expect(await readFile(join(u.dir, f), 'utf8')).toBe(held[f])
+  })
+
+  it('refuses while another of the files cannot be read just now', async () => {
+    const { u } = await afterReset()
+    await u.keys.load()
+    u.os.s.reachable = false
+    await u.viewers.load()
+    u.os.s.reachable = true
+    // Read as locked, and the key store back: read again, so it goes ahead.
+    expect(await u.sharing.startAgain()).toMatchObject({ ok: true })
+
+    const { u: v } = await afterReset()
+    vi.spyOn(v.outbox, 'load').mockResolvedValue('locked')
+    expect(await v.sharing.startAgain()).toEqual({ ok: false, words: expect.stringMatching(/could not be read just now/) })
+    expect(v.asked).toEqual([])
+    expect(await names(v.dir)).toEqual([...FILES].sort())
+  })
+
+  // POSIX only: Windows keeps no such mode.
+  it.skipIf(process.platform === 'win32')('makes the folder its own user’s (KV-257)', async () => {
+    const { u } = await afterReset()
+    await u.sharing.startAgain()
+    expect((await stat(join(u.dir, FOLDER))).mode & 0o777).toBe(0o700)
+  })
+
+  /** Only the keys' own file damaged, so the list, the outbox and the address still open. */
+  async function keysDamaged() {
+    const { t, held } = await shared()
+    await writeFile(t.paths.keys, 'damaged')
+    return { u: await setUp({ dir: t.dir, os: t.os }), held }
+  }
+
+  /** Every file where it was, as it was, and nothing else there. */
+  const whole = async (dir: string, held: Record<string, string>): Promise<void> => {
+    expect(await names(dir)).toEqual([...FILES].sort())
+    for (const f of FILES) expect(await readFile(join(dir, f), 'utf8')).toBe(held[f])
+  }
+
+  it.each(['outbox', 'address', 'viewers', 'keys', 'finished'] as const)(
+    'puts every file back when it stops part way, at the %s, and can be done again (second review of #358)',
+    async (which) => {
+      vi.spyOn(console, 'error').mockImplementation(() => undefined)
+      const { u, held } = await keysDamaged()
+      // As main joins them: the list changed has the outbox filled for whoever is on it.
+      const failed = vi.fn()
+      const steps = {
+        viewers: u.viewers,
+        outbox: u.outbox,
+        // The check-in waiting is in the history still, so no fill has cause to take it out.
+        sessions: () => Promise.resolve([{ ...session({ id: 'a-check-in' }), personId: PERSON }]),
+        deleted: () => Promise.resolve([]),
+        failed,
+      }
+      for (const change of ['setAside', 'putBack'] as const) {
+        const made = u.viewers[change]
+        u.viewers[change] = async (folder) => {
+          // One started by the list going may still be to come when the files are put back.
+          if (change === 'putBack') await fillOnce(steps)
+          await made(folder)
+          await fillOnce(steps)
+        }
+      }
+      if (which === 'finished') vi.spyOn(u.again, 'finished').mockRejectedValueOnce(new Error('disk'))
+      else vi.spyOn(u[which], 'setAside').mockRejectedValueOnce(new Error('disk'))
+      expect(await u.sharing.startAgain()).toEqual({ ok: false, words: expect.stringMatching(/Not every file.*back where they were/) })
+      await whole(u.dir, { ...held, 'device-keys.json': 'damaged' })
+      expect(failed).not.toHaveBeenCalled()
+      expect(await u.sharing.status()).toMatchObject({ step: 'will-not-open', startAgain: true })
+
+      expect(await u.sharing.startAgain()).toMatchObject({ ok: true })
+      // Whoever it was that had access can be named each time.
+      expect(u.asked.map((c) => c.kind === 'start-again' && c.viewers)).toEqual([['Ana'], ['Ana']])
+      expect(await names(u.dir)).toEqual([FOLDER, MARK])
+      expect(await names(join(u.dir, FOLDER))).toEqual([...FILES, 'README.txt'].sort())
+    },
+  )
+
+  it('goes on as before where it stopped part way and the keys then open, as it says (second review of #358)', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    const { u, held } = await keysDamaged()
+    vi.spyOn(u.viewers, 'setAside').mockRejectedValueOnce(new Error('disk'))
+    expect(await u.sharing.startAgain()).toMatchObject({ ok: false })
+    u.answer.onAsk = () => writeFileSync(u.paths.keys, held['device-keys.json']!)
+    expect(await u.sharing.startAgain()).toEqual({ ok: false, words: expect.stringMatching(/nothing was set aside/) })
+    await whole(u.dir, held)
+    u.r.enrolled = true
+    expect(await u.sharing.status()).toEqual({ step: 'ready', address: RELAY })
+    expect(u.outbox.streams()).toHaveLength(1)
+  })
+
+  it('says so where the files cannot be put back, begins nothing over them, and tries again (second review of #358)', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    const { u, held } = await keysDamaged()
+    vi.spyOn(u.viewers, 'setAside').mockRejectedValueOnce(new Error('disk'))
+    const back = vi.spyOn(u.address, 'putBack').mockRejectedValue(new Error('disk'))
+    const words = expect.stringMatching(/could not be put back.*kept on this computer/) as string
+    expect(await u.sharing.startAgain()).toEqual({ ok: false, words })
+    expect(await u.sharing.startAgain()).toEqual({ ok: false, words })
+    expect(await u.sharing.setRelay(RELAY)).toEqual({ ok: false, words })
+    expect(u.asked).toHaveLength(1)
+    await u.sharing.undoUnfinished()
+    back.mockRestore()
+    await u.sharing.undoUnfinished()
+    await whole(u.dir, { ...held, 'device-keys.json': 'damaged' })
+  })
+
+  it('puts back, as the app starts, what one ended in the middle had moved (second review of #358)', async () => {
+    for (const upTo of [1, 2, 3]) {
+      const { t, held } = await shared()
+      const folder = await t.again.folder(new Date(NOW))
+      for (const store of [t.outbox, t.address, t.viewers].slice(0, upTo)) await store.setAside(folder)
+      const v = await setUp({ dir: t.dir, os: t.os })
+      await v.sharing.undoUnfinished()
+      await whole(t.dir, held)
+      v.r.enrolled = true
+      expect(await v.sharing.status()).toEqual({ step: 'ready', address: RELAY })
+    }
+  })
+
+  it('leaves the files of one that finished where they are, whatever is in the folder since', async () => {
+    const { u } = await afterReset()
+    await u.sharing.startAgain()
+    await rm(join(u.dir, FOLDER, 'device-keys.json'))
+    const v = await setUp({ dir: u.dir, os: u.os })
+    await v.sharing.undoUnfinished()
+    expect(await names(u.dir)).toEqual([FOLDER, MARK])
+  })
+
+  it('finishes where the key store goes out of reach once the first file has moved (second review of #358)', async () => {
+    const { u } = await afterReset()
+    const moved = u.viewers.setAside
+    u.viewers.setAside = async (folder) => {
+      await moved(folder)
+      u.os.s.reachable = false
+    }
+    expect(await u.sharing.startAgain()).toMatchObject({ ok: true })
+    expect(await names(join(u.dir, FOLDER))).toEqual([...FILES, 'README.txt'].sort())
+  })
+
+  it('keeps an earlier set of files when it is done twice in a day', async () => {
+    const { u, held } = await afterReset()
+    await u.sharing.startAgain()
+    await u.sharing.setRelay(RELAY)
+    const v = await setUp({ dir: u.dir, os: cipher({ key: 'newer|' }) })
+    expect(await v.sharing.startAgain()).toMatchObject({ ok: true })
+    expect(await readFile(join(v.dir, FOLDER, 'device-keys.json'), 'utf8')).toBe(held['device-keys.json'])
+    // Each start-again's files together, in a folder of their own (review of #358).
+    expect(await names(join(v.dir, `${FOLDER}-2`))).toEqual(['README.txt', 'device-keys.json', 'relay.json'])
+  })
+
+  it('says it only until the relay has taken this computer, though the folder stays (review of #358)', async () => {
+    const { u } = await afterReset()
+    await u.sharing.startAgain()
+    await u.sharing.setRelay(RELAY)
+    // Asked again, and after a restart, for as long as the relay does not know it.
+    const v = await setUp({ dir: u.dir, os: u.os })
+    expect(await v.sharing.status()).toMatchObject({ step: 'not-enrolled', startedAgain: true })
+    v.r.enrolled = true
+    expect(await v.sharing.status()).toEqual({ step: 'ready', address: RELAY })
+    // A relay that forgets it later is not put down to starting again.
+    v.r.enrolled = false
+    expect(await v.sharing.status()).toEqual({ step: 'not-enrolled', address: RELAY })
+    const w = await setUp({ dir: u.dir, os: u.os })
+    expect(await w.sharing.status()).toEqual({ step: 'not-enrolled', address: RELAY })
+    expect(await names(u.dir)).toContain(FOLDER)
+  })
+
+  it('is over once the relay takes the token, whether or not it answers what is asked next', async () => {
+    const { u } = await afterReset()
+    await u.sharing.startAgain()
+    await u.sharing.setRelay(RELAY)
+    expect(await names(u.dir)).toContain(MARK)
+    u.r.holds = null
+    expect(await u.sharing.enrol('a-token')).toMatchObject({ ok: true, status: { step: 'unreachable' } })
+    expect(await names(u.dir)).not.toContain(MARK)
+  })
+
+  it('does not say it started again of a computer that never did', async () => {
+    const t = await setUp()
+    expect(await t.sharing.status()).toEqual({ step: 'no-relay' })
+    expect(await t.sharing.setRelay(RELAY)).toEqual({ ok: true, status: { step: 'not-enrolled', address: RELAY } })
+  })
+
+  it('moves none of the other files on its own while it cannot be read', async () => {
+    const { t, held } = await shared()
+    const u = await setUp({ dir: t.dir, os: cipher({ reachable: false }) })
+    for (const store of [u.viewers, u.outbox, u.address]) {
+      await expect(store.setAside(join(u.dir, 'aside'))).rejects.toThrow(/could not be read just now/)
+    }
+    expect(await names(u.dir)).toEqual([...FILES].sort())
+    expect(await readFile(u.paths.viewers, 'utf8')).toBe(held['viewers.json'])
   })
 })
 
@@ -1818,7 +2130,7 @@ describe('the recovery card (KV-340)', () => {
         const u = await setUp({ dir: dirname(t.paths.relay) })
         expect(await u.sharing.card()).toMatchObject({
           step: 'cannot-ask',
-          words: expect.stringMatching(/will not open here.*not known here/),
+          words: expect.stringMatching(/will not open (here|any more)\..*not known here/),
         })
         expect(await u.sharing.relayToSend()).toBeNull()
         expect(u.r.asks).toEqual([])

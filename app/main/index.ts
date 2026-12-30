@@ -54,6 +54,7 @@ import { createOutboxStore } from "./outbox";
 import { createOutboxFiller, tellingOnChange } from "./outbox-fill";
 import { createOutboxSender, deletedThere, deliveryOf, onPhones } from "./outbox-send";
 import { createRelayAddressStore } from "./relay-address";
+import { createStartAgain } from "./set-aside";
 import { createAccessShownStore } from "./access-shown";
 import { type AskLimit, createAskLimit, OUTBOX_ASKS, PAGE_ASKS } from "./ask-limit";
 import { createRelayClient, createRelayTransport } from "./relay-client";
@@ -929,6 +930,12 @@ function registerIpc(
     "sharing:clearEnded",
     (event): Promise<ForgetResult> => sharing.clearEnded(confirmIn(event)),
   );
+  // KV-357. Where this computer's sharing keys will never open: confirmed too.
+  handle(
+    "sharing:startAgain",
+    // The list going tells the outbox itself (`tellingOnChange`), once its own file has gone.
+    (event): Promise<SetUpResult> => sharing.startAgain(confirmIn(event)),
+  );
   handle("sharing:closeDisagreed", (): Promise<void> => sharing.closeDisagreed());
 
   // KV-304. Whether a check-in reached each viewer it is sent to, for the line under it on
@@ -1147,6 +1154,8 @@ app.whenReady().then(async () => {
     keys: deviceKeys,
     viewers,
     relay: relayAddress,
+    outbox,
+    again: createStartAgain(userData),
     shown: createAccessShownStore(join(userData, "access-shown.json"), cipher),
     people: () => store.people(),
     sessions: (personId) => store.list(personId),
@@ -1154,6 +1163,9 @@ app.whenReady().then(async () => {
       createRelayClient(createRelayTransport({ address, signer, turn: () => limits[asker].turn() })),
   });
 
+  // KV-357. Before anything reads sharing's files: one ended in the middle of starting again has
+  // some of them set aside. Nearly always this reads one folder's names, and never throws.
+  await sharing.undoUnfinished();
   registerIpc(store, protection, keys, sharing, { changed, delivery, onPhones: reached, deleted });
   createWindow();
   started = true;

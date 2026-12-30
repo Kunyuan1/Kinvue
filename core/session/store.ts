@@ -1,6 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { constants } from 'node:fs'
-import { chmod, copyFile, mkdir, open, readdir, readFile, unlink, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, readdir, readFile, writeFile } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 import { failureTag } from '../capture/failure'
 import { asAskedNow } from './answers'
@@ -31,7 +30,14 @@ import {
   type Person,
   type PersonTombstone,
 } from './people'
-import { keepToOwnUser, OWN_USER_ONLY, replaceFile, setMode } from './replace'
+import {
+  keepToOwnUser,
+  localDay,
+  MAX_ASIDE_NAMES,
+  moveAside,
+  OWN_USER_ONLY,
+  replaceFile,
+} from './replace'
 import type { SessionRecord, Tombstone } from './types'
 
 /**
@@ -836,62 +842,21 @@ async function atRest(path: string): Promise<AtRest> {
   return nothing && none((parsed as { sessions?: unknown }).sessions) ? 'nothing' : 'plain'
 }
 
-/** How many same-day names to try before giving up with a sentence rather than hanging. */
-const MAX_ASIDE_NAMES = 100
-
-/** The local calendar day, as the person pressing the button would name it (KV-98 review). */
-function localDay(now: Date): string {
-  const pad = (n: number): string => String(n).padStart(2, '0')
-  return `${String(now.getFullYear())}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`
-}
-
 /**
  * Sets an unreadable history aside beside itself, named for the day, and
- * returns where it went. Two bad files in one day get `-2`, `-3`.
- *
- * **Exclusive, not check-then-act.** `rename` silently replaces whatever is at
- * its destination, so a name that was free when checked could be taken by the
- * time the rename ran, and an earlier set-aside file would be gone. Instead the
- * bytes are copied with `COPYFILE_EXCL`, which fails rather than overwrite, and
- * only then is the original removed. If the removal fails the history is still
- * unreadable and a copy exists beside it — nothing is lost, and the next press
- * sets it aside under the next name.
- *
- * **The copy is flushed to the disk before the original is removed** (review
- * of #247), for the reason `replaceFile` flushes: a removal can reach the disk
- * before the copy's bytes do, and a power cut between the two would leave the
- * only copy of that history empty. A flush that fails removes nothing.
+ * returns where it went. Two bad files in one day get `-2`, `-3`. How it is moved
+ * without losing it, or another set aside before it, is `moveAside`'s.
  */
 async function setAside(path: string, now: Date): Promise<string> {
-  const base = `${path}.unreadable-${localDay(now)}`
-  for (let n = 1; n <= MAX_ASIDE_NAMES; n++) {
-    const candidate = n === 1 ? base : `${base}-${String(n)}`
-    try {
-      await copyFile(path, candidate, constants.COPYFILE_EXCL)
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code === 'EEXIST') continue
-      throw err
-    }
-    // 'r+': Windows flushes only a file opened for writing.
-    const copy = await open(candidate, 'r+')
-    try {
-      // A copy takes the original's mode, which a build before KV-257 left as the
-      // umask made it. This one is the whole history, kept for someone to look at.
-      // Where the file system keeps modes (review of #258): one that keeps none must not
-      // stop a history being set aside, which would leave a copy for each press.
-      await setMode(copy, OWN_USER_ONLY)
-      await copy.sync()
-    } finally {
-      await copy.close()
-    }
-    await unlink(path)
-    await explainSetAside(path)
-    return candidate
+  const kept = await moveAside(path, `${path}.unreadable-${localDay(now)}`)
+  if (kept === null) {
+    throw new Error(
+      `The check-in history at ${path} could not be set aside: ${String(MAX_ASIDE_NAMES)} ` +
+        'files for today already exist beside it. Nothing has been changed.',
+    )
   }
-  throw new Error(
-    `The check-in history at ${path} could not be set aside: ${String(MAX_ASIDE_NAMES)} ` +
-      'files for today already exist beside it. Nothing has been changed.',
-  )
+  await explainSetAside(path)
+  return kept
 }
 
 /**

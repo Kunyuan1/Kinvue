@@ -1,4 +1,5 @@
-import { chmod, link, open, rename, rm, unlink } from 'node:fs/promises'
+import { constants } from 'node:fs'
+import { chmod, copyFile, link, open, rename, rm, unlink } from 'node:fs/promises'
 import { dirname } from 'node:path'
 
 /**
@@ -97,6 +98,59 @@ export async function writeOnce(path: string, text: string, mode: number): Promi
   } finally {
     await named.close()
   }
+}
+
+/** The local calendar day, as the person pressing the button would name it (KV-98 review). */
+export function localDay(now: Date): string {
+  const pad = (n: number): string => String(n).padStart(2, '0')
+  return `${String(now.getFullYear())}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`
+}
+
+/** How many same-day names to try before giving up rather than hanging. */
+export const MAX_ASIDE_NAMES = 100
+
+/**
+ * Moves the file at `path` to `base`, or to `base-2`, `base-3` where that is taken, and
+ * returns where it went: null when `MAX_ASIDE_NAMES` are taken, and nothing has moved then.
+ *
+ * **Exclusive, not check-then-act.** `rename` silently replaces whatever is at
+ * its destination, so a name that was free when checked could be taken by the
+ * time the rename ran, and an earlier set-aside file would be gone. Instead the
+ * bytes are copied with `COPYFILE_EXCL`, which fails rather than overwrite, and
+ * only then is the original removed. If the removal fails the file is still
+ * there and a copy exists beside it — nothing is lost, and the next try
+ * sets it aside under the next name.
+ *
+ * **The copy is flushed to the disk before the original is removed** (review
+ * of #247), for the reason `replaceFile` flushes: a removal can reach the disk
+ * before the copy's bytes do, and a power cut between the two would leave the
+ * only copy of that file empty. A flush that fails removes nothing.
+ */
+export async function moveAside(path: string, base: string): Promise<string | null> {
+  for (let n = 1; n <= MAX_ASIDE_NAMES; n++) {
+    const candidate = n === 1 ? base : `${base}-${String(n)}`
+    try {
+      await copyFile(path, candidate, constants.COPYFILE_EXCL)
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'EEXIST') continue
+      throw err
+    }
+    // 'r+': Windows flushes only a file opened for writing.
+    const copy = await open(candidate, 'r+')
+    try {
+      // A copy takes the original's mode, which a build before KV-257 left as the
+      // umask made it. This one is the whole file, kept for someone to look at.
+      // Where the file system keeps modes (review of #258): one that keeps none must not
+      // stop a file being set aside, which would leave a copy for each press.
+      await setMode(copy, OWN_USER_ONLY)
+      await copy.sync()
+    } finally {
+      await copy.close()
+    }
+    await unlink(path)
+    return candidate
+  }
+  return null
 }
 
 /**

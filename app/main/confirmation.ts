@@ -19,7 +19,8 @@
  * **The recovery card is asked too** (KV-340): a page that could replace one, or cancel one in
  * use, on its own could make the card in the person's hand void. **So is clearing the list** of
  * who had access once one has ended sharing (KV-342): it is the only record of whose phones may
- * still hold check-ins. Using a card is confirmed in the window it is typed into instead, which
+ * still hold check-ins. **So is starting sharing again** (KV-357), which sets that record and
+ * the keys aside. Using a card is confirmed in the window it is typed into instead, which
  * is main's own.
  *
  * **Refusing is the default.** The dialog can open while the person is typing on the page;
@@ -71,6 +72,11 @@ export type Confirmation =
    * ended every share (KV-342). `viewers`, their names, from main's own list.
    */
   | { kind: 'clear'; viewers: string[]; address: string }
+  /**
+   * Sharing about to start again where the device's keys will never open (KV-357). `viewers`
+   * and `address`, who was on the list and the relay, where those still open.
+   */
+  | { kind: 'start-again'; viewers: string[]; address: string | null }
   /**
    * A recovery card about to be made (KV-340), for the relay at `address`. `replacing`: there is
    * one already, which stops working.
@@ -261,6 +267,26 @@ export function confirmationDialog(asked: Confirmation): ConfirmationDialog {
           ['Clear the list', 'yes'],
         ],
       )
+    case 'start-again': {
+      const at = asked.address === null ? '' : ` at ${asked.address}`
+      return dialog(
+        'Start sharing again from the beginning?',
+        "This computer's sharing keys will not open. They, the list of who has access, the " +
+          "relay's address and what was waiting to be sent are set aside on this computer, not " +
+          'deleted, and Kinvue does not read them again.\n\n' +
+          (asked.viewers.length === 0 ? '' : `On the list now: ${namesIn(asked.viewers)}.\n\n`) +
+          'This does not end sharing with anyone. The phones that have access keep the ' +
+          'check-ins on them, and can still collect any waiting at the relay, until a recovery ' +
+          'card ends that.\n\n' +
+          `To share again, each phone is paired again. The relay${at} takes this computer only ` +
+          'after a recovery card has ended the sharing from before, or once whoever runs it ' +
+          'starts it afresh. The check-ins on this computer are not changed.',
+        [
+          ['No, leave it as it is', 'no'],
+          ['Start again', 'yes'],
+        ],
+      )
+    }
     case 'card':
       return dialog(
         asked.replacing ? 'Make a new recovery card, in place of the one there is?' : 'Make a recovery card?',
@@ -319,6 +345,7 @@ const WHAT: Record<Confirmation['kind'], string> = {
   removal: 'Nobody was removed',
   forget: 'Nobody was taken off the list',
   clear: 'The list was not cleared',
+  'start-again': 'Nothing was set aside',
   card: 'No card was made',
   'card-cancel': 'Nothing was cancelled, so sharing still ends',
   key: 'The key was not kept',
