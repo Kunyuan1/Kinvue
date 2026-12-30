@@ -419,7 +419,11 @@ relay/                   `@kinvue/relay`: the household's relay (KV-39), on Node
                          viewers through it (#40), and posts each viewer's sealed
                          check-ins to it (#41).
   main.ts                `npm run relay`: its configuration, its lock, the device's
-                         one-time token at start, and its log on standard output
+                         one-time token at start, its log on standard output, and
+                         the backup commands
+  backup.ts              encrypted backups of its file, made beside a running relay and
+                         opened only with a key kept elsewhere; the newest one restored,
+                         never over a file that is there (KV-359)
   server.ts              the routes: envelopes in from the check-in device, out to the
                          viewer they were sealed to; acknowledgements; when each viewer
                          fetched; a viewer told they are one; a viewer's sharing ended.
@@ -662,6 +666,7 @@ KINVUE_RELAY_DATA=/var/lib/kinvue/relay.json node main.js start
 | `KINVUE_RELAY_HOST` | `127.0.0.1` | Where it listens. Anything but this machine needs a certificate, or it refuses to start. |
 | `KINVUE_RELAY_PORT` | `8787` | Its port. |
 | `KINVUE_RELAY_TLS_CERT`, `KINVUE_RELAY_TLS_KEY` | — | Its certificate and key, PEM. Both or neither. Without them it serves plain HTTP on loopback, for a reverse proxy in front of it to serve HTTPS. |
+| `KINVUE_RELAY_BACKUP_DIR`, `KINVUE_RELAY_BACKUP_KEY` | — | The folder its backups go in, and the file this server keeps its half of their key in. Both absolute. For the backup commands below, and not for running it. |
 | `KINVUE_RELAY_TRUSTED_PROXY` | — | The reverse proxy's IP address, as the relay sees it connect: `127.0.0.1` for one on this machine. Set, failed attempts arriving through it are counted by the address it forwards; unset, they are all counted as the proxy, one limit for everyone (KV-268). An address, not a name. The proxy must write `X-Forwarded-For` itself — in nginx, `proxy_set_header X-Forwarded-For $remote_addr;` — or a stranger chooses the address they are counted as. |
 
 - **The check-in device's one-time token** is issued once the relay is listening, while
@@ -718,15 +723,85 @@ KINVUE_RELAY_DATA=/var/lib/kinvue/relay.json node main.js start
   failures: a request it refused, or one cut off before it was whole — a phone leaving
   Wi-Fi mid-upload — says nothing here. A pipe closed behind either stream loses its lines
   and does not stop the relay.
-- **Running it for real is #46's**: backups, monitoring, a breach plan, and an owner. The
+- **Running it for real is #46's**: monitoring, a breach plan, and an owner. The
   household runs it for itself, and ideally not on a viewer's machine (KV-35). The threat
   model was revisited against the relay as built (KV-233), and its rows T17 to T21 say
   what that puts on #46: the token's file on Windows, where a mode protects nothing;
-  encrypted backups, and restoring only the newest; how long the log is kept, since it
-  shows when check-ins arrive; and, behind a reverse proxy, setting
+  encrypted backups, and restoring only the newest (built, below: KV-359); how long the log
+  is kept, since it shows when check-ins arrive; and, behind a reverse proxy, setting
   `KINVUE_RELAY_TRUSTED_PROXY`, without which a stranger's failures close pairing to
   everyone, and having the proxy write `X-Forwarded-For` itself, without which a stranger
   chooses the address they are counted as (KV-268; `ARCHITECTURE.md`, *Threat model*).
+
+#### Backing the relay up (KV-359)
+
+The relay's file is the only record that phones and the check-in computer are paired. Without
+it, everyone is paired again. Every command here is run as the relay's own user, with
+`KINVUE_RELAY_DATA` and the two backup variables set.
+
+**Once, make the key:**
+
+```bash
+node main.js backup-key
+```
+
+It prints a **restore key**, once. Keep that somewhere other than the server, such as a password
+manager or on paper: without it no backup opens. The server keeps the other half, which makes
+backups and cannot open one. It also puts a file, `kinvue-relay-backups.txt`, in the folder for
+backups, so have that folder's disk mounted. No backup is made where that file is not, since the
+disk is then most likely not mounted. If you move to another folder, copy that file there. The
+command says so if the backups go on the same disk as the server's half of the key.
+
+**Then every day, from cron or a timer:**
+
+```bash
+node main.js backup
+```
+
+It is safe beside a running relay. Each backup is encrypted and has its date in its name. Once one
+is made, the command removes those older than a week, but always leaves the newest three. Give
+each relay a folder of its own. It exits with an error, and removes nothing, if it could not make
+one; and with an error, with the backup made, if one in the folder is dated later, which means
+that the clock is or was wrong. So have the timer tell somebody.
+
+- **Keep copies off the server**, on another machine or disk. A backup on the disk that fails is
+  no backup. Copy the folder after each backup.
+- **Delete those copies after a week too.** A backup keeps what the relay has since let go of,
+  such as when check-ins arrived, and an old one is the wrong one to restore.
+- **Try one now and then**, on any computer with Node and a copy: `node main.js restore --check`
+  asks for the restore key, says what the backup is, and restores nothing.
+
+**To restore**, with the relay stopped:
+
+```bash
+node main.js restore
+```
+
+- **Only if the relay's file is gone or will not open.** A file that opens is newer than any
+  backup. The command never writes over one: move a damaged file away, and keep it.
+- **It takes the newest backup it finds**, and says how old it is. Name a file to restore a copy
+  from somewhere else.
+- **It stops if that may not be the newest**, named or not, and says why: a newer one is there, or
+  one that may be newer is damaged, was made with another key, or is dated in the future. A relay
+  restored from an older one has forgotten more of who was removed. If a date is wrong, check this
+  machine's clock first. `--not-newest` restores it all the same.
+- **If a recovery card was in use when it was made**, it stops and asks. A relay started on that
+  file ends sharing for everyone once the card's 72 hours are over, even if the card was called
+  off since. Ask at the check-in computer, or whoever has the card. Then add
+  `--card-was-called-off`, or `--card-still-in-use` if it was not or that computer is gone. If you
+  cannot find out and the 72 hours are not over, add `--card-still-in-use` and open Kinvue at the
+  check-in computer before they are: it calls the card off again if it was.
+- **Then start the relay, and open Kinvue at the check-in computer.** It tells the relay again who
+  was approved and removed since, and which card is good, and sends again what phones had not
+  collected. Do it soon: until then, someone removed since the backup can fetch what was waiting
+  for them, and a card called off since can be used again.
+- **On a new server, make its half of the key again** from the restore key you have, so that there
+  is still only one to keep: `node main.js backup-key --from-restore-key`. Then set up the timer.
+  If someone may have read the old server's files, make a new key instead, with `backup-key`, and
+  keep the old restore key for the older backups.
+- **What does not come back:** when each phone fetched, since the backup. And someone both
+  approved and removed since is unknown to the relay, so their phone is not told that sharing
+  ended.
 
 What it keeps, and for how long, is fixed in code — in `core/sync/protocol.ts`, where both
 ends of the protocol read it, or in `relay/server.ts` for what only the relay enforces:
@@ -746,6 +821,7 @@ ends of the protocol read it, or in `relay/server.ts` for what only the relay en
 | `MAX_FAILED_ATTEMPTS` in `ATTEMPT_WINDOW_MS` | `relay/server.ts` | 10 failures in 10 min from one address at the open routes (the device's token; joining a pairing, and revealing in one), then refused until the window passes. Behind a reverse proxy that is one limit for everyone, unless `KINVUE_RELAY_TRUSTED_PROXY` names it |
 | `MAX_ADDRESSES_COUNTED` | `relay/server.ts` | 10000 addresses the attempt ledger counts apart, an IPv6 address by its /64. Past it, a new address is counted with every other new one, as one: bounded memory, fail-closed |
 | `MAX_CONNECTIONS` | `relay/server.ts` | 64 open at once |
+| `KEEP_BACKUPS_MS` · `KEEP_AT_LEAST` | `relay/backup.ts` | 7 days — how long the relay's own backups are kept, once newer ones are made · 3 — how many of the newest are kept whatever their age (KV-359) |
 | `EXPIRE_EVERY_MS` | `relay/server.ts` | 1 hour — how often retention runs |
 | `RETRY_FIRST_MS` · `RETRY_MOST_MS` · `ASK_AGAIN_MS` | `app/main/outbox-send.ts` | The check-in device's side (KV-304): 30 s, doubling to 15 min, between tries while the relay does not answer · 5 min between asking what each phone has, while one has not collected something |
 

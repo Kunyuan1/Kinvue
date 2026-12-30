@@ -732,6 +732,11 @@ async function load(path: string): Promise<RelayState> {
     if ((err as NodeJS.ErrnoException).code === 'ENOENT') return empty()
     throw err
   }
+  return stateIn(text)
+}
+
+/** The state a relay's file holds. Throws for one this relay does not read. */
+function stateIn(text: string): RelayState {
   let parsed: unknown
   try {
     parsed = JSON.parse(text)
@@ -753,6 +758,46 @@ async function load(path: string): Promise<RelayState> {
   const problem = problemWith(parsed)
   if (problem !== null) throw new UnreadableRelayFileError(`The relay file: ${problem}.`)
   return parsed as RelayState
+}
+
+/** What a backup's maker and whoever restores one are told of a relay's file (KV-359). */
+export interface RelayFileSummary {
+  /** Whether a check-in device is enrolled. */
+  enrolled: boolean
+  viewers: number
+  /** When a recovery card was used that has not ended every share yet, or null. */
+  cardUsedAt: number | null
+}
+
+/** What `text`, a relay's file, holds. Throws, as a relay started on it would. */
+export function relayFileSummary(text: string): RelayFileSummary {
+  const { device, viewers, card } = stateIn(text)
+  return {
+    enrolled: device !== null,
+    viewers: Object.keys(viewers).length,
+    // With no device it has ended them already.
+    cardUsedAt: device === null ? null : (card?.use?.at ?? null),
+  }
+}
+
+/**
+ * `text`, a relay's file, with its recovery card as if it had not been used, for one restored
+ * from a backup made while it was, and called off since (KV-359).
+ *
+ * The card stays good, where a cancel at the relay takes it away, and on purpose (review of #360):
+ *
+ * - **It cannot be made void here.** That takes the check-in device's signature, which phones ask
+ *   for before they stop warning that sharing will end (KV-336). The device gives it as it takes
+ *   the card away again (KV-352), and gives none to a relay that has no such card.
+ * - **Taken away on a wrong answer, it could not be put right** where the check-in device is lost,
+ *   which is what the card is for: nothing else can end sharing then. Left good, it is used again.
+ * - **What that costs:** whoever has a card called off since can use it until the device is next
+ *   opened. That starts 72 hours over, and the device calls it off then too.
+ */
+export function withCardUnused(text: string): string {
+  const state = stateIn(text)
+  const card = state.card === null ? null : { ...state.card, use: null }
+  return JSON.stringify({ ...state, card }, null, 2)
 }
 
 /** The check-in device's two keys, or null before one is enrolled. */
