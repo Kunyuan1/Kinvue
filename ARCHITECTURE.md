@@ -2451,8 +2451,9 @@ bug. It would look like a forgery, or teach people that a failed check is normal
     and still unreadable, or not one this app wrote. New keys are a new device, which the
     relay does not know and every viewer must approve again; that is the person's to choose
     (*Starting sharing again*, KV-357), not something a store does on its own. A locked one is
-    read again each time it is asked for, since reading replaces nothing; on macOS, where a dismissed Keychain
-    prompt fails like a foreign key, a file that will not open is read as locked too.
+    read again each time it is asked for, since reading replaces nothing; on macOS, where a
+    dismissed Keychain prompt fails like a foreign key, a file that will not open is read as
+    locked too.
   - **Not reachable from the page**: no IPC handler gives them, and lint already keeps the
     renderer and the preload from importing anything in `app/main`. The relay client
     signs through the store's `signer` (KV-282) and keeps no copy. `sharing.ts` makes
@@ -2695,14 +2696,21 @@ answer carries a viewer's key.
   - **All four files go, and none is deleted**: the outbox, the relay's address, the list, then
     the keys, moved as a history is (`moveAside`, KV-98). Each belongs to the device those keys
     made it, and a list left behind would name viewers this computer can neither send to nor
-    end. The keys go last, so one stopped part way is still offered and finishes what was left.
-    The list goes just before them, so that one stopped earlier can still name whose phones
-    those are. And the outbox goes before the list, since the list changing has the outbox
-    filled for whoever is on it: for nobody, which would empty one still here (review of #358).
+    end. The keys go last: until they go, this computer is one whose keys are lost, and
+    starting again is offered. The outbox goes before the list, since the list changing has the
+    outbox filled for whoever is on it: for nobody, which would empty one still here (review of
+    #358).
+  - **All four or none** (second review of #358). One that stops part way has every file put
+    back at once, and one ended in the middle, as by a power cut, as the app next starts, before
+    anything reads them: the folder holds a file, `unfinished`, from before the first goes until
+    after the last has. Finishing what was left was tried first, and every reader of half the
+    files had to be right about it: keys that open after all had no relay's address, and the
+    outbox was begun again from the list. An outbox begun again meanwhile gives way to the one
+    put back, since with the keys lost nothing in it was sent. While a file cannot be put back,
+    neither starting again nor keeping a relay's address goes ahead, and the screen says so.
   - **In one folder for each time**, `sharing-set-aside-<day>`, with `-2` for a second the same
     day (review of #358), so that a key put back later is found with the list and the outbox it
-    goes with. One stopped part way that day is gone on with in the same folder, which has no
-    keys in it yet.
+    goes with.
   - **The address goes too**, though it is the household's and not the device's (review of #358).
     Under a lost key it does not open either, so it could be kept only where the keys' file
     alone is damaged. And new keys are made as an address is first kept (KV-280), so one already
@@ -2716,7 +2724,8 @@ answer carries a viewer's key.
     token until the relay has this computer enrolled; it does not say that nobody else can see
     the check-ins. A file of its own says that this is under way (`sharing-started-again`), and
     goes once the relay has: the folder stays for good, and a relay that forgot this computer
-    long after would be put down to it (review of #358).
+    long after would be put down to it (review of #358). It is not in the folder, since what it
+    says of the phones from before is as true once somebody has deleted that.
   - **Confirmed in main's dialog**, as clearing the list is (KV-342): once the list has gone,
     this computer cannot say whose phones those are. It names them where only the keys are damaged.
   - **Not covered:** macOS, where a lost key looks like a dismissed prompt and reads as `locked`;

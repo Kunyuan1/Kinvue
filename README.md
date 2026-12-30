@@ -239,7 +239,8 @@ app/                     the desktop app (its package is still named `kinvue`, b
                          taken away, the one made last given back; no Electron
                          (KV-352)
     set-aside.ts         sharing's files moved into a folder of their own, never deleted,
-                         to start sharing again where the device's keys will never open;
+                         to start sharing again where the device's keys will never open,
+                         and put back where that stops part way;
                          and whether that is still being got over; no Electron (KV-357,
                          #40)
     device-keys.ts       the check-in device's own keys: made when asked, sealed under
@@ -1087,7 +1088,8 @@ them checkable:
   computer, nothing is sent from it and nobody can be removed at it. Sharing says so, and offers
   to *start again*: once confirmed in a window of main's own, the keys, the list of who has
   access, the relay's address and the outbox are set aside, never deleted, in a folder beside
-  the history, `sharing-set-aside-<date>`, and sharing is set up from the beginning.
+  the history, `sharing-set-aside-<date>`, and sharing is set up from the beginning. If they
+  cannot all be moved, they are all put back.
   **It ends nobody's sharing.** Phones from before keep the check-ins on them, and can collect
   what still waits at the relay, until the recovery card ends that; it can be used at this same
   computer. The relay has one check-in computer, so it gives this one no token until the card's

@@ -5,7 +5,7 @@ import { isObject } from '@kinvue/core/sync/protocol'
 import type { TrustCipher } from './cipher'
 import { oneAtATime } from './one-at-a-time'
 import { addressProblem } from './relay-client'
-import { setAsideBy } from './set-aside'
+import { putBackBy, setAsideBy } from './set-aside'
 
 /**
  * Where the household's relay is (KV-290): the one address the check-in device signs its
@@ -53,6 +53,8 @@ export interface RelayAddressStore {
    * Throws while it is out of reach.
    */
   setAside(folder: string): Promise<void>
+  /** Puts back what `setAside` moved into `folder`, where starting again stopped part way. */
+  putBack(folder: string): Promise<void>
 }
 
 const FILE_VERSION = 1
@@ -144,6 +146,7 @@ export function createRelayAddressStore(path: string, cipher: TrustCipher): Rela
       exclusive(() =>
         setAsideBy({ path, load, reset: () => (found = 'unread'), locked: refusal('locked') }, folder),
       ),
+    putBack: (folder) => exclusive(() => putBackBy({ path, reset: () => (found = 'unread') }, folder)),
 
     set: (typed) =>
       exclusive(async () => {

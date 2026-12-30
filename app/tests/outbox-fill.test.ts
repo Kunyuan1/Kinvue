@@ -385,6 +385,7 @@ describe('tellingOnChange: the outbox hears of every change to who is sent to', 
     load: vi.fn(),
     status: vi.fn(),
     setAside: vi.fn(() => Promise.resolve()),
+    putBack: vi.fn(() => Promise.resolve()),
     list: vi.fn(),
     pending: vi.fn(),
     add: vi.fn(() => Promise.resolve({ ok: false, declined: true } as const)),
@@ -416,7 +417,7 @@ describe('tellingOnChange: the outbox hears of every change to who is sent to', 
     // Every method `createViewerStore` returns, each said to change who is sent to or what
     // they get, or not. A method added later — a pain-note toggle, say — is in neither list,
     // and fails here until someone decides whether the outbox must hear of it.
-    const CHANGES = ['confirm', 'end', 'forget', 'clear', 'setAside']
+    const CHANGES = ['confirm', 'end', 'forget', 'clear', 'setAside', 'putBack']
     const NOT = ['load', 'status', 'list', 'pending', 'add', 'drop', 'removed', 'endedAtRelay', 'disagreed', 'cards']
     const dir = await mkdtemp(join(tmpdir(), 'kinvue-outbox-fill-'))
     dirs.push(dir)
@@ -435,6 +436,16 @@ describe('tellingOnChange: the outbox hears of every change to who is sent to', 
     )
     await told.drop('share-1')
     expect(changed).not.toHaveBeenCalled()
+  })
+})
+
+describe('main puts back what a start-again left part way, as it starts (second review of #358)', () => {
+  it('before the page can ask anything, and before the outbox is first filled', () => {
+    const text = readFileSync(join(__dirname, '../main/index.ts'), 'utf8')
+    const at = text.indexOf('  await sharing.undoUnfinished();\n')
+    expect(at).toBeGreaterThan(text.indexOf('const sharing = createSharing('))
+    expect(text.indexOf('  registerIpc(store,')).toBeGreaterThan(at)
+    expect(text.indexOf('  changed();\n')).toBeGreaterThan(at)
   })
 })
 

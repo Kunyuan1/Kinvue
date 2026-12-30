@@ -3,7 +3,7 @@ import { mkdir, readFile, unlink } from 'node:fs/promises'
 import { dirname } from 'node:path'
 import { keepToOwnUser, OWN_USER_ONLY, writeOnce } from '@kinvue/core/session/replace'
 import type { TrustCipher } from './cipher'
-import { setAsideBy } from './set-aside'
+import { putBackBy, setAsideBy } from './set-aside'
 import {
   type DeviceSealer,
   type DeviceSecrets,
@@ -117,10 +117,14 @@ export interface DeviceKeyStore {
   /** Reads a `lost` file again, and says where it stands now. Any other is as `load` says. */
   recheck(): Promise<DeviceKeysStatus>
   /**
-   * Moves a `lost` file into `folder`, so that new keys can be made (KV-357). Refused in words
-   * for any other: nothing else moves keys that may open.
+   * Moves a file last read as `lost` into `folder`, so that new keys can be made (KV-357).
+   * Refused in words for any other: nothing else moves keys that may open. Not asked again of
+   * the key store, which the caller did before the first of the files went (second review of
+   * #358): one briefly out of reach now makes the file no less lost.
    */
   setAside(folder: string): Promise<void>
+  /** Puts back what `setAside` moved into `folder`, where starting again stopped part way. */
+  putBack(folder: string): Promise<void>
 }
 
 const FILE_VERSION = 1
@@ -415,9 +419,12 @@ export function createDeviceKeyStore(path: string, cipher: TrustCipher): DeviceK
 
     setAside: (folder) =>
       exclusive(async () => {
-        if ((await load()) !== 'lost') throw new Error(NOT_LOST)
+        await load()
+        if (found !== 'lost' || !cipher.holdsKey) throw new Error(NOT_LOST)
         const reset = (): unknown => (found = 'unread')
         await setAsideBy({ path, load, reset, locked: refusal('locked') }, folder)
       }),
+
+    putBack: (folder) => exclusive(() => putBackBy({ path, reset: () => (found = 'unread') }, folder)),
   }
 }

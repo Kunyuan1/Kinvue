@@ -14,7 +14,7 @@ import { isKey, isObject, type Keys } from '@kinvue/core/sync/protocol'
 import type { RelayNote } from '../shared/sharing'
 import type { TrustCipher } from './cipher'
 import { oneAtATime } from './one-at-a-time'
-import { setAsideBy } from './set-aside'
+import { putBackBy, setAsideBy } from './set-aside'
 
 /**
  * The check-in device's record of who has access (KV-286): each viewer the person
@@ -231,6 +231,8 @@ export interface ViewerStore {
    * Throws while it is out of reach.
    */
   setAside(folder: string): Promise<void>
+  /** Puts back what `setAside` moved into `folder`, where starting again stopped part way. */
+  putBack(folder: string): Promise<void>
   /**
    * Copies of the confirmed viewers, oldest first: who has access. Null while the list cannot be told:
    * unread, locked or unreadable. Never an empty list then, which would say nobody has
@@ -715,6 +717,7 @@ export function createViewerStore(
       exclusive(() =>
         setAsideBy({ path, load, reset: () => (found = 'unread'), locked: refusal('locked') }, folder),
       ),
+    putBack: (folder) => exclusive(() => putBackBy({ path, reset: () => (found = 'unread') }, folder)),
     list: where(true),
     pending: where(false),
     removed: () => held()?.removed.map((r) => ({ ...r })) ?? null,

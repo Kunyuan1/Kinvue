@@ -1163,6 +1163,9 @@ app.whenReady().then(async () => {
       createRelayClient(createRelayTransport({ address, signer, turn: () => limits[asker].turn() })),
   });
 
+  // KV-357. Before anything reads sharing's files: one ended in the middle of starting again has
+  // some of them set aside. Nearly always this reads one folder's names, and never throws.
+  await sharing.undoUnfinished();
   registerIpc(store, protection, keys, sharing, { changed, delivery, onPhones: reached, deleted });
   createWindow();
   started = true;

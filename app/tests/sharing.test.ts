@@ -1,3 +1,4 @@
+import { writeFileSync } from 'node:fs'
 import { generateKeyPairSync, sign } from 'node:crypto'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
@@ -328,7 +329,7 @@ async function setUp(
     clearEnded: (c: Confirm = confirm) => made.clearEnded(c),
     startAgain: (c: Confirm = confirm) => made.startAgain(c),
   }
-  return { window, sharing, keys, viewers, address, outbox, dir, r, p, paths, os, counted, asked, answer, clock }
+  return { window, sharing, keys, viewers, address, outbox, again, dir, r, p, paths, os, counted, asked, answer, clock }
 }
 afterEach(async () => {
   // In the list's own queue: done once every write before it is.
@@ -841,7 +842,9 @@ describe('starting again, where the keys will never open (KV-357)', () => {
   async function shared() {
     const t = await enrolled()
     await t.viewers.add({ personId: PERSON, viewer: phone(2), name: 'Ana', painNote: false }, YES)
-    await t.outbox.give({ shareId: 'a-share', key: phone(2).key }, [{ id: 'a-check-in', message: 'a message' }])
+    const [ana] = t.viewers.pending()!
+    await t.viewers.confirm(ana!.shareId)
+    await t.outbox.give({ shareId: ana!.shareId, key: phone(2).key }, [{ id: 'a-check-in', message: 'a message' }])
     const held = Object.fromEntries(
       await Promise.all(FILES.map(async (f) => [f, await readFile(join(t.dir, f), 'utf8')] as const)),
     )
@@ -950,23 +953,6 @@ describe('starting again, where the keys will never open (KV-357)', () => {
     expect(await names(v.dir)).toEqual([...FILES].sort())
   })
 
-  it('is offered still when it stopped part way, and finishes what was left', async () => {
-    vi.spyOn(console, 'error').mockImplementation(() => undefined)
-    const { u, held } = await afterReset()
-    const stopped = vi.spyOn(u.address, 'setAside').mockRejectedValueOnce(new Error('disk'))
-    expect(await u.sharing.startAgain()).toEqual({ ok: false, words: expect.stringMatching(/Not every file.*Nothing was deleted/) })
-    expect(await u.sharing.status()).toMatchObject({ startAgain: true })
-    expect(await readFile(u.paths.keys, 'utf8')).toBe(held['device-keys.json'])
-    // And after a restart, from what is on the disk.
-    const v = await setUp({ dir: u.dir, os: u.os })
-    expect(await v.sharing.status()).toMatchObject({ startAgain: true })
-    expect(await v.sharing.startAgain()).toMatchObject({ ok: true })
-    // All in the one folder, though it took two goes (review of #358).
-    expect(await names(v.dir)).toEqual([FOLDER, MARK])
-    for (const f of FILES) expect(await readFile(join(v.dir, FOLDER, f), 'utf8')).toBe(held[f])
-    expect(stopped).toHaveBeenCalledTimes(1)
-  })
-
   // POSIX only: Windows keeps no such mode.
   it.skipIf(process.platform === 'win32')('makes the folder its own user’s (KV-257)', async () => {
     const { u } = await afterReset()
@@ -981,29 +967,112 @@ describe('starting again, where the keys will never open (KV-357)', () => {
     return { u: await setUp({ dir: t.dir, os: t.os }), held }
   }
 
-  it.each(['outbox', 'address', 'viewers', 'keys'] as const)(
-    'names whose phones they are again, and loses no stream, when the %s could not be moved (review of #358)',
+  /** Every file where it was, as it was, and nothing else there. */
+  const whole = async (dir: string, held: Record<string, string>): Promise<void> => {
+    expect(await names(dir)).toEqual([...FILES].sort())
+    for (const f of FILES) expect(await readFile(join(dir, f), 'utf8')).toBe(held[f])
+  }
+
+  it.each(['outbox', 'address', 'viewers', 'keys', 'finished'] as const)(
+    'puts every file back when it stops part way, at the %s, and can be done again (second review of #358)',
     async (which) => {
       vi.spyOn(console, 'error').mockImplementation(() => undefined)
-      const { u } = await keysDamaged()
+      const { u, held } = await keysDamaged()
       // As main joins them: the list changed has the outbox filled for whoever is on it.
-      const moved = u.viewers.setAside
-      let filled: unknown = null
-      u.viewers.setAside = async (folder) => {
-        await moved(folder)
-        filled = await fillOnce({ viewers: u.viewers, outbox: u.outbox, sessions: () => Promise.resolve([]), deleted: () => Promise.resolve([]), failed: (e) => expect(e).toBeNull() })
+      const failed = vi.fn()
+      const steps = {
+        viewers: u.viewers,
+        outbox: u.outbox,
+        // The check-in waiting is in the history still, so no fill has cause to take it out.
+        sessions: () => Promise.resolve([{ ...session({ id: 'a-check-in' }), personId: PERSON }]),
+        deleted: () => Promise.resolve([]),
+        failed,
       }
-      vi.spyOn(u[which], 'setAside').mockRejectedValueOnce(new Error('disk'))
-      expect(await u.sharing.startAgain()).toMatchObject({ ok: false })
-      const stream = join(which === 'outbox' ? u.dir : join(u.dir, FOLDER), 'outbox.json')
-      expect(u.os.open((JSON.parse(await readFile(stream, 'utf8')) as { sealed: string }).sealed)).toContain('a message')
-      expect(filled !== null).toBe(which === 'keys')
+      for (const change of ['setAside', 'putBack'] as const) {
+        const made = u.viewers[change]
+        u.viewers[change] = async (folder) => {
+          // One started by the list going may still be to come when the files are put back.
+          if (change === 'putBack') await fillOnce(steps)
+          await made(folder)
+          await fillOnce(steps)
+        }
+      }
+      if (which === 'finished') vi.spyOn(u.again, 'finished').mockRejectedValueOnce(new Error('disk'))
+      else vi.spyOn(u[which], 'setAside').mockRejectedValueOnce(new Error('disk'))
+      expect(await u.sharing.startAgain()).toEqual({ ok: false, words: expect.stringMatching(/Not every file.*back where they were/) })
+      await whole(u.dir, { ...held, 'device-keys.json': 'damaged' })
+      expect(failed).not.toHaveBeenCalled()
+      expect(await u.sharing.status()).toMatchObject({ step: 'will-not-open', startAgain: true })
+
       expect(await u.sharing.startAgain()).toMatchObject({ ok: true })
-      // Only once the list itself has gone is there nobody left to name.
-      expect(u.asked[1]).toMatchObject({ viewers: which === 'keys' ? [] : ['Ana'] })
-      expect((await names(u.dir)).filter((n) => n.startsWith('sharing-set-aside'))).toEqual([FOLDER])
+      // Whoever it was that had access can be named each time.
+      expect(u.asked.map((c) => c.kind === 'start-again' && c.viewers)).toEqual([['Ana'], ['Ana']])
+      expect(await names(u.dir)).toEqual([FOLDER, MARK])
+      expect(await names(join(u.dir, FOLDER))).toEqual([...FILES, 'README.txt'].sort())
     },
   )
+
+  it('goes on as before where it stopped part way and the keys then open, as it says (second review of #358)', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    const { u, held } = await keysDamaged()
+    vi.spyOn(u.viewers, 'setAside').mockRejectedValueOnce(new Error('disk'))
+    expect(await u.sharing.startAgain()).toMatchObject({ ok: false })
+    u.answer.onAsk = () => writeFileSync(u.paths.keys, held['device-keys.json']!)
+    expect(await u.sharing.startAgain()).toEqual({ ok: false, words: expect.stringMatching(/nothing was set aside/) })
+    await whole(u.dir, held)
+    u.r.enrolled = true
+    expect(await u.sharing.status()).toEqual({ step: 'ready', address: RELAY })
+    expect(u.outbox.streams()).toHaveLength(1)
+  })
+
+  it('says so where the files cannot be put back, begins nothing over them, and tries again (second review of #358)', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    const { u, held } = await keysDamaged()
+    vi.spyOn(u.viewers, 'setAside').mockRejectedValueOnce(new Error('disk'))
+    const back = vi.spyOn(u.address, 'putBack').mockRejectedValue(new Error('disk'))
+    const words = expect.stringMatching(/could not be put back.*kept on this computer/) as string
+    expect(await u.sharing.startAgain()).toEqual({ ok: false, words })
+    expect(await u.sharing.startAgain()).toEqual({ ok: false, words })
+    expect(await u.sharing.setRelay(RELAY)).toEqual({ ok: false, words })
+    expect(u.asked).toHaveLength(1)
+    await u.sharing.undoUnfinished()
+    back.mockRestore()
+    await u.sharing.undoUnfinished()
+    await whole(u.dir, { ...held, 'device-keys.json': 'damaged' })
+  })
+
+  it('puts back, as the app starts, what one ended in the middle had moved (second review of #358)', async () => {
+    for (const upTo of [1, 2, 3]) {
+      const { t, held } = await shared()
+      const folder = await t.again.folder(new Date(NOW))
+      for (const store of [t.outbox, t.address, t.viewers].slice(0, upTo)) await store.setAside(folder)
+      const v = await setUp({ dir: t.dir, os: t.os })
+      await v.sharing.undoUnfinished()
+      await whole(t.dir, held)
+      v.r.enrolled = true
+      expect(await v.sharing.status()).toEqual({ step: 'ready', address: RELAY })
+    }
+  })
+
+  it('leaves the files of one that finished where they are, whatever is in the folder since', async () => {
+    const { u } = await afterReset()
+    await u.sharing.startAgain()
+    await rm(join(u.dir, FOLDER, 'device-keys.json'))
+    const v = await setUp({ dir: u.dir, os: u.os })
+    await v.sharing.undoUnfinished()
+    expect(await names(u.dir)).toEqual([FOLDER, MARK])
+  })
+
+  it('finishes where the key store goes out of reach once the first file has moved (second review of #358)', async () => {
+    const { u } = await afterReset()
+    const moved = u.viewers.setAside
+    u.viewers.setAside = async (folder) => {
+      await moved(folder)
+      u.os.s.reachable = false
+    }
+    expect(await u.sharing.startAgain()).toMatchObject({ ok: true })
+    expect(await names(join(u.dir, FOLDER))).toEqual([...FILES, 'README.txt'].sort())
+  })
 
   it('keeps an earlier set of files when it is done twice in a day', async () => {
     const { u, held } = await afterReset()

@@ -14,7 +14,7 @@ import { isKey, isObject, isSealed, isStream, MAX_SEALED_CHARS } from '@kinvue/c
 import type { TrustCipher } from './cipher'
 import { type Entry, linkOf } from './envelope-seal'
 import { oneAtATime } from './one-at-a-time'
-import { setAsideBy } from './set-aside'
+import { putBackBy, setAsideBy } from './set-aside'
 
 /**
  * The outbox's streams on the check-in device (KV-302, the first half of #41): for each
@@ -166,6 +166,8 @@ export interface OutboxStore {
    * Throws while it is out of reach.
    */
   setAside(folder: string): Promise<void>
+  /** Puts back what `setAside` moved into `folder`, where starting again stopped part way. */
+  putBack(folder: string): Promise<void>
   /** Copies of every stream, or null while the outbox cannot be told: unread, locked or unreadable. */
   streams(): Stream[] | null
   /**
@@ -460,6 +462,7 @@ export function createOutboxStore(path: string, cipher: TrustCipher): OutboxStor
       exclusive(() =>
         setAsideBy({ path, load, reset: () => (found = 'unread'), locked: refusal('locked') }, folder),
       ),
+    putBack: (folder) => exclusive(() => putBackBy({ path, reset: () => (found = 'unread') }, folder)),
 
     streams: () => held()?.map(copyOf) ?? null,
 

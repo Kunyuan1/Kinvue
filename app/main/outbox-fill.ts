@@ -152,10 +152,9 @@ export function createOutboxFiller(steps: FillSteps): { fill(ended?: boolean): P
 /**
  * `store`, telling `changed` after each change that decides who is sent to: a viewer
  * confirmed, being removed, or taken off the list, alone or with everyone, or the list itself
- * set aside (KV-357). Sharing
- * (`sharing.ts`) makes those changes on the screen's calls and while settling against the
- * relay, so the outbox hears of each wherever it was made, not only from the handlers that
- * happen to make it.
+ * set aside or put back (KV-357). Sharing (`sharing.ts`) makes those changes on the screen's
+ * calls and while settling against the relay, so the outbox hears of each wherever it was made,
+ * not only from the handlers that happen to make it.
  */
 export function tellingOnChange(store: ViewerStore, changed: () => void): ViewerStore {
   const then =
@@ -172,5 +171,6 @@ export function tellingOnChange(store: ViewerStore, changed: () => void): Viewer
     forget: then(store.forget),
     clear: then(store.clear),
     setAside: then(store.setAside),
+    putBack: then(store.putBack),
   }
 }
