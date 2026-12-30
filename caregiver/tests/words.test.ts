@@ -164,6 +164,19 @@ describe('whether to say it has been longer than usual (KV-346)', () => {
     const words = gapWords(gap, LAST + 3 * DAY).join(' ')
     expect(words).not.toMatch(/miss|skip|forg|\blate\b|should|overdue|worr|urgent|emergency|check on/i)
     expect(words).toContain('There may have been none, or')
+    // One deleted before it was sent is neither of the causes it could name, so a computer that
+    // is off is an example and not the only other; and that one was deleted is not hinted at.
+    expect(words).toContain('or there may be one that was not sent, as when')
+    expect(words).not.toMatch(/delet|remov/i)
+  })
+
+  it('counts the days from now, though it was decided when the relay answered', () => {
+    const gap = gapSince(sure)
+    if (gap === null) throw new Error('no gap')
+    const [first] = gapWords(gap, LAST + 5 * DAY)
+    expect(first).toContain(`since ${dayWords(gap.last, LAST + 5 * DAY)}, 5 days ago`)
+    // A clock set back since does not take back days that had gone by.
+    expect(gapWords(gap, LAST - DAY)[0]).toContain('3 days ago')
   })
 })
 

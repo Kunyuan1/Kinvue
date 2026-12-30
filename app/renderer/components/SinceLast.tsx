@@ -12,7 +12,10 @@ export const DAY_CHECK_MS = 60 * 60 * 1000
  * sentence among the others about them, in no colour: it is not a verdict, and it is read at
  * the computer they check in at, so it asks nothing of them and calls nothing missed.
  *
- * Of the check-ins *here*: one they took and deleted is not among them.
+ * Of the check-ins *here*. One they took and deleted is not among them, and when it was taken is
+ * not kept, so nothing is said once any was deleted since the last one here was taken (review of
+ * #348): it could be the one that ended the gap, and deleting it is their own (KV-31). Nor until
+ * that is known of the very list being drawn, which a deletion has just made shorter.
  */
 export default function SinceLast({
   sessions,
@@ -36,11 +39,31 @@ export default function SinceLast({
       window.removeEventListener('focus', look)
     }
   }, [])
+  const [deletion, setDeletion] = useState<{
+    of: readonly SessionRecord[]
+    personId: string
+    at: string | null
+  } | null>(null)
+  useEffect(() => {
+    let live = true
+    window.kinvue.lastDeletedAt(personId).then(
+      (at) => {
+        if (live) setDeletion({ of: sessions, personId, at })
+      },
+      (err: unknown) => {
+        console.error('Whether a check-in was deleted since the last could not be read.', err)
+      },
+    )
+    return () => {
+      live = false
+    }
+  }, [sessions, personId])
   const gap = useMemo(
     () => longerThanUsual(recordsOf(sessions, personId), now),
     [sessions, personId, now],
   )
-  if (gap === null) return null
+  if (gap === null || deletion?.of !== sessions || deletion.personId !== personId) return null
+  if (deletion.at !== null && !(Date.parse(deletion.at) < Date.parse(gap.last.capturedAt))) return null
   return (
     <p className="mt-3 text-sm">
       The last check-in here was {gap.days} days ago, on {dayOf(gap.last)}. That is longer than

@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, within, waitFor } from '@testing-library/react'
 import App from '@renderer/App'
 import SectionBoundary from '@kinvue/ui/SectionBoundary'
-import { DAY_CHECK_MS } from '@renderer/components/SinceLast'
+import SinceLast, { DAY_CHECK_MS } from '@renderer/components/SinceLast'
 import { deviceDay, replacing } from '@renderer/components/HistoryPanel'
 import {
   NewerStoreError,
@@ -184,6 +184,7 @@ let forgetApiKey: ReturnType<typeof vi.fn<() => Promise<KeyStatus>>>
 let listPeople: ReturnType<typeof vi.fn<() => Promise<PeopleNow>>>
 let recoveryCard: ReturnType<typeof vi.fn<() => Promise<CardNow>>>
 let sharingStatus: ReturnType<typeof vi.fn<() => Promise<SharingStatus>>>
+let lastDeletedAt: ReturnType<typeof vi.fn<(personId: string) => Promise<string | null>>>
 let deletedThere: ReturnType<typeof vi.fn<(personId: string) => Promise<DeletedThere>>>
 let onPhones: ReturnType<typeof vi.fn<(personId: string, which: Removal) => Promise<OnPhones>>>
 let checkInDelivery: ReturnType<typeof vi.fn<(personId: string, id: string) => Promise<CheckInDelivery>>>
@@ -225,6 +226,7 @@ beforeEach(() => {
   )
   recoveryCard = vi.fn<() => Promise<CardNow>>(() => Promise.resolve({ step: 'not-set-up' }))
   // Sent to nobody unless a test says otherwise (KV-304).
+  lastDeletedAt = vi.fn(() => Promise.resolve(null))
   deletedThere = vi.fn(() => Promise.resolve({ known: true, deletions: 0, viewers: [] }))
   onPhones = vi.fn(() => Promise.resolve({ known: true, names: [] }))
   checkInDelivery = vi.fn<(personId: string, id: string) => Promise<CheckInDelivery>>(() =>
@@ -240,6 +242,7 @@ beforeEach(() => {
       sharingFetched: () => Promise.resolve({ known: true, readAt: 0, viewers: [] }),
       checkInDelivery,
       deletedThere,
+      lastDeletedAt,
       onPhones,
       listSessions,
       seedDemo,
@@ -765,6 +768,55 @@ describe('how long since their last check-in (KV-346)', () => {
     vi.setSystemTime(NOW + 2 * 86_400_000)
     fireEvent.focus(window)
     expect(screen.getByText(LONG).textContent).toContain('3 days ago')
+  })
+
+  it('calls someone not yet named *this person*, within the sentence', async () => {
+    listPeople.mockResolvedValue({ people: [{ id: DEMO_PERSON_ID, name: null }], demo: false, checkedIn: true })
+    listSessions.mockResolvedValue(daily(3))
+    render(<App />)
+    // Past the setup screen, which asks for the name first.
+    fireEvent.click(await screen.findByText('Go to the check-ins'))
+    expect((await screen.findByText(LONG)).textContent).toContain('longer than usual for this person. Usually')
+  })
+
+  it('says nothing once one was deleted since the last here: it may have been the next', async () => {
+    const history = daily(3)
+    listSessions.mockResolvedValue(history)
+    const taken = Date.parse(history.at(-1)!.capturedAt)
+    for (const [deletedAt, said] of [
+      [taken + 1, false],
+      [NOW, false],
+      [taken - 1, true],
+    ] as const) {
+      lastDeletedAt.mockResolvedValue(new Date(deletedAt).toISOString())
+      const { unmount } = render(<App />)
+      await screen.findByText('People on this computer')
+      await act(async () => undefined)
+      expect(screen.queryByText(LONG) !== null).toBe(said)
+      unmount()
+    }
+    expect(lastDeletedAt).toHaveBeenCalledWith(DEMO_PERSON_ID)
+  })
+
+  it('waits to know whether one was, of the list it is drawing, and says nothing if it cannot', async () => {
+    const history = daily(3)
+    lastDeletedAt.mockResolvedValue(null)
+    const { rerender } = render(<SinceLast sessions={history} personId={DEMO_PERSON_ID} name="Pat" />)
+    expect(screen.queryByText(LONG)).toBeNull()
+    await screen.findByText(LONG)
+    // Deleted, and the list drawn again: what was known was of the longer one.
+    let answer: (at: string | null) => void = () => undefined
+    lastDeletedAt.mockReturnValue(new Promise((resolve) => (answer = resolve)))
+    rerender(<SinceLast sessions={history.slice(0, -1)} personId={DEMO_PERSON_ID} name="Pat" />)
+    expect(screen.queryByText(LONG)).toBeNull()
+    await act(async () => answer(new Date(NOW).toISOString()))
+    expect(screen.queryByText(LONG)).toBeNull()
+
+    vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    lastDeletedAt.mockRejectedValue(new Error('busy'))
+    rerender(<SinceLast sessions={[...history]} personId={DEMO_PERSON_ID} name="Pat" />)
+    await act(async () => undefined)
+    expect(screen.queryByText(LONG)).toBeNull()
   })
 
   it('says nothing of the demo, whose days are nobody’s', async () => {

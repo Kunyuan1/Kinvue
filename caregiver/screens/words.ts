@@ -1,5 +1,5 @@
 import { presentAsSent } from '@kinvue/core/scoring'
-import { type LongGap, longerThanUsual, usualGapWords } from '@kinvue/core/session/gap'
+import { daysSince, type LongGap, longerThanUsual, usualGapWords } from '@kinvue/core/session/gap'
 import { IN_YOUR_ZONE, knownZone, localDateOf, zoneUnreadable } from '@kinvue/core/session/time'
 import { asRecord, type SharedRecord } from '@kinvue/core/share'
 import type { Aside, Trouble } from '../check-ins'
@@ -271,14 +271,20 @@ export function gapSince(
 }
 
 /**
- * The gap in full. What it cannot know is said with it: a check-in nobody took and one that a
- * computer switched off has yet to send look the same from here, and neither is guessed at.
+ * The gap in full. Whether to say it was decided as of the relay's answer; how long ago it was
+ * is counted from `now`, beside a date read as from today, since the answer can be days old
+ * when the app is come back to (review of #348).
+ *
+ * What it cannot know is said with it: a check-in nobody took and one that was not sent look the
+ * same from here. Not that a computer switched off is the only reason for the second: one can be
+ * deleted before it is ever sent, which this phone is not told and does not hint at.
  */
 export const gapWords = (gap: LongGap<SharedRecord>, now: number): string[] => [
-  `No check-in has reached this phone since ${dayWords(gap.last, now)}, ${String(gap.days)} days ago. ` +
+  `No check-in has reached this phone since ${dayWords(gap.last, now)}, ` +
+    `${String(Math.max(gap.days, daysSince(gap.last, now) ?? 0))} days ago. ` +
     `That is longer than usual for them. ${usualGapWords(gap)}`,
-  'There may have been none, or their check-in computer may be off or offline: this phone ' +
-    'cannot tell which.',
+  'There may have been none, or there may be one that was not sent, as when their check-in ' +
+    'computer is off or offline: this phone cannot tell which.',
 ]
 
 /**
@@ -376,7 +382,7 @@ function dayAtAGlance(
     return `${held.deleted.count > 0 ? 'No check-in to show' : 'No check-in yet'}${maybe}`
   }
   if (notToday(latest, now) !== null) {
-    const long = gapSince(state) === null ? '' : ', longer ago than usual'
+    const long = gapSince(state) === null ? '' : ', longer ago than usual. None since has reached this phone'
     return `Last check-in ${dayWords(latest, now)}${long}${maybe}`
   }
   return `${day.reverse().map(labelOf).join(', then ')}${maybe}`

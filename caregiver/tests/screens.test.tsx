@@ -196,7 +196,7 @@ describe('longer than usual since a check-in (KV-346)', () => {
     await open()
     expect(notes()).toMatch(/^No check-in has reached this phone since .*17.*, 3 days ago\. That is longer than usual for them\./)
     expect(notes()).toContain('Usually the next one comes the next day, as it did all of the last 7 times.')
-    expect(notes()).toContain('may be off or offline: this phone cannot tell which')
+    expect(notes()).toContain('is off or offline: this phone cannot tell which')
     // In place of the line it says more than, not beside it.
     expect(notes()).not.toContain('no check-in from today')
     expect(screen.getByText('Looks normal')).toBeTruthy()
@@ -221,12 +221,23 @@ describe('longer than usual since a check-in (KV-346)', () => {
     expect(notes()).toContain(LONG)
   })
 
+  it('counts to today when the app is come back to, before the relay has answered again', async () => {
+    client.read.mockResolvedValue(holding(...daily(3)))
+    let now = NOW
+    await open(() => now)
+    expect(notes()).toContain('3 days ago')
+    client.receive.mockReturnValue(new Promise(() => undefined))
+    now += 2 * DAY
+    await press('Ask for new check-ins')
+    expect(notes()).toMatch(/since .*17.*, 5 days ago/)
+  })
+
   it('is on their line, where several are followed', async () => {
     shares = [MUM, { ...MUM, id: 'b', name: 'Dad' }]
     client.read.mockImplementation(async (id) => holding(...daily(id === 'a' ? 3 : 1)))
     await open()
     const lines = within(screen.getByRole('navigation')).getAllByRole('button').map((b) => b.textContent)
-    expect(lines[0]).toMatch(/^MumLast check-in .*17.*, longer ago than usual$/)
+    expect(lines[0]).toMatch(/^MumLast check-in .*17.*, longer ago than usual\. None since has reached this phone$/)
     expect(lines[1]).toMatch(/^DadLast check-in .*19[^,]*$/)
   })
 })

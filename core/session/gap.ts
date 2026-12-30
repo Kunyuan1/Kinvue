@@ -55,6 +55,16 @@ const daysApart = (from: string, to: string): number =>
   Math.round((Date.parse(to) - Date.parse(from)) / 86_400_000)
 
 /**
+ * Whole days since a check-in, by the calendar where it was taken; or null where which day it
+ * was, or is, is not known. Below zero by a clock set back.
+ */
+export function daysSince(checkIn: Taken, now: number): number | null {
+  const day = localDateOf(checkIn)
+  const today = localDateOf({ capturedAt: isoOf(now), timeZone: checkIn.timeZone })
+  return day === null || today === null ? null : daysApart(day, today)
+}
+
+/**
  * The gap since the last of `checkIns`, when it is longer than usual for them, or null: too few
  * to know, a date not known, or nothing out of the ordinary. `checkIns` are one person's, in
  * any order. One the camera could not use counts as any other does: they sat down for it.
@@ -73,10 +83,9 @@ export function longerThanUsual<T extends Taken>(
     .sort((a, b) => a.capturedAt.localeCompare(b.capturedAt))
   const last = taken.at(-1)
   if (last === undefined) return null
-  const today = localDateOf({ capturedAt: isoOf(now), timeZone: last.timeZone })
+  const days = daysSince(last, now)
   let later = localDateOf(last)
-  if (today === null || later === null) return null
-  const days = daysApart(later, today)
+  if (days === null || later === null) return null
 
   const gaps: number[] = []
   for (const c of taken.reverse()) {

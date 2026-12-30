@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { longerThanUsual, MIN_USUAL_GAPS, usualGapWords, USUAL_GAPS } from '../session/gap'
+import { daysSince, longerThanUsual, MIN_USUAL_GAPS, usualGapWords, USUAL_GAPS } from '../session/gap'
 
 const DAY = 86_400_000
 /** Midday UTC on 1 March, a Sunday, and `n` days after it. */
@@ -106,6 +106,14 @@ describe('whether it has been longer than usual since a check-in (KV-346)', () =
   it('says nothing by a clock set back to before the last', () => {
     const { checkIns } = apart(...daily(14))
     expect(longerThanUsual(checkIns, at(3))).toBeNull()
+  })
+
+  it('counts the days since one where it was taken, or not at all', () => {
+    // 22:00 UTC on the 2nd is the 3rd in Tokyo.
+    expect(daysSince(on(0), at(1) + 10 * 3_600_000)).toBe(1)
+    expect(daysSince(on(0, 'Asia/Tokyo'), at(1) + 10 * 3_600_000)).toBe(2)
+    expect(daysSince({ capturedAt: on(0).capturedAt }, at(1))).toBeNull()
+    expect(daysSince(on(0), Number.NaN)).toBeNull()
   })
 
   it('never reads an invented day', () => {

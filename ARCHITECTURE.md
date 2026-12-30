@@ -1137,6 +1137,14 @@ and the caregiver's phone say when it has been **longer than usual since the las
   days that covers all but one in ten of them. Somebody who checks in twice a week has not
   missed the days between, and one stay in hospital does not hide the next fortnight. Under six
   gaps, a week of check-in days, it says nothing. All three numbers are judgement, not evidence.
+- **It is said of ordinary skipped days, and that is the trade** (review of #348). For somebody
+  who checks in daily and whose habit never changes, one skipped day is enough. Simulated over
+  200,000 days each: skipping one day in fifty at random, it begins about once in 53 days; one
+  in ten, once in 18; one in two, once in 21. The most is once in ten days, for exactly every
+  tenth day skipped. Asking for a day more than usual would all but silence it, once in 180 days
+  for one in ten, and a daily person's whole day without a check-in, which is what #44 is about,
+  would go unsaid. What makes it bearable is that it is a plain sentence with its own numbers,
+  and not a notice. If caregivers learn to pass over it, this is the first number to change.
 - **Only once a whole day has gone by.** It counts calendar days where the person is, never
   hours: today is not over, so a check-in due today is not late. A sentence that came at noon
   because they are usually done by ten would be the real-time alert this is not (#43).
@@ -1151,10 +1159,18 @@ and the caregiver's phone say when it has been **longer than usual since the las
 
 **The phone says it only when it could know.** The relay has to have answered, with nothing
 missing or held aside, and it is judged as of that answer: with no signal, the phone already
-says that there may be newer. Even then a check-in nobody took and one that a computer switched
-off has yet to send look the same from there, so it says both. It says nothing when the last
-check-in to come was deleted since: they did check in, and when they deleted it is their own
-(KV-31).
+says that there may be newer. How many days it has been is counted from now all the same, since
+it stands beside a date and the answer can be days old when the app is come back to (review of
+#348). Even then a check-in nobody took and one that was not sent look the same from there, so
+it says both, with a computer switched off as an example and not as the only cause. A person's
+line in the list, too short for that, says that none since has *reached this phone*.
+
+**Neither app says it over a check-in that was deleted, as far as it knows of one.** They did
+check in, and deleting it is their own (KV-31). The phone says nothing when the last check-in to
+come was deleted since. The dashboard says nothing when any was deleted after the last one here
+was taken, until the next: when a deleted check-in was taken is not kept (KV-21), so it could be
+the one that ended the gap. Without that, somebody who checked in and then deleted it would read
+on their own screen, a moment later, that they were off their pattern.
 
 *Its limits:*
 
@@ -1162,9 +1178,13 @@ check-in to come was deleted since: they did check in, and when they deleted it 
   days is usual, so a missed Wednesday is not said until Saturday. Learning a weekly pattern
   needs more weeks than it has reason to wait for.
 - **After a second long gap in fourteen, the longer one is usual** until it is far enough back.
-- **On the dashboard, a check-in taken and then deleted is not known of**: what is kept of one
-  is when it was deleted, not when it was taken (KV-21). So it speaks of the last check-in *here*.
-- **On a phone, usual starts from where sharing did** (KV-32), so for the first week it is quiet.
+- **A phone never learns of a check-in deleted before it was sent** (T12), so it can say this
+  though they did check in. It is not told, and nor is the caregiver: the words allow for one
+  that was not sent, and do not say that one can be deleted.
+- **On the dashboard, deleting an old check-in quiets it too**, until the next one is taken.
+- **On a phone, usual starts from the check-ins the share began with** (KV-32): up to 14 usable
+  ones before the latest, so it can speak within days of pairing. Where there were fewer, it is
+  quiet until there are enough.
 - **Two kinds of day are counted as having none when the person did sit down**: an expired
   reading, and an offline capture that measured nothing (above, #347).
 - **The history counts the days between check-ins and says no more of them.** Whether an earlier

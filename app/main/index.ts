@@ -360,6 +360,16 @@ function registerIpc(
     },
   );
 
+  // KV-346. So the dashboard says nothing of a long gap that a deleted check-in may have been in.
+  handle(
+    "sessions:lastDeletedAt",
+    async (_e, personId: unknown): Promise<string | null> => {
+      const id = parsePersonId(personId);
+      if (id === null) throw new Error("sessions:lastDeletedAt needs a person id.");
+      return await store.lastDeletedAt(id);
+    },
+  );
+
   // The capture currently running, so it can be abandoned. One at a time is
   // already enforced in core/session/checkin.ts, and the slot is claimed only
   // once that lock is taken — see `in-flight.ts` for why the order matters.

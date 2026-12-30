@@ -33,6 +33,9 @@ import type {
 const api = {
   listSessions: (personId: string): Promise<SessionRecord[]> =>
     ipcRenderer.invoke('sessions:list', personId),
+  /** When a check-in of this person's was last deleted here, or null (KV-346). */
+  lastDeletedAt: (personId: string): Promise<string | null> =>
+    ipcRenderer.invoke('sessions:lastDeletedAt', personId),
 
   /**
    * How long a capture runs. Asked for rather than assumed, so the countdown

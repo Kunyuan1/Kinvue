@@ -1068,7 +1068,7 @@ function Dashboard(): React.JSX.Element {
             className="mt-3"
             resetKey={sessions}
           >
-            <SinceLast sessions={sessions} personId={viewedId} name={viewedName ?? UNNAMED} />
+            <SinceLast sessions={sessions} personId={viewedId} name={viewedName ?? 'this person'} />
           </SectionBoundary>
         )}
       </header>

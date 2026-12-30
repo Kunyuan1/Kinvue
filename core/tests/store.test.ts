@@ -838,6 +838,22 @@ describe('exporting, restoring and deleting (KV-21)', () => {
     expect(await store.deleted(DEMO_PERSON_ID)).toEqual([])
   })
 
+  it('says when one was last deleted, whichever it was, of theirs alone (KV-346)', async () => {
+    const { path } = await storeIn()
+    const store = createJsonSessionStore(path)
+    expect(await store.lastDeletedAt('test-person')).toBeNull()
+    for (const [i, id] of ['a', 'b', 'c'].entries()) await store.append(session({ id, capturedAt: day(i) }))
+    const later = new Date(AT.getTime() + 60_000)
+    // As a restore leaves them: not in the order they were deleted in.
+    await store.remove('test-person', { kind: 'one', id: 'a' }, later)
+    await store.remove('test-person', { kind: 'one', id: 'b' }, AT)
+    expect(await store.lastDeletedAt('test-person')).toBe(later.toISOString())
+    const last = new Date(later.getTime() + 60_000)
+    await store.remove('test-person', { kind: 'one', id: 'c' }, last)
+    expect(await store.lastDeletedAt('test-person')).toBe(last.toISOString())
+    expect(await store.lastDeletedAt('someone-else')).toBeNull()
+  })
+
   it('writes nothing for a deletion naming nothing, adding no list to a file', async () => {
     const { path } = await storeIn()
     const store = createJsonSessionStore(path)
