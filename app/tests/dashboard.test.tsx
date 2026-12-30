@@ -739,6 +739,12 @@ describe('how long since their last check-in (KV-346)', () => {
     vi.setSystemTime(NOW)
   })
   afterEach(() => vi.useRealTimers())
+  /** The dashboard open, and its answer in on whether a check-in was deleted: no line before it. */
+  const opened = async (): Promise<void> => {
+    render(<App />)
+    await waitFor(() => expect(lastDeletedAt).toHaveBeenCalled())
+    await act(async () => void (await lastDeletedAt.mock.results.at(-1)?.value))
+  }
 
   it('says so with the numbers, asks nothing of anyone, and blames nobody', async () => {
     listSessions.mockResolvedValue(daily(3))
@@ -752,23 +758,21 @@ describe('how long since their last check-in (KV-346)', () => {
 
   it('says nothing of yesterday, and does once the day has gone by with the page left open', async () => {
     listSessions.mockResolvedValue(daily(1))
-    render(<App />)
-    await screen.findByText('People on this computer')
+    await opened()
     expect(screen.queryByText(LONG)).toBeNull()
     // Midnight, where the person is, is 15 hours on.
     act(() => void vi.advanceTimersByTime(14 * DAY_CHECK_MS))
     expect(screen.queryByText(LONG)).toBeNull()
     act(() => void vi.advanceTimersByTime(DAY_CHECK_MS))
-    expect(screen.getByText(LONG).textContent).toContain('2 days ago')
+    expect((await screen.findByText(LONG)).textContent).toContain('2 days ago')
   })
 
   it('looks again when the computer is woken, whose timers slept too', async () => {
     listSessions.mockResolvedValue(daily(1))
-    render(<App />)
-    await screen.findByText('People on this computer')
+    await opened()
     vi.setSystemTime(NOW + 2 * 86_400_000)
     fireEvent.focus(window)
-    expect(screen.getByText(LONG).textContent).toContain('3 days ago')
+    expect((await screen.findByText(LONG)).textContent).toContain('3 days ago')
   })
 
   it('calls someone not yet named *this person*, within the sentence', async () => {
