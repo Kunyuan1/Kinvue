@@ -782,9 +782,17 @@ export function relayFileSummary(text: string): RelayFileSummary {
 
 /**
  * `text`, a relay's file, with its recovery card as if it had not been used, for one restored
- * from a backup made while it was, and called off since (KV-359). The card stays: a check-in
- * device that made it void takes it away again (KV-352), and if it never did, whoever has the
- * card can use it again, rather than hold one that does nothing.
+ * from a backup made while it was, and called off since (KV-359).
+ *
+ * The card stays good, where a cancel at the relay takes it away, and on purpose (review of #360):
+ *
+ * - **It cannot be made void here.** That takes the check-in device's signature, which phones ask
+ *   for before they stop warning that sharing will end (KV-336). The device gives it as it takes
+ *   the card away again (KV-352), and gives none to a relay that has no such card.
+ * - **Taken away on a wrong answer, it could not be put right** where the check-in device is lost,
+ *   which is what the card is for: nothing else can end sharing then. Left good, it is used again.
+ * - **What that costs:** whoever has a card called off since can use it until the device is next
+ *   opened. That starts 72 hours over, and the device calls it off then too.
  */
 export function withCardUnused(text: string): string {
   const state = stateIn(text)

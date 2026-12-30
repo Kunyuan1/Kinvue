@@ -1,12 +1,13 @@
 import { sign } from 'node:crypto'
 import { mkdir, mkdtemp, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
+import { PassThrough } from 'node:stream'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { CARD_WAIT_MS, cardBytes, cardEndingBytes, cardUseBytes, cardVoidBytes } from '@kinvue/core/sync/card'
 import { ROUTES } from '@kinvue/core/sync/protocol'
-import { KEEP_BACKUPS_MS, newBackupKey, sealBackup } from '../backup'
-import { restoreChoicesFrom, type Running, runCommand, startRelay } from '../main'
+import { KEEP_BACKUPS_MS, MARKER, newBackupKey, sealBackup, TIME_TO_CALL_OFF_MS } from '../backup'
+import { keyFrom, restoreChoicesFrom, type Running, runCommand, startRelay } from '../main'
 import { createRelayStore } from '../store'
 import { call, type Identity, identity, receiveKey, sealed } from './helpers'
 
@@ -21,6 +22,7 @@ let backups: string
 let env: Record<string, string>
 let clock: number
 let typed: string
+let asked: number
 let printed: string[]
 let told: string[]
 
@@ -28,7 +30,7 @@ const run = (...args: string[]) =>
   runCommand(
     args,
     env,
-    { print: (l) => printed.push(l), tell: (l) => told.push(l), askKey: () => Promise.resolve(typed) },
+    { print: (l) => printed.push(l), tell: (l) => told.push(l), askKey: () => Promise.resolve((asked++, typed)) },
     () => clock,
   )
 const backUp = async (): Promise<string> => {
@@ -66,6 +68,7 @@ beforeEach(async () => {
     KINVUE_RELAY_BACKUP_KEY: join(dir, 'backup-key.json'),
   }
   clock = Date.UTC(2026, 11, 30, 19, 10, 31, 123)
+  asked = 0
   printed = []
   told = []
   expect(await run('backup-key')).toBe(0)
@@ -85,15 +88,29 @@ describe('the backup key', () => {
     const { to, mark } = JSON.parse(kept) as { to: string; mark: string }
     for (const half of [to, mark]) {
       typed = `kinvue-restore-${half}`
-      await expect(run('restore', '--check')).rejects.toThrow(/No backup there opens/)
+      await expect(run('restore', '--check')).rejects.toThrow(/no backup there both opens/)
     }
+  })
+
+  it('says which folder is not there, and makes no key then', async () => {
+    await rm(env.KINVUE_RELAY_BACKUP_KEY!)
+    for (const name of ['KINVUE_RELAY_BACKUP_KEY', 'KINVUE_RELAY_BACKUP_DIR']) {
+      const was = env[name]!
+      env[name] = join(dir, 'none', 'x')
+      await expect(run('backup-key')).rejects.toThrow(/There is no folder at .*none/)
+      env[name] = was
+    }
+    expect(await readdir(dir)).toEqual(['backups'])
   })
 
   it('never takes the place of one there', async () => {
     const before = await readFile(env.KINVUE_RELAY_BACKUP_KEY!, 'utf8')
+    await rm(join(backups, MARKER))
     await expect(run('backup-key')).rejects.toThrow(/already.*restore key that goes with it/)
     expect(await readFile(env.KINVUE_RELAY_BACKUP_KEY!, 'utf8')).toBe(before)
     expect(printed).toHaveLength(1)
+    // Nor says that the folder is the one: its disk may not be mounted this time.
+    expect(await files()).toEqual([])
   })
 })
 
@@ -118,23 +135,67 @@ describe('making a backup', () => {
     for (const path of [await backUp(), env.KINVUE_RELAY_BACKUP_KEY!]) expect((await stat(path)).mode & 0o777).toBe(0o600)
   })
 
-  it('removes its own past a week, once a newer one is made, and nothing else', async () => {
+  /** A backup made `days` on from the last. */
+  const daysOn = (days: number): Promise<string> => {
+    clock += days * KEEP_BACKUPS_MS / 7
+    return backUp()
+  }
+
+  it('removes those past a week, whatever key made them, and nothing that is not its own', async () => {
     await enrolled()
     const first = await backUp()
-    await writeFile(join(backups, 'notes.txt'), 'mine')
-    // Copied under another name by a person, and one made with another key.
-    await writeFile(join(backups, 'moved.kinvue-backup'), await readFile(first))
-    const other = 'relay-2026-01-01T00-00-00-000Z.kinvue-backup'
-    await writeFile(join(backups, other), sealBackup('{}', newBackupKey().key, 0))
-    clock += KEEP_BACKUPS_MS - 1
-    const second = await backUp()
-    expect(await files()).toHaveLength(5)
+    // Review of #360: those from before the key was replaced were kept for good.
+    await rm(env.KINVUE_RELAY_BACKUP_KEY!)
+    expect(await run('backup-key')).toBe(0)
+    const others = [MARKER, 'moved.kinvue-backup', 'notes.txt', 'relay-2026-01-01.zip']
+    for (const name of others.slice(1)) await writeFile(join(backups, name), await readFile(first))
+    // Cut short, long ago: damaged is no reason to be kept.
+    await writeFile(join(backups, 'relay-2026-01-01T00-00-00-000Z.kinvue-backup'), 'cut')
+    told = []
+    const kept = [await daysOn(3), await daysOn(3)]
+    clock -= 1
+    kept.push(await daysOn(1))
+    expect(await files()).toContain(basename(first))
     clock += 1
-    const third = await backUp()
-    expect((await files()).map((n) => join(backups, n)).sort()).toEqual(
-      [join(backups, 'moved.kinvue-backup'), join(backups, 'notes.txt'), join(backups, other), second, third].sort(),
-    )
-    expect(told).toEqual([expect.stringMatching(/Removed 1 /)])
+    kept.push(await backUp())
+    expect(await files()).toEqual([...others, ...kept.map((p) => basename(p))].sort())
+    expect(told).toEqual([expect.stringMatching(/Removed 1 /), expect.stringMatching(/Removed 1 /)])
+  })
+
+  it('keeps the newest three whatever their age, and a damaged one is none of them (review of #360)', async () => {
+    await enrolled()
+    const old = [await backUp(), await daysOn(1), await daysOn(1)]
+    await writeFile(join(backups, 'relay-2027-01-05T00-00-00-000Z.kinvue-backup'), 'cut')
+    const now = await daysOn(60)
+    expect((await files()).filter((n) => n !== MARKER)).toEqual([...old.slice(1), now].map((p) => basename(p)))
+  })
+
+  // Review of #360: with a clock once set ahead, it would come first at every restore after.
+  it('says of one dated after it, and fails, with the backup made', async () => {
+    await enrolled()
+    const ahead = await daysOn(30)
+    clock -= 30 * KEEP_BACKUPS_MS / 7
+    expect(await run('backup')).toBe(1)
+    expect(await files()).toContain(basename(printed.at(-1)!))
+    expect(told).toEqual([expect.stringMatching(/The backup was made, but .*2027-01-29 19:10 UTC.*clock/)])
+    expect(told[0]).toContain(ahead)
+    await rm(ahead)
+    clock += 1
+    expect(await run('backup')).toBe(0)
+  })
+
+  it('removes what a run cut off part way left, and not one being written (review of #360)', async () => {
+    await enrolled()
+    const path = await backUp()
+    await rename(path, `${path}.tmp`)
+    await writeFile(join(backups, 'mine.tmp'), '')
+    clock += KEEP_BACKUPS_MS / 7 - 1
+    await backUp()
+    expect(await files()).toContain(basename(`${path}.tmp`))
+    clock += 1
+    await backUp()
+    expect(await files()).not.toContain(basename(`${path}.tmp`))
+    expect(await files()).toContain('mine.tmp')
   })
 
   it('makes none of a file the relay would refuse, or of none, and removes nothing then', async () => {
@@ -144,14 +205,20 @@ describe('making a backup', () => {
     clock += 2 * KEEP_BACKUPS_MS
     await writeFile(data, '{"version":6}')
     await expect(run('backup')).rejects.toThrow(/relay file/)
-    expect(await files()).toHaveLength(1)
+    expect(await files()).toHaveLength(2)
   })
 
-  it('does not make the folder, which is a disk not mounted', async () => {
+  // Review of #360: a disk's own mount point is still there, and empty, with no disk.
+  it('makes none where the disk is not mounted: no folder, or an empty one', async () => {
     await enrolled()
     await rm(backups, { recursive: true })
     await expect(run('backup')).rejects.toThrow(/mounted/)
     expect(await readdir(dir)).not.toContain('backups')
+    await mkdir(backups)
+    await expect(run('backup')).rejects.toThrow(/mounted.*new folder.*make an empty file/)
+    expect(await files()).toEqual([])
+    await writeFile(join(backups, MARKER), '')
+    await backUp()
   })
 
   it('needs its key, and one that is a key', async () => {
@@ -190,6 +257,7 @@ describe('restoring one', () => {
       await backUp()
       await rename(data, join(dir, 'moved.json'))
       await expect(run('restore')).rejects.toThrow(/Another relay/)
+      expect(asked).toBe(0)
       await rename(join(dir, 'moved.json'), data)
 
       await relay.close()
@@ -214,6 +282,7 @@ describe('restoring one', () => {
     for (const held of [await readFile(data, 'utf8'), 'damaged']) {
       await writeFile(data, held)
       await expect(run('restore')).rejects.toThrow(/already.*newer than any backup/)
+      expect(asked).toBe(0)
       expect(await readFile(data, 'utf8')).toBe(held)
     }
     // And its lock is let go of, for the relay to start.
@@ -243,11 +312,12 @@ describe('restoring one', () => {
     await store.enrolViewer(identity().key, receiveKey(), clock)
     const newer = await backUp()
     await rm(data)
-    await expect(run('restore', older)).rejects.toThrow(`${newer} is newer`)
+    await expect(run('restore', older)).rejects.toThrow(/may not be the newest/)
+    expect(told).toEqual([expect.stringContaining(`${newer} is newer`)])
     // On another machine, with no folder of backups set.
     delete env.KINVUE_RELAY_BACKUP_DIR
     delete env.KINVUE_RELAY_BACKUP_KEY
-    await expect(run('restore', older)).rejects.toThrow(`${newer} is newer`)
+    await expect(run('restore', older)).rejects.toThrow(/may not be the newest/)
     expect(await run('restore', '--not-newest', older)).toBe(0)
     expect(await readFile(data, 'utf8')).toBe(then)
     await rm(data)
@@ -264,23 +334,79 @@ describe('restoring one', () => {
     expect(await run('restore', path.replace(backups, elsewhere))).toBe(0)
   })
 
-  it('says of a newer one that is damaged, and goes on to the one before it', async () => {
+  // Review of #360: it said so, and went on to the one before it.
+  it.each(['altered', 'cut short', 'of another key'])('refuses the one before a newest that is %s, named or not, unless told to', async (how) => {
     await enrolled()
     const good = await backUp()
     clock += 60_000
     const bad = await backUp()
-    const text = JSON.parse(await readFile(bad, 'utf8')) as { sealed: string }
-    text.sealed = (text.sealed.startsWith('A') ? 'B' : 'A') + text.sealed.slice(1)
-    await writeFile(bad, JSON.stringify(text))
+    const whole = await readFile(bad, 'utf8')
+    const { sealed: was } = JSON.parse(whole) as { sealed: string }
+    await writeFile(
+      bad,
+      how === 'altered'
+        ? whole.replace(was, (was.startsWith('A') ? 'B' : 'A') + was.slice(1))
+        : how === 'cut short'
+          ? whole.slice(0, 200)
+          : sealBackup(await readFile(data, 'utf8'), newBackupKey().key, clock),
+    )
     await rm(data)
     for (const named of [[], [good]]) {
       told = []
-      expect(await run('restore', ...named)).toBe(0)
-      expect(told[0]).toMatch(`${bad} is dated`)
-      expect(told[1]).toMatch(`${good} was made on`)
+      for (const check of [[], ['--check']]) {
+        await expect(run('restore', ...check, ...named)).rejects.toThrow(`${good}, from 2026-12-30 19:10 UTC, may not be the newest`)
+      }
+      expect(told[0]).toContain(bad)
+      expect(told[0]).toMatch(how === 'of another key' ? /another backup key/ : /damaged/)
+      expect(await readdir(dir)).not.toContain('relay.json')
+      expect(await run('restore', '--not-newest', ...named)).toBe(0)
+      expect(told.join()).toContain(`${good} was made on`)
       await rm(data)
     }
-    await expect(run('restore', bad)).rejects.toThrow(/does not open/)
+    await expect(run('restore', bad)).rejects.toThrow(/damaged|another backup key/)
+  })
+
+  it('minds nothing that is older, or is no backup by its name', async () => {
+    await enrolled()
+    await writeFile(join(backups, 'relay-2026-12-01T00-00-00-000Z.kinvue-backup'), 'cut')
+    await writeFile(join(backups, 'notes.txt'), 'mine')
+    await backUp()
+    await rm(data)
+    expect(await run('restore')).toBe(0)
+    // One whose name says nothing may be newer.
+    await rm(data)
+    await writeFile(join(backups, 'moved.kinvue-backup'), 'cut')
+    await expect(run('restore')).rejects.toThrow(/may not be the newest/)
+  })
+
+  // Review of #360: it came first for good.
+  it('refuses one dated after now, and the one before it unless told to', async () => {
+    const { store } = await enrolled()
+    const right = await backUp()
+    const then = await readFile(data, 'utf8')
+    const at = clock
+    clock += 30 * 24 * 60 * 60 * 1000
+    await store.enrolViewer(identity().key, receiveKey(), clock)
+    const ahead = await backUp()
+    const later = await readFile(data, 'utf8')
+    await rm(data)
+    clock = at + 60_000
+    await expect(run('restore')).rejects.toThrow(`${right}, from`)
+    expect(told).toEqual([expect.stringMatching(/2027-01-29 19:10 UTC, .*still to come/)])
+    // Named, it is refused as much, and taken when that is meant.
+    await expect(run('restore', ahead)).rejects.toThrow(`${ahead}, from`)
+    expect(await run('restore', '--not-newest')).toBe(0)
+    expect(await readFile(data, 'utf8')).toBe(then)
+    await rm(data)
+    expect(await run('restore', '--not-newest', ahead)).toBe(0)
+    expect(await readFile(data, 'utf8')).toBe(later)
+    // With no other, as on a new server whose clock is not set: none is taken for it.
+    await rm(data)
+    await rm(right)
+    await expect(run('restore', '--not-newest')).rejects.toThrow(/clock is wrong, set it/)
+    // Two clocks that nearly agree are no reason.
+    clock = Date.parse('2027-01-29T18:10:31.123Z')
+    expect(await run('restore')).toBe(0)
   })
 
   it('refuses one whose date was changed, or that this server’s key did not make', async () => {
@@ -300,6 +426,43 @@ describe('restoring one', () => {
     expect(await run('restore', path)).toBe(0)
   })
 
+  it('leaves no folder behind for a relay’s file it does not restore (review of #360)', async () => {
+    await enrolled()
+    await backUp()
+    env.KINVUE_RELAY_DATA = join(dir, 'mistyped', 'relay.json')
+    const key = typed
+    typed = 'no'
+    await expect(run('restore')).rejects.toThrow(/not a restore key/)
+    expect(await readdir(dir)).not.toContain('mistyped')
+    typed = key
+    expect(await run('restore')).toBe(0)
+    expect(await readdir(join(dir, 'mistyped'))).toEqual(['relay.json'])
+  })
+
+  it('is refused beside a relay started while the key was typed, where there was no folder', async () => {
+    await enrolled()
+    await backUp()
+    const elsewhere = join(dir, 'new', 'relay.json')
+    env.KINVUE_RELAY_DATA = elsewhere
+    let relay: Running | null = null
+    const askKey = async (): Promise<string> => {
+      await mkdir(join(dir, 'new'))
+      relay = await startRelay(
+        { dataFile: elsewhere, host: '127.0.0.1', port: 0, tls: null, trustedProxy: null },
+        { log: () => undefined, tell: () => undefined, showToken: false },
+        () => clock,
+      )
+      await rm(elsewhere, { force: true })
+      return typed
+    }
+    try {
+      const console = { print: () => undefined, tell: () => undefined, askKey }
+      await expect(runCommand(['restore'], env, console, () => clock)).rejects.toThrow(/Another relay/)
+    } finally {
+      await (relay as Running | null)?.close()
+    }
+  })
+
   it('takes the key as pasted, and says what is no key', async () => {
     await enrolled()
     await backUp()
@@ -311,7 +474,8 @@ describe('restoring one', () => {
     typed = `  ${key} \r`
     expect(await run('restore', '--check')).toBe(0)
     typed = newBackupKey().restoreKey
-    await expect(run('restore', '--check')).rejects.toThrow(/No backup there opens/)
+    await expect(run('restore', '--check')).rejects.toThrow(/no backup there both opens/)
+    expect(told).toContainEqual(expect.stringMatching(/made with another backup key/))
   })
 
   it('checks one without restoring it, a relay there and running or not', async () => {
@@ -345,7 +509,7 @@ describe('one made while a recovery card was in use', () => {
 
   it.each([
     [CARD_WAIT_MS, /ends sharing for everyone/],
-    [CARD_WAIT_MS - 1, /Sharing ends for everyone on 2027-01-02 19:10 UTC, unless/],
+    [CARD_WAIT_MS - TIME_TO_CALL_OFF_MS + 1, /Sharing ends for everyone on 2027-01-02 19:10 UTC\. If the card was called off/],
   ])('is not restored until it is said whether the card was called off (%i ms on)', async (after, words) => {
     await inUse(after)
     await expect(run('restore')).rejects.toThrow(/--card-was-called-off.*--card-still-in-use/)
@@ -355,9 +519,18 @@ describe('one made while a recovery card was in use', () => {
     expect(await run('restore', '--check')).toBe(0)
   })
 
+  // Review of #360: a question there invites a guess, and the check-in device can put it right.
+  it('is restored as it was with a day of its 72 hours left, and says until when', async () => {
+    await inUse(CARD_WAIT_MS - TIME_TO_CALL_OFF_MS)
+    expect(await run('restore')).toBe(0)
+    expect(told.join('\n')).toMatch(/2027-01-02 19:10 UTC\. If the card was called off since, opening Kinvue/)
+    expect(await createRelayStore(data).cardStanding(clock)).toMatchObject({ use: { at: expect.any(Number) } })
+  })
+
   it('called off since: sharing goes on, and the card is there to be taken away', async () => {
     await inUse(CARD_WAIT_MS)
     expect(await run('restore', '--card-was-called-off')).toBe(0)
+    expect(told.join('\n')).toMatch(/can be used again until Kinvue is opened/)
     const store = createRelayStore(data)
     await store.expire(clock)
     expect(await store.cardStanding(clock)).toMatchObject({ card: expect.any(String), use: null, viewers: [{ viewer: ann.key }] })
@@ -386,9 +559,49 @@ describe('one made while a recovery card was in use', () => {
   })
 })
 
+// Review of #360: Ctrl+C ended the program as if it had restored something.
+describe('the restore key, typed at a terminal', () => {
+  const typing = (keys: string, terminal = true) => {
+    const input = new PassThrough()
+    const said: string[] = []
+    const key = keyFrom(input, terminal, (text) => said.push(text))
+    input.write(keys)
+    return { input, said, key }
+  }
+
+  it('is read to Enter, and none of it is shown', async () => {
+    const { said, key } = typing('kinvue-restore-x\r')
+    expect(await key).toBe('kinvue-restore-x')
+    expect(said).toEqual(['Restore key (not shown as you type): ', '\n'])
+  })
+
+  it('and Ctrl+C there is a failure, that says so', async () => {
+    await expect(typing('kinvue\x03').key).rejects.toThrow(/^Stopped\. Nothing was restored/)
+  })
+
+  it('and Ctrl+D, or a pipe with nothing in it, is no key', async () => {
+    expect(await typing('\x04').key).toBe('')
+    const piped = typing('', false)
+    piped.input.end()
+    expect(await piped.key).toBe('')
+    expect(piped.said).toEqual([])
+  })
+
+  it('stopped, lets go of the lock', async () => {
+    await enrolled()
+    await backUp()
+    await rm(data)
+    const { key } = typing('\x03')
+    key.catch(() => undefined)
+    const console = { print: () => undefined, tell: () => undefined, askKey: () => key }
+    await expect(runCommand(['restore'], env, console, () => clock)).rejects.toThrow(/Stopped/)
+    expect(await readdir(dir)).not.toContain('relay.json.lock')
+  })
+})
+
 describe('the commands', () => {
   it('say how they are used when they are not', async () => {
-    for (const args of [[], ['stop'], ['backup', 'x'], ['backup-key', '--force'], ['restore', '--force'], ['restore', 'a', 'b']]) {
+    for (const args of [[], ['stop'], ['backup', 'x'], ['backup-key', '--force'], ['restore', '--force'], ['restore', '-check'], ['restore', 'a', 'b']]) {
       told = []
       expect(await run(...args), args.join(' ')).toBe(2)
       expect(told.join('\n')).toMatch(/^Usage: node main\.js start/)
@@ -406,10 +619,13 @@ describe('the commands', () => {
     }
   })
 
-  it('refuse a relative folder of backups to restore from, and ask for one or a file', async () => {
+  it('refuse a relative folder of backups to restore from, and ask for one or a file, before the key', async () => {
     env.KINVUE_RELAY_BACKUP_DIR = './here'
     expect(await run('restore')).toBe(1)
     delete env.KINVUE_RELAY_BACKUP_DIR
     await expect(run('restore')).rejects.toThrow(/Name the backup/)
+    await expect(run('restore', join(dir, 'none'))).rejects.toThrow(`There is no file at ${join(dir, 'none')}`)
+    await expect(run('restore', env.KINVUE_RELAY_BACKUP_KEY!)).rejects.toThrow(/not a backup/)
+    expect(asked).toBe(0)
   })
 })

@@ -8,7 +8,7 @@ import {
   hkdfSync,
   type KeyObject,
 } from 'node:crypto'
-import { readdir, readFile, rm } from 'node:fs/promises'
+import { readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { cardEndsAt } from '@kinvue/core/sync/card'
 import { isKey, isObject } from '@kinvue/core/sync/protocol'
@@ -40,8 +40,16 @@ const FORMAT = 'kinvue-relay-backup/1'
 const KEY_FORMAT = 'kinvue-relay-backup-key/1'
 const RESTORE = 'kinvue-restore-'
 
-/** How long this machine's own copies are kept once a newer one is made. */
-export const KEEP_BACKUPS_MS = 7 * 24 * 60 * 60 * 1000
+const DAY_MS = 24 * 60 * 60 * 1000
+
+/** How long the backups in the relay's folder of them are kept, once newer ones are made. */
+export const KEEP_BACKUPS_MS = 7 * DAY_MS
+
+/** How many of the newest are kept whatever their age. */
+export const KEEP_AT_LEAST = 3
+
+/** The file that says a folder is the one for backups, and not where its disk would be mounted. */
+export const MARKER = 'kinvue-relay-backups.txt'
 
 /** What the server keeps to make backups with. */
 interface BackupKey {
@@ -176,19 +184,30 @@ export function backupConfigFrom(env: Record<string, string | undefined>): Backu
 
 const codeOf = (err: unknown): string | undefined => (err as NodeJS.ErrnoException).code
 
-/** Makes the server's half at `keyFile`, and returns the restore key, for the only time. */
-export async function makeBackupKey(keyFile: string): Promise<string> {
-  const { restoreKey, key } = newBackupKey()
-  try {
-    await writeOnce(keyFile, `${JSON.stringify({ format: KEY_FORMAT, ...key })}\n`, RELAY_FILE_MODE)
-  } catch (err) {
-    if (codeOf(err) !== 'EEXIST') throw err
+/**
+ * Makes the server's half at `keyFile`, and returns the restore key, for the only time. And puts
+ * `MARKER` in the folder backups go in, while whoever runs this is there to see that it is the one.
+ */
+export async function makeBackupKey({ dir, keyFile }: BackupConfig): Promise<string> {
+  if (await isThere(keyFile)) {
     throw new BackupError(
       `There is a backup key at ${keyFile} already, and it was left as it is. To make another, ` +
         'move that file away first, and keep the restore key that goes with it: backups made ' +
         'until now open only with that one.',
     )
   }
+  const noFolder = (folder: string) => (err: unknown) => {
+    if (codeOf(err) !== 'ENOENT') throw err
+    throw new BackupError(`There is no folder at ${folder}, so no key was made. Is its disk mounted?`)
+  }
+  await writeFile(
+    join(dir, MARKER),
+    'Backups of the Kinvue relay go in this folder. While this file is not here none are made, in ' +
+      'case the disk they go on is not mounted.\n',
+  ).catch(noFolder(dir))
+  const { restoreKey, key } = newBackupKey()
+  const text = `${JSON.stringify({ format: KEY_FORMAT, ...key })}\n`
+  await writeOnce(keyFile, text, RELAY_FILE_MODE).catch(noFolder(dirname(keyFile)))
   return restoreKey
 }
 
@@ -215,48 +234,61 @@ async function backupKeyAt(keyFile: string): Promise<BackupKey> {
 /** A backup's name says when it was made, for a person; a restore reads the date inside. */
 const nameOf = (madeAt: number): string =>
   `relay-${new Date(madeAt).toISOString().replace(/[:.]/g, '-')}.kinvue-backup`
-const NAMED = /^relay-[0-9TZ-]+\.kinvue-backup$/
+const NAMED = /^relay-(\d{4}-\d\d-\d\d)T(\d\d)-(\d\d)-(\d\d)-(\d{3})Z\.kinvue-backup$/
 const ANY = /\.kinvue-backup$/
 
-/** A backup in a folder: where it is, and what can be read of it unopened. */
-interface Found {
-  path: string
-  madeAt: number
-  to: string
+/** The date a name of ours gives, or null for any other name. */
+function dateIn(name: string): number | null {
+  const [, day, h, m, s, ms] = NAMED.exec(name) ?? []
+  const at = Date.parse(`${day ?? ''}T${h ?? ''}:${m ?? ''}:${s ?? ''}.${ms ?? ''}Z`)
+  return Number.isNaN(at) ? null : at
 }
 
-/** The backups in `dir` whose names match. One that is no backup is left out. */
+/** A file in a folder that has a backup's name, and what can be read of it unopened. */
+interface Found {
+  path: string
+  /** By its own date; for one cut short or damaged, by its name's, or null with none. */
+  madeAt: number | null
+  whole: boolean
+}
+
+/** The files in `dir` whose names match. */
 async function backupsIn(dir: string, names: RegExp): Promise<Found[]> {
   const found: Found[] = []
   for (const name of await readdir(dir)) {
     if (!names.test(name)) continue
     const path = join(dir, name)
     const backup = backupIn(await readFile(path, 'utf8').catch(() => ''))
-    // Not kept whole: a week of them is more than one relay's file.
-    if (backup !== null) found.push({ path, madeAt: backup.madeAt, to: backup.to })
+    // Its text is not kept: a folder of them is more than one relay's file.
+    found.push({ path, madeAt: backup?.madeAt ?? dateIn(name), whole: backup !== null })
   }
   return found
 }
 
 export interface MadeBackup {
   path: string
-  /** How many of this machine's own older ones were removed after it. */
+  /** How many older ones were removed after it. */
   removed: number
+  /** One already there and dated after this one, which a restore would stop at, or null. */
+  ahead: { path: string; madeAt: number } | null
 }
 
 /**
- * A backup of `dataFile` made now, and then its own earlier ones past `KEEP_BACKUPS_MS` removed.
+ * A backup of `dataFile` made now, and then old ones removed.
  *
  * Beside a running relay, and without its lock: the relay puts each new file in place whole
  * (`replaceFile`), so what is read is always one it wrote, and nothing here writes to it.
  *
  * - **Read as the relay reads it first.** One the relay would refuse is no backup, and would
  *   have the good ones removed after it.
- * - **The folder is never made.** Backups go to another disk, and one not mounted leaves an
- *   empty place: made there, the copies would sit on the disk they are a guard against losing.
+ * - **Only where `MARKER` is.** Backups go to another disk, and one not mounted leaves an empty
+ *   folder in its place: the copies would sit on the disk they are a guard against losing.
  * - **Old ones go**, because they keep what the relay's own retention has dropped (T4), and
- *   because the newest is the only one right to restore (T21). Only those with a name this
- *   gives, made with this key; what was copied elsewhere is whoever copied it's to remove.
+ *   because the newest is the only one right to restore (T21): any with a name this gives,
+ *   whatever key made it (review of #360), past `KEEP_BACKUPS_MS`. What was copied elsewhere is
+ *   whoever copied it's to remove.
+ * - **But not the last few** (`KEEP_AT_LEAST`, review of #360). After a gap in the backups, or with
+ *   the clock set far ahead, one run would otherwise leave this one alone.
  */
 export async function makeBackup(dataFile: string, config: BackupConfig, now: number): Promise<MadeBackup> {
   const key = await backupKeyAt(config.keyFile)
@@ -268,21 +300,43 @@ export async function makeBackup(dataFile: string, config: BackupConfig, now: nu
     throw new BackupError(`There is no relay file at ${dataFile}, so there is nothing to back up.`)
   }
   relayFileSummary(text)
-  const path = join(config.dir, nameOf(now))
-  try {
-    // Renamed into place and not linked, as `writeOnce` does: a USB disk may have no links.
-    await replaceFile(path, sealBackup(text, key, now), RELAY_FILE_MODE)
-  } catch (err) {
-    if (codeOf(err) !== 'ENOENT') throw err
-    throw new BackupError(`There is no folder at ${config.dir}, so no backup was made. Is its disk mounted?`)
+  if (!(await isThere(join(config.dir, MARKER)))) {
+    throw new BackupError(
+      `No backup was made: ${config.dir} has no file named ${MARKER}, which backup-key puts there. ` +
+        'If that folder is on another disk, is the disk mounted? If it is a new folder for backups, ' +
+        'make an empty file of that name in it.',
+    )
   }
+  const path = join(config.dir, nameOf(now))
+  // Renamed into place and not linked, as `writeOnce` does: a USB disk may have no links.
+  await replaceFile(path, sealBackup(text, key, now), RELAY_FILE_MODE)
+
+  const found = await backupsIn(config.dir, NAMED)
+  const newestFirst = found.filter(({ whole }) => whole).sort((a, b) => (b.madeAt ?? 0) - (a.madeAt ?? 0))
+  const last = new Set(newestFirst.slice(0, KEEP_AT_LEAST))
   let removed = 0
-  for (const old of await backupsIn(config.dir, NAMED)) {
-    if (old.to !== key.to || now - old.madeAt < KEEP_BACKUPS_MS) continue
+  for (const old of found) {
+    if (last.has(old) || old.madeAt === null || now - old.madeAt < KEEP_BACKUPS_MS) continue
     await rm(old.path, { force: true })
     removed += 1
   }
-  return { path, removed }
+  await dropUnfinished(config.dir, now)
+  const [first] = newestFirst
+  const isAhead = first !== undefined && first.madeAt !== null && first.madeAt > now
+  return { path, removed, ahead: isAhead ? { path: first.path, madeAt: first.madeAt! } : null }
+}
+
+const TMP = '.tmp'
+
+/**
+ * What a run cut off part way left: a backup under a temporary name, which nothing reads or
+ * would remove (review of #360). Not one of the last day, which another run may be writing.
+ */
+async function dropUnfinished(dir: string, now: number): Promise<void> {
+  for (const name of await readdir(dir)) {
+    const madeAt = name.endsWith(TMP) ? dateIn(name.slice(0, -TMP.length)) : null
+    if (madeAt !== null && now - madeAt >= DAY_MS) await rm(join(dir, name), { force: true })
+  }
 }
 
 /** What whoever restores has said, in the command's options. */
@@ -297,12 +351,19 @@ export interface RestoreChoices {
   card: 'called-off' | 'in-use' | null
 }
 
-const DAY_MS = 24 * 60 * 60 * 1000
+/** How far ahead of this machine's clock a backup may be dated: two clocks that nearly agree. */
+const CLOCK_SKEW_MS = 60 * 60 * 1000
+
+/**
+ * With this much of a card's 72 hours left, the check-in device is left to call it off again: it
+ * does as it starts and at each check-in, and most days have one.
+ */
+export const TIME_TO_CALL_OFF_MS = DAY_MS
 
 /** How long before `now`, in the largest unit that says something. */
 function ago(at: number, now: number): string {
   const past = now - at
-  if (past < 0) return "after this machine's clock says it is now: check the clock"
+  if (past < 0) return "after this machine's clock says it is now"
   const [n, unit] =
     past >= 2 * DAY_MS
       ? [Math.floor(past / DAY_MS), 'days']
@@ -311,45 +372,46 @@ function ago(at: number, now: number): string {
         : [Math.floor(past / 60_000), 'minutes']
   return `${String(n)} ${unit} ago`
 }
-const dated = (at: number): string => new Date(at).toISOString().replace(/:\d\d\.\d+Z$/, ' UTC').replace('T', ' ')
+/** A time for a person to read, to the minute. */
+export const dated = (at: number): string => new Date(at).toISOString().replace(/:\d\d\.\d+Z$/, ' UTC').replace('T', ' ')
 
 /**
- * Restores a backup to `dataFile`, where there must be nothing, and tells `tell` what it is.
- * With no `dataFile`, everything but writing it. Returns the backup's path. The caller holds the
- * relay's lock.
+ * The relay's file as a backup has it, for `writeRestored` to put at `dataFile`, with `tell` told
+ * what it is. With no `dataFile`, only to see that it opens.
  *
  * - **Never over a file that is there.** One the relay reads is newer than any backup of it,
  *   and one it does not read is for a person to move away and keep.
- * - **Only the newest** (T21) of those beside it and in the folder of backups, that this key
- *   opens; an older one only when told so. A newer one it does not open is said, and is no
- *   reason to stop: being damaged is how an older one comes to be wanted.
+ * - **Only the newest** (T21) of those beside it and in the folder of backups (`theOneToRestore`).
  * - **Never a recovery card's use without asking.** From a backup made while one was in use, the
  *   relay goes on to end every share, at its first look at the file once the 72 hours are over,
  *   before the check-in device can call it off again (KV-352). The relay cannot tell a card
- *   called off since from one that was not; whoever restores it can ask the household.
+ *   called off since from one that was not; whoever restores it can ask the household. With
+ *   `TIME_TO_CALL_OFF_MS` left it is not asked, only said (review of #360): the device puts it
+ *   right by itself, and a guess that it was called off would undo a use that was meant.
+ * - **The key is asked for last** (review of #360): it is somewhere else, and is not to be fetched
+ *   for something that could have been refused without it.
  */
-export async function restoreBackup(
+export async function openBackup(
   dataFile: string | null,
   dir: string | null,
   choices: Omit<RestoreChoices, 'check'>,
-  typedKey: string,
+  askKey: () => Promise<string>,
   tell: (line: string) => void,
   now: number,
 ): Promise<string> {
-  const secret = restoreKeyOf(typedKey)
-  if (secret === null) {
-    throw new BackupError(`That is not a restore key: it starts with ${RESTORE} and has 43 characters after it.`)
-  }
   if (dataFile !== null && (await isThere(dataFile))) {
     throw new BackupError(
       `There is a file at ${dataFile} already, and it was left as it is. If the relay starts on ` +
         'it, it is newer than any backup: use it. If not, move it away, keep it, and restore again.',
     )
   }
-  const chosen = await theOneToRestore(dir, choices, secret, tell)
-  const { path, madeAt } = chosen
+  const candidates = await candidatesIn(dir, choices.file)
+  const secret = restoreKeyOf(await askKey())
+  if (secret === null) {
+    throw new BackupError(`That is not a restore key: it starts with ${RESTORE} and has 43 characters after it.`)
+  }
+  const { path, madeAt, text } = await theOneToRestore(candidates, choices.notNewest, secret, tell, now)
   tell(`${path} was made on ${dated(madeAt)}, ${ago(madeAt, now)}.`)
-  let { text } = chosen
   const { viewers, enrolled, cardUsedAt } = relayFileSummary(text)
   tell(
     `It has ${enrolled ? 'a check-in device' : 'no check-in device'} and ${String(viewers)} ` +
@@ -361,28 +423,36 @@ export async function restoreBackup(
       `When it was made, a recovery card was in use, from ${dated(cardUsedAt)}. ` +
         (ends <= now
           ? 'Its 72 hours are over, so a relay started on this ends sharing for everyone.'
-          : `Sharing ends for everyone on ${dated(ends)}, unless it is called off.`),
+          : `Sharing ends for everyone on ${dated(ends)}. If the card was called off since, opening ` +
+            'Kinvue at the check-in computer before then calls it off again.'),
     )
-    if (choices.card === null && dataFile !== null) {
+    if (choices.card === null && dataFile !== null && ends - now < TIME_TO_CALL_OFF_MS) {
       throw new BackupError(
         'Nothing was restored. Ask at the check-in computer, or whoever has the card, whether it ' +
           'was called off since. If it was, add --card-was-called-off: sharing goes on. If it was ' +
           'not, or that computer is gone, add --card-still-in-use: sharing ends as the card said.',
       )
     }
-    if (choices.card === 'called-off') text = withCardUnused(text)
+    if (choices.card === 'called-off') {
+      tell(
+        'Restored as called off. The card can be used again until Kinvue is opened at the check-in ' +
+          'computer, which takes it away: do that soon. If it was not called off after all, whoever ' +
+          'has it has to use it again.',
+      )
+      return withCardUnused(text)
+    }
   }
-  if (dataFile === null) {
-    tell('It opens, and a relay can start on it. Nothing was restored.')
-    return path
-  }
+  return text
+}
+
+/** What `openBackup` gave, put at `dataFile`, where there is nothing. The caller holds the lock. */
+export async function writeRestored(dataFile: string, text: string, tell: (line: string) => void): Promise<void> {
   await writeOnce(dataFile, text, RELAY_FILE_MODE)
   tell(
     `Restored to ${dataFile}. Start the relay, then open Kinvue at the check-in computer: it tells ` +
       'the relay again who was approved or removed since. Check-ins the backup is too old to have ' +
       'are sent again if a phone had not collected them.',
   )
-  return path
 }
 
 const isThere = (path: string): Promise<boolean> =>
@@ -391,19 +461,24 @@ const isThere = (path: string): Promise<boolean> =>
     (err: unknown) => codeOf(err) !== 'ENOENT',
   )
 
-/** The backup to restore, opened: the one named, or else the newest that opens. */
-async function theOneToRestore(
-  dir: string | null,
-  { file, notNewest }: Pick<RestoreChoices, 'file' | 'notNewest'>,
-  secret: Buffer,
-  tell: (line: string) => void,
-): Promise<{ path: string; madeAt: number; text: string }> {
+/** The backup named, if one was, and every one that might be newer. */
+interface Candidates {
+  given: { path: string; madeAt: number } | null
+  all: Found[]
+}
+
+/** Looked for before the key is asked for. */
+async function candidatesIn(dir: string | null, file: string | null): Promise<Candidates> {
   const named = file === null ? null : resolve(file)
-  let given: { path: string; backup: Backup } | null = null
+  let given: Candidates['given'] = null
   if (named !== null) {
-    const backup = backupIn(await readFile(named, 'utf8'))
-    if (backup === null) throw new BackupError(`${named} is not a backup of a relay.`)
-    given = { path: named, backup }
+    const text = await readFile(named, 'utf8').catch((err: unknown) => {
+      if (codeOf(err) === 'ENOENT') throw new BackupError(`There is no file at ${named}.`)
+      throw err
+    })
+    const backup = backupIn(text)
+    if (backup === null) throw new BackupError(`${named} is not a backup of a relay, or is damaged.`)
+    given = { path: named, madeAt: backup.madeAt }
   }
   // Beside the one named too: that may be a disk the folder of backups was copied to.
   const dirs = new Set([dir, named === null ? null : dirname(named)].filter((d) => d !== null))
@@ -420,26 +495,74 @@ async function theOneToRestore(
     all.push(...found)
   }
   if (given === null && all.length === 0) throw new BackupError(`There is no backup in ${[...dirs].join(', ')}.`)
-  const after = given?.backup.madeAt ?? -Infinity
-  const newer = all.filter(({ madeAt }) => madeAt > after).sort((a, b) => b.madeAt - a.madeAt)
-  for (const { path, madeAt } of newer) {
+  return { given, all }
+}
+
+/**
+ * The backup to restore, opened: the one named, or else the newest that opens.
+ *
+ * **Refused whenever it may not be the newest, named or not** (review of #360), unless `notNewest`
+ * says that is meant. A newer one that opens is one reason. So is one that may be newer and cannot
+ * be used: made with another key, damaged, or dated after now, which a clock set wrong gives and
+ * which would otherwise come first for good. Each is told, with what was wrong with it.
+ */
+async function theOneToRestore(
+  { given, all }: Candidates,
+  notNewest: boolean,
+  secret: Buffer,
+  tell: (line: string) => void,
+  now: number,
+): Promise<{ path: string; madeAt: number; text: string }> {
+  const to = rawPublic(privateOf(secret))
+  const ahead = (madeAt: number): boolean => madeAt > now + CLOCK_SKEW_MS
+  const AHEAD = "which this machine's clock says is still to come. One of the two clocks was wrong."
+  const read = async (path: string): Promise<{ text: string } | { wrong: string }> => {
     const backup = backupIn(await readFile(path, 'utf8'))
-    const text = backup === null ? null : opened(backup, secret)
-    if (text === null) {
-      tell(`${path} is dated ${dated(madeAt)}, but this key does not open it, or it is damaged.`)
+    if (backup === null) return { wrong: 'and is damaged.' }
+    if (backup.to !== to) return { wrong: 'and was made with another backup key.' }
+    const text = opened(backup, secret)
+    return text === null ? { wrong: 'and does not open: it is damaged, or was not made by this relay.' } : { text }
+  }
+
+  let chosen: { path: string; madeAt: number; text: string } | null = null
+  const doubts: string[] = []
+  if (given !== null) {
+    const got = await read(given.path)
+    if ('wrong' in got) throw new BackupError(`${given.path} is dated ${dated(given.madeAt)}, ${got.wrong}`)
+    if (ahead(given.madeAt)) doubts.push(`${given.path} is dated ${dated(given.madeAt)}, ${AHEAD}`)
+    chosen = { ...given, text: got.text }
+  }
+  const newer = all
+    .filter(({ madeAt }) => madeAt === null || given === null || madeAt > given.madeAt)
+    .sort((a, b) => (b.madeAt ?? Infinity) - (a.madeAt ?? Infinity))
+  for (const { path, madeAt, whole } of newer) {
+    if (madeAt === null || !whole) {
+      doubts.push(`${path} is damaged, and may be newer.`)
       continue
     }
-    if (given === null) return { path, madeAt, text }
-    if (notNewest) break
+    const got = ahead(madeAt) ? { wrong: AHEAD } : await read(path)
+    if ('wrong' in got) {
+      doubts.push(`${path} is dated ${dated(madeAt)}, ${got.wrong}`)
+      continue
+    }
+    if (given === null) chosen = { path, madeAt, text: got.text }
+    else doubts.push(`${path} is newer, from ${dated(madeAt)}, and opens.`)
+    break
+  }
+  for (const doubt of doubts) tell(doubt)
+  if (chosen === null) {
     throw new BackupError(
-      `Nothing was restored: ${path} is newer, from ${dated(madeAt)}. A relay restored from an ` +
-        'older one forgets more of who was removed. Restore that one, or add --not-newest.',
+      'Nothing was restored: no backup there both opens with this restore key and is dated before ' +
+        "now. If this machine's clock is wrong, set it and try again. If it is right, name the " +
+        'backup to restore and add --not-newest.',
     )
   }
-  if (given === null) throw new BackupError('No backup there opens with this restore key.')
-  const text = opened(given.backup, secret)
-  if (text === null) {
-    throw new BackupError(`${given.path} does not open: this is another backup's restore key, or it is damaged.`)
+  if (doubts.length > 0 && !notNewest) {
+    throw new BackupError(
+      `Nothing was restored: ${chosen.path}, from ${dated(chosen.madeAt)}, may not be the newest. A ` +
+        'relay restored from an older one forgets more of who was removed. To restore it all the ' +
+        'same, add --not-newest.',
+    )
   }
-  return { path: given.path, madeAt: given.backup.madeAt, text }
+  return chosen
 }

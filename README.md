@@ -747,7 +747,9 @@ node main.js backup-key
 
 It prints a **restore key**, once. Keep that somewhere other than the server, such as a password
 manager or on paper: without it no backup opens. The server keeps the other half, which makes
-backups and cannot open one.
+backups and cannot open one. It also puts a file, `kinvue-relay-backups.txt`, in the folder for
+backups, so have that folder's disk mounted. No backup is made where that file is not, since the
+disk is then most likely not mounted. If you move to another folder, copy that file there.
 
 **Then every day, from cron or a timer:**
 
@@ -755,9 +757,11 @@ backups and cannot open one.
 node main.js backup
 ```
 
-It is safe beside a running relay. Each backup is encrypted and has its date in its name. The
-command removes its own backups older than a week, once a newer one is made. It exits with an
-error, and removes nothing, if it could not make one, so have the timer tell somebody.
+It is safe beside a running relay. Each backup is encrypted and has its date in its name. Once one
+is made, the command removes those older than a week, but always leaves the newest three. Give
+each relay a folder of its own. It exits with an error, and removes nothing, if it could not make
+one; and with an error, with the backup made, if one in the folder is dated later, which means
+that the clock is or was wrong. So have the timer tell somebody.
 
 - **Keep copies off the server**, on another machine or disk. A backup on the disk that fails is
   no backup. Copy the folder after each backup.
@@ -775,15 +779,20 @@ node main.js restore
 - **Only if the relay's file is gone or will not open.** A file that opens is newer than any
   backup. The command never writes over one: move a damaged file away, and keep it.
 - **It takes the newest backup it finds**, and says how old it is. Name a file to restore a copy
-  from somewhere else. One that is not the newest is refused: a relay restored from it has
-  forgotten more of who was removed. `--not-newest` overrides that.
-- **If a recovery card was in use when it was made**, it stops and asks. A relay started on that
-  file ends sharing for everyone once the card's 72 hours are over, even if the card was called
-  off since. Ask at the check-in computer, or whoever has the card. Then add
-  `--card-was-called-off`, or `--card-still-in-use` if it was not or that computer is gone.
+  from somewhere else.
+- **It stops if that may not be the newest**, named or not, and says why: a newer one is there, or
+  one that may be newer is damaged, was made with another key, or is dated in the future. A relay
+  restored from an older one has forgotten more of who was removed. If a date is wrong, check this
+  machine's clock first. `--not-newest` restores it all the same.
+- **If a recovery card was in use when it was made**, and its 72 hours are over or will be within a
+  day, it stops and asks. A relay started on that file ends sharing for everyone at the end of
+  them, even if the card was called off since. Ask at the check-in computer, or whoever has the
+  card. Then add `--card-was-called-off`, or `--card-still-in-use` if it was not or that computer
+  is gone. With longer left it only says so: the check-in computer calls the card off again.
 - **Then start the relay, and open Kinvue at the check-in computer.** It tells the relay again who
   was approved and removed since, and which card is good, and sends again what phones had not
-  collected. Until it does, someone removed since the backup can fetch what was waiting for them.
+  collected. Do it soon: until then, someone removed since the backup can fetch what was waiting
+  for them, and a card called off since can be used again.
 - **What does not come back:** when each phone fetched, since the backup. And someone both
   approved and removed since is unknown to the relay, so their phone is not told that sharing
   ended.
@@ -806,7 +815,8 @@ ends of the protocol read it, or in `relay/server.ts` for what only the relay en
 | `MAX_FAILED_ATTEMPTS` in `ATTEMPT_WINDOW_MS` | `relay/server.ts` | 10 failures in 10 min from one address at the open routes (the device's token; joining a pairing, and revealing in one), then refused until the window passes. Behind a reverse proxy that is one limit for everyone, unless `KINVUE_RELAY_TRUSTED_PROXY` names it |
 | `MAX_ADDRESSES_COUNTED` | `relay/server.ts` | 10000 addresses the attempt ledger counts apart, an IPv6 address by its /64. Past it, a new address is counted with every other new one, as one: bounded memory, fail-closed |
 | `MAX_CONNECTIONS` | `relay/server.ts` | 64 open at once |
-| `KEEP_BACKUPS_MS` | `relay/backup.ts` | 7 days — how long the relay's own backups are kept, once a newer one is made (KV-359) |
+| `KEEP_BACKUPS_MS` · `KEEP_AT_LEAST` | `relay/backup.ts` | 7 days — how long the relay's own backups are kept, once newer ones are made · 3 — how many of the newest are kept whatever their age (KV-359) |
+| `TIME_TO_CALL_OFF_MS` | `relay/backup.ts` | 1 day — with less than this left of a recovery card's 72 hours, a restore asks whether the card was called off since (KV-359) |
 | `EXPIRE_EVERY_MS` | `relay/server.ts` | 1 hour — how often retention runs |
 | `RETRY_FIRST_MS` · `RETRY_MOST_MS` · `ASK_AGAIN_MS` | `app/main/outbox-send.ts` | The check-in device's side (KV-304): 30 s, doubling to 15 min, between tries while the relay does not answer · 5 min between asking what each phone has, while one has not collected something |
 

@@ -483,6 +483,40 @@ describe('a relay restored by its own commands', () => {
     expect(failures).toEqual([])
   })
 
+  // Review of #360: the card is good again until the check-in device is opened.
+  it('and that card used once more, before the check-in device is opened: called off by it all the same', async () => {
+    const ana = await approved('Ana')
+    const paper = await card()
+    await paper.use()
+    // Told that sharing will end, and not yet that it was called off.
+    await receive(ana)
+    await run('backup')
+    await callOff()
+    home.clock.at += CARD_WAIT_MS
+    await restore('--card-was-called-off')
+    expect(await paper.use()).toMatchObject({ standing: { use: { at: home.clock.at } } })
+    await pass()
+    expect(await paper.standing()).toEqual({ outcome: 'not-known' })
+    // The device's word that it is void is at the relay again, for a phone that never had it.
+    const { key } = list.cards.now()!.void[0]!
+    expect(await home.relay.voidCards()).toMatchObject([{ card: key }])
+    home.clock.at += CARD_WAIT_MS
+    expect(await receive(ana)).toMatchObject({ kind: 'received' })
+  })
+
+  it('from while one since called off was in use, with days left: nothing asked, and called off again', async () => {
+    const ana = await approved('Ana')
+    const paper = await card()
+    await paper.use()
+    await run('backup')
+    await callOff()
+    await restore()
+    await pass()
+    home.clock.at += CARD_WAIT_MS
+    expect(await receive(ana)).toMatchObject({ kind: 'received' })
+    expect(await paper.standing()).toEqual({ outcome: 'not-known' })
+  })
+
   it('said by mistake to have been called off: the card can be used again', async () => {
     const ana = await approved('Ana')
     const paper = await card()

@@ -1,13 +1,23 @@
-import { link, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
+import { link, mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { uptime } from 'node:os'
 import { dirname, isAbsolute } from 'node:path'
 import { createInterface } from 'node:readline'
-import { Writable } from 'node:stream'
+import { type Readable, Writable } from 'node:stream'
 import { BlockList, isIP } from 'node:net'
 import type { AddressInfo } from 'node:net'
 import { pathToFileURL } from 'node:url'
 import { ENROL_TOKEN_TTL_MS } from '@kinvue/core/sync/protocol'
-import { BACKUP_DIR_WANTED, backupConfigFrom, makeBackup, makeBackupKey, restoreBackup, type RestoreChoices } from './backup'
+import {
+  BACKUP_DIR_WANTED,
+  backupConfigFrom,
+  BackupError,
+  dated,
+  makeBackup,
+  makeBackupKey,
+  openBackup,
+  type RestoreChoices,
+  writeRestored,
+} from './backup'
 import { createRelayServer, plainAddress } from './server'
 import { keepToOwnUser } from '@kinvue/core/session/replace'
 import { createRelayStore, DeviceEnrolledError, RELAY_FILE_MODE } from './store'
@@ -440,17 +450,19 @@ const USAGE = `Usage: node main.js start
        node main.js backup-key
          Makes the key backups are encrypted with, and prints the half to keep elsewhere, once.
        node main.js backup
-         Backs the relay's file up, running or not.
+         Backs the relay's file up, running or not, and removes old backups.
        node main.js restore [--check] [--not-newest]
                             [--card-was-called-off | --card-still-in-use] [file]
          Restores the newest backup, or the one named, and asks for the restore key.
          --check opens it and says what it is, and restores nothing.
+         --not-newest restores one that may not be the newest.
 `
 
 /** `restore`'s options from what was typed, or null when they are not ones it has. */
 export function restoreChoicesFrom(args: string[]): RestoreChoices | null {
-  const files = args.filter((arg) => !arg.startsWith('--'))
-  const options = new Set(args.filter((arg) => arg.startsWith('--')))
+  // One dash too: `-check` is a slip for an option, and not a file (review of #360).
+  const files = args.filter((arg) => !arg.startsWith('-'))
+  const options = new Set(args.filter((arg) => arg.startsWith('-')))
   const has = (option: string): boolean => options.delete(option)
   const check = has('--check')
   const notNewest = has('--not-newest')
@@ -496,7 +508,7 @@ export async function runCommand(
     const backups = backupConfigFrom(env)
     if (typeof backups === 'string') return wrong(backups)
     if (command === 'backup-key') {
-      const key = await makeBackupKey(backups.keyFile)
+      const key = await makeBackupKey(backups)
       print(key)
       tell(
         'This is the restore key, and this is the only time it is shown. Keep it somewhere other ' +
@@ -507,46 +519,67 @@ export async function runCommand(
     }
     const config = configFrom(env)
     if (typeof config === 'string') return wrong(config)
-    const { path, removed } = await makeBackup(config.dataFile, backups, now())
+    const { path, removed, ahead } = await makeBackup(config.dataFile, backups, now())
     print(path)
     if (removed > 0) tell(`Removed ${String(removed)} older than a week.`)
-    return 0
+    if (ahead === null) return 0
+    // An error, so that whatever hears of the timer's failures hears of this: `restore` would stop.
+    return wrong(
+      `The backup was made, but ${ahead.path} is dated later than it, ${dated(ahead.madeAt)}. Check ` +
+        "this machine's clock. If it is right, move that one away: `restore` stops while it is there.",
+    )
   }
   // The folder alone, and not needed where a backup is named: the server these were set on may
   // be gone, with everything but a copy of its backups.
   const dir = env.KINVUE_RELAY_BACKUP_DIR ?? null
   if (dir !== null && !isAbsolute(dir)) return wrong(BACKUP_DIR_WANTED)
   if (choices.check) {
-    await restoreBackup(null, dir, choices, await askKey(), tell, now())
+    await openBackup(null, dir, choices, askKey, tell, now())
+    tell('It opens, and a relay can start on it. Nothing was restored.')
     return 0
   }
   const config = configFrom(env)
   if (typeof config === 'string') return wrong(config)
-  // A new server has no folder yet, and the lock goes in it.
-  await mkdir(dirname(config.dataFile), { recursive: true })
-  const unlock = await lock(config.dataFile, now)
+  // A new server has no folder yet, and the lock goes in it. With none, no relay is running on that
+  // file, and none is made until there is something to put there (review of #360): a restore
+  // refused, or a path mistyped, leaves nothing behind.
+  const folder = dirname(config.dataFile)
+  const holding = (): Promise<() => Promise<void>> => lock(config.dataFile, now)
+  let unlock = (await stat(folder).catch(() => null)) === null ? null : await holding()
   try {
-    await restoreBackup(config.dataFile, dir, choices, await askKey(), tell, now())
+    const text = await openBackup(config.dataFile, dir, choices, askKey, tell, now())
+    if (unlock === null) {
+      await mkdir(folder, { recursive: true })
+      unlock = await holding()
+    }
+    await writeRestored(config.dataFile, text, tell)
   } finally {
-    await unlock()
+    await unlock?.()
   }
   return 0
 }
 
-/** One line from standard input. At a terminal it is asked for, and not shown as it is typed. */
-function keyFromInput(): Promise<string> {
-  const terminal = process.stdin.isTTY === true
-  if (terminal) process.stderr.write('Restore key (not shown as you type): ')
+/**
+ * One line from `input`. At a terminal it is asked for, by `say`, and not shown as it is typed.
+ * Ctrl+C there throws: left to itself, `readline` only stops reading, and the program then ends
+ * as if it had restored something, with its lock left behind (review of #360).
+ */
+export function keyFrom(input: Readable, terminal: boolean, say: (text: string) => void): Promise<string> {
+  if (terminal) say('Restore key (not shown as you type): ')
   const nowhere = new Writable({ write: (_chunk, _encoding, done) => done() })
-  const lines = createInterface({ input: process.stdin, output: nowhere, terminal })
-  return new Promise((resolve) => {
+  const lines = createInterface({ input, output: nowhere, terminal })
+  return new Promise((resolve, reject) => {
+    lines.once('SIGINT', () => {
+      reject(new BackupError('Stopped. Nothing was restored.'))
+      lines.close()
+    })
     lines.once('line', (line) => {
       resolve(line)
       lines.close()
     })
     // Ended with nothing typed: no key, which is then said.
     lines.once('close', () => {
-      if (terminal) process.stderr.write('\n')
+      if (terminal) say('\n')
       resolve('')
     })
   })
@@ -559,7 +592,7 @@ async function main(): Promise<void> {
     process.exitCode = await runCommand(args, process.env, {
       print: writerTo(process.stdout),
       tell: writerTo(process.stderr),
-      askKey: keyFromInput,
+      askKey: () => keyFrom(process.stdin, process.stdin.isTTY === true, (text) => process.stderr.write(text)),
     })
     return
   }
