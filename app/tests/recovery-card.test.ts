@@ -286,7 +286,7 @@ describe('against the relay', () => {
         signVoidCard: (card) => signVoidCard(secrets, card),
       },
       now: () => clock,
-    })), await there())).toEqual({ outcome: 'refused', status: 422 })
+    })), await there())).toMatchObject({ outcome: 'refused', status: 422 })
   })
 
   it('takes an answer that is no standing for none', async () => {

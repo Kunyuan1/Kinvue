@@ -388,6 +388,13 @@ const CARD_NOT_KEPT =
   'This computer could not write down that a card is being made, so the relay was not asked for ' +
   'one. Try again.'
 
+const CARD_NOT_WRITTEN =
+  'The card was made, but this computer could not write that down, so its code is not shown and ' +
+  'nobody has it. Make another in its place.'
+
+/** How long a cancel waits for this computer to write it down before the relay is asked. */
+export const WRITE_FIRST_MS = 2_000
+
 /** Thrown to stop a card being made when that could not be written here first. */
 class CardNotKept extends Error {}
 
@@ -411,7 +418,7 @@ function noGoodCardOf(cards: CardsKept, address: string | null): NoGoodCard | nu
   // Of the relay that says so: another's cards did nothing there (second review of #354).
   const gone = cards.void.filter((v) => v.address === address)
   const current = cards.current?.address === address ? cards.current : null
-  if (gone.length === 0 || cards.making !== null) return null
+  if (gone.length === 0 || cards.making?.address === address) return null
   if (current !== null) return current.usedAt === null ? 'not-seen' : null
   return gone.some((v) => !v.told) ? 'unheard' : 'heard'
 }
@@ -840,8 +847,8 @@ export function createSharing(options: SharingOptions): Sharing {
   }
 
   /**
-   * What came of a card, for a relay restored from a backup (KV-352). Not waited for: what was
-   * about to be asked is written already, and the outbox's pass settles it.
+   * What came of a card asked about, for a relay restored from a backup (KV-352). Not waited for:
+   * what was about to be asked is written already, and the outbox's pass settles it.
    */
   const noted = (keeping: Promise<void>): void => {
     keeping.catch((err: unknown) => {
@@ -860,6 +867,17 @@ export function createSharing(options: SharingOptions): Sharing {
     } catch (err) {
       console.error('That a recovery card is being made could not be written.', err)
       if (viewers.status() !== 'unreadable') throw new CardNotKept()
+    }
+  }
+
+  /** Writes that the relay took a card: whether its code may be shown, by the same exception. */
+  const nowMade = async (card: CardMade): Promise<boolean> => {
+    try {
+      await viewers.cards.made(card)
+      return true
+    } catch (err) {
+      console.error('That a recovery card was made could not be written.', err)
+      return viewers.status() === 'unreadable'
     }
   }
 
@@ -1320,8 +1338,13 @@ export function createSharing(options: SharingOptions): Sharing {
           }
           cardTurned()
           letGo()
-          // Another is there. A refusal says nothing of an ask before it whose answer was lost.
-          if (made.outcome === 'in-use' || made.outcome === 'changed') {
+          // Another is there, or it was refused outright (third review of #354). Refused only when
+          // asked again, the relay may have taken it at the ask whose answer was lost.
+          if (
+            made.outcome === 'in-use' ||
+            made.outcome === 'changed' ||
+            (made.outcome === 'refused' && !finishing)
+          ) {
             noted(viewers.cards.settled(made.key, 'not-made'))
           }
           if (made.outcome === 'unreachable') {
@@ -1337,7 +1360,12 @@ export function createSharing(options: SharingOptions): Sharing {
             place.drop(made.outcome === 'refused' && !ended)
             return { ok: false, words: ended ? CARD_ENDED : CARD_NOT_MADE[made.outcome] }
           }
-          noted(viewers.cards.made({ key: made.key, address, replaces: made.replaces }))
+          // Before its code is shown (third review of #354): not written, a relay restored before the
+          // next pass could have it taken for never made, with the code on paper by then.
+          if (!(await nowMade({ key: made.key, address, replaces: made.replaces }))) {
+            place.drop(false)
+            return { ok: false, words: CARD_NOT_WRITTEN }
+          }
           const madeOn = dayOf({ capturedAt: new Date(now()).toISOString() })
           if (!(await place.show({ code: made.code, address, madeOn }))) {
             const words =
@@ -1371,12 +1399,19 @@ export function createSharing(options: SharingOptions): Sharing {
           const { card } = standing
           // Void here from before the relay is asked, whatever it answers, since the person said so
           // and the card's own signature showed that it was used: until it is known to have heard,
-          // the outbox's pass asks again (`card-agrees.ts`). Not written, it is still cancelled.
+          // the outbox's pass asks again (`card-agrees.ts`). Not written, or not soon, it is still
+          // cancelled: a write that is slow is not what sharing ends by (third review of #354).
           const came = await client.cancelCard(standing, async () => {
             if (card === null) return
-            await viewers.cards.voided(card, address, false).catch((err: unknown) => {
+            const writing = viewers.cards.voided(card, address, false).catch((err: unknown) => {
               console.error('That the recovery card is void could not be written here.', err)
             })
+            let timer: NodeJS.Timeout | undefined
+            await Promise.race([
+              writing,
+              new Promise<void>((resolve) => (timer = setTimeout(resolve, WRITE_FIRST_MS))),
+            ])
+            clearTimeout(timer)
           })
           cardTurned()
           // In use no longer, it is void there too (review of #354).

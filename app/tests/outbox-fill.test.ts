@@ -499,6 +499,10 @@ describe('main fills and sends the outbox wherever what is sent may have changed
     expect(changedAfter(listener('sharing:enrol'), 'sharing.enrol')).toBe(true)
   })
 
+  it('after a card is made, so one not written as made is settled from the relay that has it (KV-352)', () => {
+    expect(changedAfter(listener('sharing:makeCard'), 'sharing.makeCard')).toBe(true)
+  })
+
   it('after a card is called off, which the relay may not have heard, and tells an open page (KV-352)', () => {
     expect(changedAfter(listener('sharing:cancelCard'), 'sharing.cancelCard')).toBe(true)
     const [made] = calls(source, 'createViewerStore')

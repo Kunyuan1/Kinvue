@@ -21,7 +21,7 @@ import { closedWords } from '../main/device-pairing'
 import { createAccessShownStore } from '../main/access-shown'
 import { TOO_MANY_WAITING } from '../main/call-queue'
 import { UNFINISHED_MS } from '../main/recovery-card'
-import { createSharing, MOST_CALLS_WAITING } from '../main/sharing'
+import { createSharing, MOST_CALLS_WAITING, WRITE_FIRST_MS } from '../main/sharing'
 
 /**
  * The check-in device's sharing, joined up (KV-290): the real keys, viewer and address
@@ -2123,6 +2123,8 @@ describe('the recovery card (KV-340)', () => {
       // Not let go of for a refusal, which says nothing of the ask before it.
       t.r.takesCard = { status: 422, body: { error: 'no' } }
       await t.sharing.makeCard()
+      // Past anything that was waiting to be written.
+      await t.viewers.disagreed.clear()
       expect(cards(t)?.making).toEqual(making)
     })
 
@@ -2132,7 +2134,28 @@ describe('the recovery card (KV-340)', () => {
         t.r.takesCard = { status: 409, body: { error } }
         await t.sharing.makeCard()
         await vi.waitFor(() => expect(cards(t)).toEqual({ current: null, making: null, void: [] }))
+        // Nor when asked again for one with no answer: it says which it has.
+        t.r.takesCard = null
+        await t.sharing.makeCard()
+        expect(cards(t)?.making).not.toBeNull()
+        t.r.takesCard = { status: 409, body: { error } }
+        await t.sharing.makeCard()
+        await vi.waitFor(() => expect(cards(t)?.making).toBeNull())
       }
+    })
+
+    // Third review of #354: for a day, the good card was neither given back nor seen used.
+    it('is that the one before is still good, once the relay refuses another outright', async () => {
+      const t = await enrolled()
+      await t.viewers.cards.made({ key: CARD, address: RELAY, replaces: null })
+      const before = cards(t)
+      t.r.card = standing(CARD)
+      for (const [status, error] of [[401, REFUSED.notEnrolled], [409, REFUSED.keyInUse], [422, 'no']] as const) {
+        t.r.takesCard = { status, body: { error } }
+        expect(await t.sharing.makeCard()).toMatchObject({ ok: false })
+        await vi.waitFor(() => expect(cards(t)).toEqual(before))
+      }
+      expect(t.r.cardsSent).toHaveLength(3)
     })
 
     it('is written first, or no card is asked for, and the one shown before is back', async () => {
@@ -2194,12 +2217,25 @@ describe('the recovery card (KV-340)', () => {
       }
     })
 
-    it('does not stop a card being shown when it cannot be written', async () => {
+    // Third review of #354: on paper by then, a restored relay could have it taken for never made.
+    it('is that it was made from before its code is shown, which it is not when that is not written', async () => {
       const t = await enrolled()
       vi.spyOn(console, 'error').mockImplementation(() => undefined)
-      vi.spyOn(t.viewers.cards, 'made').mockRejectedValue(new Error('disk full'))
+      const made = vi.spyOn(t.viewers.cards, 'made').mockRejectedValue(new Error('disk full'))
+      t.window.dropped = []
+      expect(await t.sharing.makeCard()).toEqual({ ok: false, words: expect.stringMatching(/its code is not shown/) })
+      expect(t.window.shown).toEqual([])
+      expect(t.window.dropped).toEqual([false])
+      // Still being made here, for the pass to settle from the relay, which has it.
+      expect(cards(t)?.making?.key).toBe(t.r.cardsSent[0]?.key)
+      // With a list that will not open, which gives no card back, it is shown.
+      const status = vi.spyOn(t.viewers, 'status').mockReturnValue('unreadable')
       expect(await t.sharing.makeCard()).toMatchObject({ ok: true })
       expect(t.window.shown).toHaveLength(1)
+      status.mockRestore()
+      made.mockRestore()
+      expect(await t.sharing.makeCard()).toMatchObject({ ok: true })
+      expect(cards(t)).toMatchObject({ current: { key: t.r.cardsSent[2]?.key }, making: null })
     })
 
     it('is that it is void from before the relay is asked, and is cancelled all the same if not', async () => {
@@ -2213,6 +2249,27 @@ describe('the recovery card (KV-340)', () => {
       vi.spyOn(t.viewers.cards, 'voided').mockRejectedValue(new Error('disk full'))
       expect(await t.sharing.cancelCard()).toMatchObject({ ok: true })
       expect(t.r.cancelled).toHaveLength(2)
+    })
+
+    // Third review of #354.
+    it('is cancelled at the relay soon, though the write of it takes long', async () => {
+      const t = await enrolled()
+      t.r.card = standing(CARD, USE)
+      vi.spyOn(t.viewers.cards, 'voided').mockReturnValueOnce(new Promise(() => undefined))
+      vi.useFakeTimers()
+      try {
+        const cancelling = t.sharing.cancelCard()
+        await vi.advanceTimersByTimeAsync(WRITE_FIRST_MS - 1)
+        expect(t.r.cancelled).toEqual([])
+        await vi.advanceTimersByTimeAsync(1)
+        expect(await cancelling).toMatchObject({ ok: true })
+        expect(t.r.cancelled).toHaveLength(1)
+        // Written in time, it leaves no timer behind.
+        await t.sharing.cancelCard()
+        expect(vi.getTimerCount()).toBe(0)
+      } finally {
+        vi.useRealTimers()
+      }
     })
 
     it('is used up before enrolling again, so the card that ended sharing is not given back', async () => {
@@ -2269,6 +2326,9 @@ describe('the recovery card (KV-340)', () => {
       await t.viewers.cards.making({ key: keyOf(204), address: RELAY, replaces: null })
       expect(await t.sharing.access()).not.toHaveProperty('noGoodCard')
       await t.viewers.cards.settled(keyOf(204), 'not-made')
+      expect(await t.sharing.access()).toMatchObject({ noGoodCard: 'heard' })
+      // Not one left unfinished at another (third review of #354).
+      await t.viewers.cards.making({ key: keyOf(205), address: elsewhere, replaces: null })
       expect(await t.sharing.access()).toMatchObject({ noGoodCard: 'heard' })
       await t.viewers.clear()
       expect(await t.sharing.access()).not.toHaveProperty('noGoodCard')

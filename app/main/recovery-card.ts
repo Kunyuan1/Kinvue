@@ -105,7 +105,7 @@ export type MadeCard =
    * of #333). Kept only here, so it goes with the app.
    */
   | { outcome: 'unreachable'; again: () => Promise<MadeCard> }
-  | { outcome: 'refused'; status: number }
+  | { outcome: 'refused'; status: number; key: string }
 
 /**
  * A new card, vouched for by the check-in device and given to the relay (`setCard`), in the place
@@ -133,7 +133,7 @@ export async function makeCard(
     const said = answer.status === 409 ? errorOf(answer.body) : null
     if (said === REFUSED.cardInUse) return { outcome: 'in-use', key }
     if (said === REFUSED.cardChanged) return { outcome: 'changed', key }
-    return { outcome: 'refused', status: answer.status }
+    return { outcome: 'refused', status: answer.status, key }
   }
   return give()
 }

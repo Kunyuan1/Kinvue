@@ -3230,15 +3230,19 @@ is put back: the relay lets nobody in while a card is in use.
   - **A card being made** is written with the one it replaces, and settled by the pass from what
     the relay has: that card, and it is made; the one it replaces, and it is not, once the 24
     hours in which it can be finished are over; neither, and which was good last cannot be told,
-    so nothing is given back. Until it is settled nothing is given back either. Settled so from
-    the relay's word, a relay restored before the pass had seen the new card there would have the
-    old one taken for good: that takes a failed write and a restore between two passes.
+    so nothing is given back. Until it is settled nothing is given back either. One the relay
+    refused outright is not made; refused when asked again, it may have been taken before, and
+    waits for the pass.
+  - **Its code is shown only once it is written as made** (third review of #354), and each making
+    is followed by a pass. Shown without it, a relay restored before a pass had seen the new card
+    would have had the old one taken for good, with the new one on paper. Not written, nobody has
+    its code, and the person is told to make another.
   - **When it cannot be written, no card is asked for**, and the person is told. Except with a
     list that will not open: nothing is ever given back from that, and a card is all there is left
-    to end sharing with, so one is made.
-  - **A cancel is written as void first too, and asked for even when it cannot be**, as sharing is
-    about to end. The device then still takes the cancelled card for good, until another is made,
-    which is what the person is told to do next.
+    to end sharing with, so one is made, and shown.
+  - **A cancel is written as void first too, and asked for even when it cannot be** or has not
+    been within 2 seconds, as sharing is about to end. Never written, the device still takes the
+    cancelled card for good, until another is made, which is what the person is told to do next.
 - **Void cards are kept with no limit** (review of #354). The relay keeps 100, but the card in a
   backup can be older than any number of them, and one forgotten here would be left alone.
 - **It is checked with nobody listed too** (review of #354): a void card in use at the relay lets

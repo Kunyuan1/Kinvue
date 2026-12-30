@@ -896,7 +896,12 @@ function registerIpc(
   handle("sharing:card", (): Promise<CardNow> => sharing.card());
   handle(
     "sharing:makeCard",
-    (event): Promise<CardResult> => sharing.makeCard(confirmIn(event), openCardIn(event)),
+    async (event): Promise<CardResult> => {
+      const result = await sharing.makeCard(confirmIn(event), openCardIn(event));
+      // One not known here to have been made is settled while the relay still has it (KV-352).
+      outbox.changed();
+      return result;
+    },
   );
   handle(
     "sharing:cancelCard",
