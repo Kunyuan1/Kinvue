@@ -206,6 +206,8 @@ export const RECORD_POLICY = {
   // a viewer elsewhere needs the person's own day, not theirs (KV-28).
   timeZone: 'shared',
   vitals: VITALS_POLICY,
+  // The card says it (KV-347), and without it a viewer's would blame the camera.
+  noReading: 'shared',
   answers: ANSWERS_POLICY,
   assessment: ASSESSMENT_POLICY,
   seeded: 'never',

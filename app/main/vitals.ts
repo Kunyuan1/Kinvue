@@ -21,14 +21,14 @@ import {
   CaptureCancelledError,
   MissingApiKeyError,
   captureError,
-  emptyCaptureFailure,
   sdkErrorCode,
   sdkFailure,
   setupFailure,
+  whyEmpty,
 } from './capture-errors'
 import type { CaptureGuidance } from '@kinvue/core/capture/guidance'
 import type { SdkFrame } from './frames'
-import type { Vitals } from '@kinvue/core/session/types'
+import type { Measured } from '@kinvue/core/session/types'
 import {
   createVitalsAccumulator,
   type HrvReading,
@@ -209,7 +209,7 @@ export interface CaptureOptions {
  * a rating nobody gave is not a rating of worthless. See
  * `createVitalsAccumulator`.
  */
-export async function captureVitals(options: CaptureOptions): Promise<Vitals> {
+export async function captureVitals(options: CaptureOptions): Promise<Measured> {
   const {
     apiKey,
     durationSec = DEFAULT_CAPTURE_SECONDS,
@@ -284,7 +284,7 @@ export async function captureVitals(options: CaptureOptions): Promise<Vitals> {
   // from `start()` leaves nothing of ours holding it.
   let opened = false
 
-  return await new Promise<Vitals>((resolve, reject) => {
+  return await new Promise<Measured>((resolve, reject) => {
     const cleanUp = (): void => {
       clearInterval(ticker)
       clearTimeout(timer)
@@ -311,9 +311,8 @@ export async function captureVitals(options: CaptureOptions): Promise<Vitals> {
     const finish = (): void => {
       cleanUp()
       const vitals = collected.result(recorded())
-      const failure = emptyCaptureFailure(vitals, online)
-      if (failure === null) resolve(vitals)
-      else reject(captureError(failure, 'nothing was measured, and the device was offline.'))
+      const noReading = whyEmpty(vitals, online)
+      resolve(noReading === undefined ? { vitals } : { vitals, noReading })
     }
 
     // When every scorable metric had arrived, or undefined while one is still

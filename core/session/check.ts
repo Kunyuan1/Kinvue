@@ -7,6 +7,7 @@ import type {
   Flag,
   FiredRule,
   MoodAnswer,
+  NoReading,
   SessionRecord,
   SleepAnswer,
   Tombstone,
@@ -188,6 +189,7 @@ const oneOf =
 const MOODS: readonly MoodAnswer[] = ['good', 'ok', 'low']
 const SLEEPS: readonly SleepAnswer[] = ['well', 'ok', 'poorly']
 const FLAGS: readonly Flag[] = ['normal', 'elevated', 'insufficient-signal']
+const NO_READING: readonly NoReading[] = ['offline', 'expired']
 const METRICS: readonly ComparedMetric[] = ['pulse', 'breathing', 'hrv']
 const WITHHELD: readonly WithheldReason[] = [
   'nothing-measured',
@@ -270,6 +272,7 @@ export const RECORD_SPEC: Spec<SessionRecord> = {
   capturedAt: instant,
   timeZone: optional(string),
   vitals: nested(VITALS_SPEC),
+  noReading: optional(oneOf(NO_READING)),
   answers: nested(ANSWERS_SPEC, mealAnswered),
   assessment: optional(nested(ASSESSMENT_SPEC)),
   seeded: optional(boolean),

@@ -107,7 +107,7 @@ nothing said otherwise.
 
 The card says which one happened, because they are different things for a caregiver to be
 told and collapsing them hides which. The four sentences, verbatim, are the ones in
-`UNUSABLE_SUMMARY`:
+`UNUSABLE_SUMMARY` (two more replace the first where it was not the camera, KV-347):
 
 | Reason | What the card says |
 |---|---|
@@ -1038,7 +1038,7 @@ The held reading carries two more things the renderer cannot talk main out of. I
 to the person it was taken for, so a stale selection in the UI cannot file one person's
 reading against another's baseline. And it expires: answers describe how someone is now,
 so a reading left waiting past `PENDING_CAPTURE_TTL_MS` cannot be stored alongside answers
-given later. Both are enforced in `core/session/checkin.ts`, which holds that state and is
+given later, which are kept without it (KV-347). Both are enforced in `core/session/checkin.ts`, which holds that state and is
 tested without a camera or an Electron harness; `app/main` only wires it to IPC.
 
 ---
@@ -1104,25 +1104,45 @@ because naming the connection over it would send someone to reconnect only to be
 the camera on the next try. And a capture the SDK fails outright is not stored on any path,
 offline or not, whatever it had measured by then — that has not changed.
 
-**The connection also took one case from the other side, and that is an open cost.** A
-capture that starts with the device offline, runs to its ceiling and measures nothing a
-rule can read was stored as `insufficient-signal` until KV-104; it now reports the
-connection, and nothing is stored. The card it would have shown — "the camera ran but no
-reading came out" — named the wrong cause, on the one path where the SDK said nothing and
-the network was the likeliest reason. But that argues for a different card, not for losing
-the day, and the day is lost: the person sat down, the camera ran its whole ceiling, and
-because the capture now fails they are never asked the questions either, so the answers a
-stored `insufficient-signal` check-in would have carried are gone too. That is the thing
-this section argues against. It is left open with the expired reading below, and is
-#347's. A capture that ran to its ceiling and measured anything a rule can read is still
-stored and judged like any other.
+**An offline capture that ran to its ceiling and measured nothing is kept, and says it was
+the connection** (KV-347). KV-104 made it a failure, since "the camera ran but no reading came
+out of it" named the wrong cause. That argued for a different card, not for losing the day, and
+the day was lost: the person had sat through the whole ceiling, and as the capture failed they
+were never asked the questions either. It now hands back its empty vitals with
+`noReading: 'offline'` beside them. The person is told it was the connection and not how they
+sat, and can answer without a reading or try again.
 
-**An expired reading is none of those.** It is a timer, and grouping it with setup,
-hardware and the connection hides the harder question: the person sat down, the camera
-measured well, they answered, and a clock ran out. Today that day is discarded, which is the
-very thing this section argues against. The TTL itself is right — a reading must not
-be stored beside answers about a different moment — but "these two cannot be one check-in"
-is not the same as "neither exists". Left open deliberately, and it is #347's.
+**A reading too old for its answers is dropped, and the answers are kept** (KV-347). It is a
+timer, and none of the failures above: the camera measured well, they answered, and a clock ran
+out. The TTL is right — a reading must not be stored beside answers about a different moment —
+but "these two cannot be one check-in" is not "neither exists". So the check-in is stored with
+no vitals at all and `noReading: 'expired'`, dated when the answers were given and in the zone
+they were given in. The dashboard says so once it is saved, since the questions gave no sign of
+it, and that another reading can be taken. If the capture had measured nothing there was nothing
+to expire, so what it already says about that stands.
+
+**Neither counts as a reading anywhere.** Both are `nothing-measured` to the scorer, so they
+feed no baseline and no rule, and are counted with the refused check-ins. `noReading` changes
+one sentence, the card's:
+
+| `noReading` | What the card says |
+|---|---|
+| `offline` | *"The computer was offline when the camera started, and a reading needs the internet, so this check-in is not being compared."* |
+| `expired` | *"Too long passed between the reading and these answers to keep the two together, so only the answers were kept and this check-in is not being compared."* |
+
+It is a field of its own and not two more values of `withheld`: a widened field makes an older
+reader refuse the record, and with it the history (KV-181), where one it does not know is left
+behind. It is shared, or a viewer's card would blame the camera. A phone from before it shows the
+sentence it was sent, because the rules version is newer than its own.
+
+**What is still not kept**, on purpose or not yet:
+
+- **A reading nobody answered for.** Nothing says that whoever sat there meant it as a check-in,
+  or that they did not walk away from it, and the answers are what a day with no reading would be
+  made of. "Not now" is the same choice, made with a button.
+- **An offline capture the SDK fails at once**, which is how the one offline machine measured
+  behaved (KV-104). The person is told there is no connection and is not asked the questions, so
+  that day still counts as having no check-in.
 
 ---
 
@@ -1185,8 +1205,8 @@ on their own screen, a moment later, that they were off their pattern.
 - **On a phone, usual starts from the check-ins the share began with** (KV-32): up to 14 usable
   ones before the latest, so it can speak within days of pairing. Where there were fewer, it is
   quiet until there are enough.
-- **Two kinds of day are counted as having none when the person did sit down**: an expired
-  reading, and an offline capture that measured nothing (above, #347).
+- **Some days are counted as having none when the person did sit down**: a reading nobody
+  answered for, and a capture that failed, as one does at once with no connection (above, KV-347).
 - **The history counts the days between check-ins and says no more of them.** Whether an earlier
   gap was a long one is not said once it is over.
 

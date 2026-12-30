@@ -69,10 +69,26 @@ export interface Vitals {
  * `submit` takes the `captureId`, never the vitals, so the numbers that are
  * scored and stored can only be the ones the main process measured.
  */
-export interface CaptureResult {
+export interface CaptureResult extends Measured {
   captureId: string
-  vitals: Vitals
 }
+
+/** What a capture came back with: the vitals, and why there are none where that is known. */
+export interface Measured {
+  vitals: Vitals
+  /** Only ever beside vitals no rule can read. */
+  noReading?: 'offline'
+}
+
+/**
+ * Why a check-in has no reading, where it is not the camera (KV-347). The person sat down for
+ * each, so the day is kept.
+ */
+export type NoReading =
+  /** The device was offline as the camera opened, and nothing was measured (KV-104). */
+  | 'offline'
+  /** There was one, too old by the time the answers were saved to be kept beside them. */
+  | 'expired'
 
 export type MoodAnswer = 'good' | 'ok' | 'low'
 export type SleepAnswer = 'well' | 'ok' | 'poorly'
@@ -262,7 +278,10 @@ export interface SessionRecord {
   id: string
   /** Which cared-for person this check-in belongs to. */
   personId: string
-  /** ISO-8601 timestamp of the capture, in UTC. */
+  /**
+   * ISO-8601 timestamp of the capture, in UTC; or of the answers, where the capture had
+   * expired and only they were kept (`noReading`).
+   */
   capturedAt: string
   /**
    * IANA time zone of the device that recorded the capture, e.g.
@@ -280,6 +299,11 @@ export interface SessionRecord {
    */
   timeZone?: string
   vitals: Vitals
+  /**
+   * Why there is no reading (KV-347). Absent where there is one, and where the camera ran and
+   * nothing came of it for no reason known; and on any record from before this was kept.
+   */
+  noReading?: NoReading
   answers: CheckInAnswers
   /** Written by the scorer; absent until the session has been scored. */
   assessment?: Assessment

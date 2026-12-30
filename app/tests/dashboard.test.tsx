@@ -3308,6 +3308,26 @@ describe('more than one person: who is taking the reading, and whose check-ins a
       expect(people.textContent).not.toMatch(/Delete/)
     })
 
+    it('asks the questions after an offline capture, and does not blame the framing (KV-347)', async () => {
+      two()
+      const nothing = {
+        captureId: 'c-1',
+        vitals: { pulseRateBpm: null, breathingRateBrpm: null, hrvRmssdMs: null },
+      }
+      const capture = vi.fn(() => Promise.resolve({ ...nothing, noReading: 'offline' }))
+      Object.assign(window.kinvue, { capture })
+      render(<App />)
+      await dashboard('Ann')
+      fireEvent.click(screen.getByRole('button', { name: 'Take a reading' }))
+      await screen.findByRole('heading', { name: 'Who is taking the reading?' })
+      fireEvent.click(screen.getByRole('button', { name: 'Bill' }))
+      await screen.findByRole('heading', { name: 'Nothing was measured' })
+      expect(screen.getByText(/no internet connection when the camera started/)).toBeDefined()
+      expect(screen.queryByText(/framing/)).toBeNull()
+      fireEvent.click(screen.getByRole('button', { name: 'Answer the questions anyway' }))
+      await screen.findByRole('button', { name: 'Finish the questions' })
+    })
+
     it('drops a reading held for the person deleted, which could no longer be theirs', async () => {
       two()
       const nothingMeasured = {
@@ -3524,6 +3544,20 @@ describe('who can see the check-ins, shown after one without anyone asking (KV-3
     expect(screen.getByText(/^Who can see your check-ins is shown here/).getAttribute('role')).toBe('status')
     // Only shown is not yet closed: nothing is kept.
     expect(accessShown).not.toHaveBeenCalled()
+  })
+
+  it('says when the answers were saved without the reading, and only then (KV-347)', async () => {
+    const SAID = /saved without the reading/
+    set()
+    render(<App />)
+    await checkIn()
+    expect(screen.queryByText(SAID)).toBeNull()
+    submit.mockResolvedValue({ noReading: 'offline' })
+    await checkIn()
+    expect(screen.queryByText(SAID)).toBeNull()
+    submit.mockResolvedValue({ noReading: 'expired' })
+    await checkIn()
+    await screen.findByText(SAID)
   })
 
   it('keeps nobody from the check-in while main is slow to say, or cannot', async () => {

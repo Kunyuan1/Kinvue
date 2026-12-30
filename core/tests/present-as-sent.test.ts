@@ -8,7 +8,7 @@ import {
 } from '@kinvue/core/scoring'
 import { asRecord, toShared } from '@kinvue/core/share'
 import type { Assessment, SessionRecord } from '@kinvue/core/session/types'
-import { history, session } from './helpers'
+import { history, NOTHING, session } from './helpers'
 
 /**
  * What a card says on a viewer's device, which has what it was sent and never scores it
@@ -40,11 +40,23 @@ describe('a check-in as a viewer shows it (KV-318)', () => {
     ['answers alone', { answers: { mood: 'low', sleep: 'poorly', skippedMeal: true } }],
     ['a reading nothing vouched for', { vitals: { confidence: null } }],
     ['nothing measured', { vitals: { pulseRateBpm: null, breathingRateBrpm: null, hrvRmssdMs: null } }],
+    ['no reading, offline', { vitals: NOTHING, noReading: 'offline' }],
+    ['no reading, too old', { vitals: NOTHING, noReading: 'expired' }],
   ])('says of %s what the check-in computer says', (_what, overrides) => {
     const record = taken(overrides)
     const there = present(record, before)
     expect(there?.drift).toBeNull()
     expect(presentAsSent(sent(record))).toEqual(there)
+  })
+
+  it.each(['offline', 'expired'] as const)('does not blame the camera for a day with no reading: %s (KV-347)', (noReading) => {
+    const shown = presentAsSent(sent(taken({ vitals: NOTHING, noReading })))
+    expect(shown?.label).toBe('Not enough to say')
+    expect(shown?.summary).toMatch(noReading === 'offline' ? /was offline/ : /too long passed/i)
+    expect(shown?.summary).not.toMatch(/camera (ran|did|reading)/)
+    // A reading that is there is judged as itself, whatever a record says beside it.
+    const read = presentAsSent(sent(taken({ vitals: { confidence: 0.2 }, noReading })))
+    expect(read?.summary).toMatch(/not clear enough/)
   })
 
   it('never rescores: with none of the history, the verdict is the one that was sent', () => {

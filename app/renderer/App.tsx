@@ -91,16 +91,29 @@ function ReadingSummary({
           >
             Nothing was measured
           </h2>
-          <p className={`mt-1 ${PERSON_NOTE}`}>
-            The camera ran, but no reading came out of it. That usually means the framing
-            was not right for long enough — the face centred, chest in view, reasonably
-            lit, and still.
-          </p>
-          <p className={`mt-1 ${PERSON_NOTE}`}>
-            Another try is worth it. Either way the day is worth recording: a check-in
-            that says the camera could not tell is still something a caregiver should
-            see.
-          </p>
+          {/* The connection, where main knows it was that (KV-347): advice about the
+              framing would send them back to sit through it all again. */}
+          {result.noReading === 'offline' ? (
+            <p className={`mt-1 ${PERSON_NOTE}`}>
+              There was no internet connection when the camera started, and a reading needs
+              one. Nothing was wrong with how you were sitting. The day is still worth
+              recording: the questions can be answered without a reading, or the camera
+              tried again once the connection is back.
+            </p>
+          ) : (
+            <>
+              <p className={`mt-1 ${PERSON_NOTE}`}>
+                The camera ran, but no reading came out of it. That usually means the framing
+                was not right for long enough — the face centred, chest in view, reasonably
+                lit, and still.
+              </p>
+              <p className={`mt-1 ${PERSON_NOTE}`}>
+                Another try is worth it. Either way the day is worth recording: a check-in
+                that says the camera could not tell is still something a caregiver should
+                see.
+              </p>
+            </>
+          )}
         </>
       ) : (
         <>
@@ -786,7 +799,7 @@ function Dashboard(): React.JSX.Element {
 
       window.kinvue
         .submit(personId, answering.captureId, answers)
-        .then(async () => {
+        .then(async (saved) => {
           // The check-in is stored by the time this runs, so a refresh that
           // fails now is a stale list, not a lost check-in — and it has to be
           // said on the dashboard, because `submitError` is rendered only by
@@ -794,7 +807,15 @@ function Dashboard(): React.JSX.Element {
           // sent the person back to take a second reading of the same moment,
           // which would then enter the baseline twice.
           // The sentence is deliberate (KV-95): see `showStale`.
-          await reloadAfter('The check-in was saved.', null)
+          // Said only where the reading they sat for is not in it (KV-347): the
+          // questions gave no sign of it, and another can still be taken today.
+          await reloadAfter(
+            'The check-in was saved.',
+            saved.noReading === 'expired'
+              ? 'The answers were saved without the reading, which was taken too long before ' +
+                  'them to go with them. Another reading can be taken at any time.'
+              : null,
+          )
           setAnswering(null)
           setReading(null)
           setSubmitting(false)
@@ -896,7 +917,7 @@ function Dashboard(): React.JSX.Element {
   if (answering !== null) {
     return (
       <main className="mx-auto max-w-3xl px-6 py-10">
-        {/* The reading main holds stays submittable for fifteen minutes, and
+        {/* The reading main holds can go with answers for fifteen minutes, and
             questions that cannot be drawn must not make it unreachable — the
             loss "Not now" below goes out of its way to prevent (review of
             #164). It goes back to the dashboard, where "Answer the questions
@@ -918,8 +939,8 @@ function Dashboard(): React.JSX.Element {
             onDone={submit}
             onCancel={() => {
               // Nothing is stored, which is the honest outcome of a check-in
-              // someone chose not to finish. But main holds that reading as
-              // submittable for another fifteen minutes, so it goes back to the
+              // someone chose not to finish. But main holds that reading, good
+              // for fifteen minutes, so it goes back to the
               // dashboard rather than becoming unreachable — "Not now" sits
               // under the answer buttons on a screen built for an unsteady hand,
               // and a mis-tap there should not cost a good 30-second reading.

@@ -9,7 +9,7 @@ import {
   usualRangeOf,
 } from '@kinvue/core/scoring'
 import type { Assessment, ComparedMetric, SessionRecord, Vitals } from '@kinvue/core/session/types'
-import { session, sessionBeforeKV16 } from './helpers'
+import { NOTHING, session, sessionBeforeKV16 } from './helpers'
 
 /**
  * `RULES_VERSION` moves whenever what the scorer stores moves (KV-30).
@@ -28,12 +28,12 @@ import { session, sessionBeforeKV16 } from './helpers'
  * is the same in every zone.
  */
 const PINNED = {
-  rulesVersion: 2,
-  fingerprint: 'ce89c2c6204018f6',
+  rulesVersion: 3,
+  fingerprint: '6b4434ff7c6c0117',
 }
 
 /** The same, for the verdicts alone: what no change of words may move (KV-318). */
-const VERDICTS = { movedIn: 1, fingerprint: 'e313c27d683e9719' }
+const VERDICTS = { movedIn: 1, fingerprint: '990e1a5a93011ed7' }
 
 /** mulberry32: the same check-ins on every run, without fixtures to keep. */
 function rng(seed: number): () => number {
@@ -148,10 +148,18 @@ function answers(): Case[] {
   return cases
 }
 
+/** The days with no reading that say why (KV-347). */
+const noReading = (): Case[] =>
+  (['offline', 'expired'] as const).map((why) => ({
+    session: session({ id: why, capturedAt: at(40), vitals: NOTHING, noReading: why }),
+    history: life(13, 18).map((c) => c.session),
+  }))
+
 const CASES: Case[] = [
   ...[1, 2, 3, 4, 5, 6].flatMap((seed) => life(seed, 24)),
   ...edges(),
   ...answers(),
+  ...noReading(),
 ]
 
 /** What the scorer stores for each case, less the version the hash is pinned against. */
