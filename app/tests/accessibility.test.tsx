@@ -97,7 +97,7 @@ describe('the theme’s contrast (KV-20)', () => {
 
   it('marks a focused heading differently, never not at all (review of #196)', () => {
     expect(STYLES).toMatch(
-      /:is\(h1, h2\)\[tabindex='-1'\]:focus-visible\s*\{[^}]*outline:\s*2px dashed var\(--color-focus\)/,
+      /:is\(h1, h2, h3\)\[tabindex='-1'\]:focus-visible\s*\{[^}]*outline:\s*2px dashed var\(--color-focus\)/,
     )
     // Nothing takes the ring away. A rule keyed on tabindex alone did, and
     // would have from any control later taken out of the tab order too.
@@ -113,9 +113,17 @@ describe('the questions, walked without a mouse (KV-20)', () => {
         onCancel={() => undefined}
         submitting={false}
         failure={failure}
+        personId="test-person"
       />,
     )
 
+  beforeEach(() => {
+    const now = { known: true, over: false, offers: [], viewers: [] }
+    Object.defineProperty(window, 'kinvue', {
+      configurable: true,
+      value: { sharingAccess: () => Promise.resolve(now) },
+    })
+  })
   afterEach(cleanup)
 
   it('puts focus on each question as it opens, and on the one gone back to', () => {

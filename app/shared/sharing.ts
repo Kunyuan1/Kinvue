@@ -180,6 +180,31 @@ export type FetchedNow =
   | { known: true; readAt: number; viewers: FetchedShown[] }
   | { known: false; words: string }
 
+/** "Ana", "Ana and Ben", "Ana, Ben and Cy". */
+const namesOf = (names: readonly string[]): string =>
+  names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names.slice(-1).join('')}`
+
+/** Beside the pain note until who has access is known: never left as though nobody could. */
+export const NOTE_ASKING = 'Checking who will be able to read this…'
+const NOTE_NOT_KNOWN =
+  'This computer cannot tell just now who will be able to read this. Anyone you share your ' +
+  'pain note with may be.'
+
+/**
+ * Who will be able to read a pain note, said to the person as they write it (KV-32; #36's T11);
+ * null when it is shared with nobody. Not one being removed, who is sent nothing. Once the relay
+ * says sharing has ended it is not sent, but its word alone clears no list, so they are named.
+ */
+export function noteLine(access: AccessNow, personId: string | null): string | null {
+  if (!access.known || personId === null) return NOTE_NOT_KNOWN
+  const theirs = access.viewers.filter((v) => v.personId === personId && v.painNote && !v.ending)
+  if (theirs.length === 0) return null
+  const who = namesOf(theirs.map((v) => v.name))
+  return access.over
+    ? `Sharing has ended, so this is not being sent to ${who} now.`
+    : `${who} will be able to read what you write here.`
+}
+
 /**
  * When a person is shown the list, said to whoever reads the sharing section (KV-313):
  * after whose check-in, never to whom, since the app cannot tell who was at the computer
@@ -521,15 +546,11 @@ export function deletedLines({ known, deletions, viewers }: DeletedThere): Delet
  * null when none does.
  */
 export function deletedThereToo(names: readonly string[]): string | null {
-  const [first, ...rest] = names
-  if (first === undefined) return null
-  const last = rest.pop()
-  const phones =
-    last === undefined
-      ? `${first}'s phone`
-      : `the phones of ${[first, ...rest].join(', ')} and ${last}`
+  if (names.length === 0) return null
+  const one = names.length === 1
+  const phones = one ? `${namesOf(names)}'s phone` : `the phones of ${namesOf(names)}`
   return (
-    `What was sent to ${phones} is deleted there too, when ${last === undefined ? 'it' : 'each'} ` +
+    `What was sent to ${phones} is deleted there too, when ${one ? 'it' : 'each'} ` +
     'next collects from the relay. Until then it is still there, and what has been seen ' +
     'cannot be unseen.'
   )

@@ -10,6 +10,9 @@ const AT_LEAST_18PX = new Set(['lg', 'xl', '2xl', '3xl', '4xl'])
  * every piece of text on screen set at 18px or more — by its own class or by
  * the nearest ancestor's within `root`.
  *
+ * A field typed into, a line pressed to open and a box to tick with its label are held to the
+ * same height, and what can be pressed or typed in to an edge that shows (KV-355).
+ *
  * Asserted by presence, not absence (review of #196). Checking only that no
  * `text-sm` appears passed a line with no size class at all, which inherits
  * the page's 16px: under the floor, and green. Text that is only spoken
@@ -19,10 +22,29 @@ const AT_LEAST_18PX = new Set(['lg', 'xl', '2xl', '3xl', '4xl'])
  * the decision in `app/renderer/components/person.ts`.
  */
 export function expectPersonSized(root: Element): void {
-  const buttons = root.querySelectorAll('button')
-  expect(buttons.length).toBeGreaterThan(0)
-  for (const button of buttons) {
+  expect(root.querySelectorAll('button').length).toBeGreaterThan(0)
+  expect(checkPersonSized(root)).toBeGreaterThan(0)
+}
+
+/** The same of whatever is drawn, which may be nothing: how many pieces of text were checked. */
+export function checkPersonSized(root: Element): number {
+  const EDGE = /\bborder-2 .*border-\(--color-(control|ink)\)/
+  for (const button of root.querySelectorAll('button')) {
     expect(button.className, button.textContent ?? '').toMatch(/\bmin-h-1[26]\b/)
+    expect(button.className, button.textContent ?? '').toMatch(EDGE)
+  }
+  for (const line of root.querySelectorAll('summary')) {
+    expect(line.className, line.textContent ?? '').toMatch(/\bmin-h-12\b/)
+  }
+  for (const field of root.querySelectorAll('input')) {
+    if (field.type === 'checkbox') {
+      expect(field.className).toMatch(/\bsize-6\b/)
+      expect(field.closest('label')?.className, 'the label of a box to tick').toMatch(/\bmin-h-12\b/)
+      continue
+    }
+    expect(field.className, field.id).toMatch(/\bmin-h-12\b/)
+    expect(field.className, field.id).toMatch(EDGE)
+    expect(AT_LEAST_18PX, field.id).toContain(SIZE.exec(field.className)?.[1])
   }
 
   const walker = root.ownerDocument.createTreeWalker(root, NodeFilter.SHOW_TEXT)
@@ -41,5 +63,5 @@ export function expectPersonSized(root: Element): void {
     )
     checked++
   }
-  expect(checked).toBeGreaterThan(0)
+  return checked
 }

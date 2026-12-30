@@ -262,7 +262,7 @@ export default function SetupScreen({
       <p aria-live="polite" className="mt-4 min-h-5 text-sm text-(--color-muted)">
         {said}
       </p>
-      <UseCard heading="h2" button={BUTTON} />
+      <UseCard heading="h2" />
     </main>
   )
 }

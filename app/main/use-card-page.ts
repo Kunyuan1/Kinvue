@@ -56,7 +56,7 @@ button { padding: 0.75rem 1.25rem; border: 1px solid #111; border-radius: 0.5rem
 button:hover { background: #eee; }
 button:focus-visible, input:focus-visible { outline: 3px solid #0b57d0; outline-offset: 2px; }
 h1:focus { outline: none; }
-.hint { color: #595959; font-size: 1rem; }
+.hint { color: #595959; }
 .problem { padding: 0.75rem 1rem; border: 1px solid #8a4b00; border-radius: 0.5rem; color: #6b3a00; }
 li { margin-bottom: 0.25rem; }
 `

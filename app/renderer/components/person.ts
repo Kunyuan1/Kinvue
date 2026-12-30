@@ -2,7 +2,8 @@ export { useFocusWhenShown } from '@kinvue/ui/focus'
 
 /**
  * The cared-for person's path: Take a reading, the capture, the card that says
- * what it measured, and the four questions (KV-20).
+ * what it measured, and the four questions (KV-20); and the screens where they
+ * decide who sees their check-ins, the recovery card among them (KV-355).
  *
  * Everywhere else is the caregiver's, at a desk. These are read by an older
  * adult who may not have a steady hand or sharp eyes, so they are sized for
@@ -41,6 +42,10 @@ export const PERSON_PRIMARY =
 export const PERSON_CHOICE =
   'flex min-h-16 w-full items-center rounded-xl border-2 bg-(--color-raised) px-5 py-3 ' +
   'text-left text-xl'
+
+/** A field to type in: as tall as a button, and edged as one. */
+export const PERSON_FIELD =
+  'min-h-12 min-w-64 rounded-lg border-2 border-(--color-control) bg-(--color-raised) px-3 py-2 text-lg'
 
 /** A line the person reads beside the main one: still 18px, only quieter. */
 export const PERSON_NOTE = 'text-lg text-(--color-muted)'

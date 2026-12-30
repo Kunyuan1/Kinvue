@@ -27,7 +27,7 @@ export default function RelayNoted({
   return (
     <p
       aria-live="polite"
-      className={noted ? 'mb-6 rounded-lg border border-(--color-line) p-4 text-sm' : 'sr-only'}
+      className={noted ? 'mb-6 rounded-lg border border-(--color-line) p-4 text-lg' : 'sr-only'}
     >
       {noted && DISAGREED_POINTER}
     </p>

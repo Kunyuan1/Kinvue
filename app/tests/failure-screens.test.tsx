@@ -37,6 +37,7 @@ beforeEach(() => {
       onCaptureSettling: vi.fn(() => off),
       onCaptureGuidance: vi.fn(() => off),
       onCaptureFrame: vi.fn(() => off),
+      sharingAccess: () => Promise.resolve({ known: true, over: false, offers: [], viewers: [] }),
     },
   })
   // jsdom has no object URLs, and the frame preview makes them.
@@ -222,7 +223,7 @@ describe('CaptureScreen says which failure it was', () => {
 describe('QuestionFlow asks about a skipped meal (KV-16)', () => {
   const answerAll = (meal: 'No' | 'Yes'): ReturnType<typeof vi.fn> => {
     const onDone = vi.fn()
-    render(<QuestionFlow failure={null} onDone={onDone} onCancel={noop} submitting={false} />)
+    render(<QuestionFlow personId="test-person" failure={null} onDone={onDone} onCancel={noop} submitting={false} />)
     fireEvent.click(screen.getByRole('button', { name: 'Good' }))
     fireEvent.click(screen.getByRole('button', { name: 'Well' }))
     expect(screen.getByText('Have you skipped any meals since yesterday?')).toBeTruthy()
@@ -245,7 +246,7 @@ describe('QuestionFlow asks about a skipped meal (KV-16)', () => {
 
 describe('QuestionFlow says which failure it was', () => {
   const show = (failure: SubmitFailure): string => {
-    render(<QuestionFlow failure={failure} onDone={noop} onCancel={noop} submitting={false} />)
+    render(<QuestionFlow personId="test-person" failure={failure} onDone={noop} onCancel={noop} submitting={false} />)
     return document.body.textContent ?? ''
   }
 
@@ -322,7 +323,7 @@ describe('whose reading it is, on the capture and the questions (KV-18)', () => 
 
   it('says it with each question, read with the question itself', () => {
     render(
-      <QuestionFlow failure={null} onDone={noop} onCancel={noop} submitting={false} name="Ann" />,
+      <QuestionFlow personId="test-person" failure={null} onDone={noop} onCancel={noop} submitting={false} name="Ann" />,
     )
     expect(
       screen.getByRole('heading', {
@@ -336,7 +337,7 @@ describe('whose reading it is, on the capture and the questions (KV-18)', () => 
     render(<CaptureScreen failure={null} onCancel={noop} captureSeconds={30} />)
     expect(screen.queryByText(/^Reading for/)).toBeNull()
     cleanup()
-    render(<QuestionFlow failure={null} onDone={noop} onCancel={noop} submitting={false} />)
+    render(<QuestionFlow personId="test-person" failure={null} onDone={noop} onCancel={noop} submitting={false} />)
     expect(
       screen.getByRole('heading', {
         name: 'How are you feeling today?',

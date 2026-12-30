@@ -320,7 +320,8 @@ app/                     the desktop app (its package is still named `kinvue`, b
       AccessReview.tsx   who can see their check-ins, shown to the person after one,
                          every four weeks, with a way to remove each (KV-313, #40)
       access.tsx         what those two share: when each phone fetched, and the words
-                         for a removal
+                         for a removal; and who will read the pain note, for its
+                         question (KV-355)
       RecoveryCard.tsx   whether there is a recovery card, making one, and saying at the
                          top that one was used, with the way to cancel; never its code
                          (KV-340, #45)
@@ -339,7 +340,8 @@ app/                     the desktop app (its package is still named `kinvue`, b
                          rename someone from the dashboard (KV-18)
       WhoIsReading.tsx   "Who is taking the reading?", before each reading where more than
                          one person takes them (KV-18)
-      person.ts          the sizes of the cared-for person's path (KV-20)
+      person.ts          the sizes of the cared-for person's path, sharing included
+                         (KV-20, KV-355)
     styles.css           Tailwind v4, the theme from ui/, and where their classes are read from
   tests/                 the app's: the screens (jsdom, opted into per file), main's
                          modules, the bridge, packaging and the trust boundary
@@ -1020,8 +1022,10 @@ them checkable:
   answer (KV-296, KV-300): keeping a relay, approving a viewer, and removing one (or taking
   one off the list without the relay). Approving is the cared-for person's decision, made
   at this computer. One screen shows them, before anything is kept, what the viewer will
-  see, whether the pain note is shared (off unless chosen), and the date the viewer's
-  history would reach back to.
+  see, whether the pain note is shared (off unless chosen; if so, any already written in
+  the history they are given are too), and the date the viewer's history would reach back
+  to. From then on the question about pain names whoever will be able to read the note,
+  above the box it is written in (KV-355).
   Main's window states that date again, from its own reading of the history, and the
   date is kept with the viewer (KV-302), so what is sent to them later never reaches
   further back, whatever happens to the history meanwhile. Their phone cannot add itself.
