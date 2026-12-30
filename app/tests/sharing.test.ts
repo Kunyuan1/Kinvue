@@ -1233,6 +1233,8 @@ describe('removing a viewer (KV-300, #45)', () => {
     expect(t.asked.at(-1)).toEqual({ kind: 'removal', person: 'Pat', viewer: 'Ana' })
     expect(t.r.ended).toEqual([phone(1).key])
     expect(t.r.holds).toEqual([])
+    // Known to be ended there: listed again later, the relay has forgotten it (review of #353).
+    expect(t.viewers.removed()).toEqual([{ key: phone(1).key, ended: true }])
     expect(await t.sharing.access()).toEqual({ known: true, over: false, viewers: [], offers: [] })
   })
 
@@ -1268,6 +1270,7 @@ describe('removing a viewer (KV-300, #45)', () => {
     t.r.ends = 503
     await t.sharing.status()
     expect(t.viewers.list()).toEqual([])
+    expect(t.viewers.removed()).toEqual([{ key: phone(1).key, ended: true }])
     await t.sharing.status()
     expect(t.r.ended).toHaveLength(3)
   })
@@ -1446,7 +1449,12 @@ describe('removing a viewer (KV-300, #45)', () => {
       // The relay is asked nothing more of them.
       expect(t.r.ended).toEqual([phone(1).key])
       expect(t.viewers.list()).toEqual([])
+      // Remembered as never known to be ended there, and past a new address: it is often the
+      // same relay, moved, which would still have them (review of #353).
+      const gone = [{ key: phone(1).key, ended: false }]
+      expect(t.viewers.removed()).toEqual(gone)
       expect(await t.sharing.setRelay('https://other.example')).toMatchObject({ ok: true })
+      expect(t.viewers.removed()).toEqual(gone)
     })
 
     it('takes nobody off on anything but yes', async () => {

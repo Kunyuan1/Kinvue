@@ -686,7 +686,7 @@ export function createSharing(options: SharingOptions): Sharing {
     for (const e of viewers.list()?.filter((v) => v.ending !== null) ?? []) {
       try {
         if (listed.includes(e.viewer.key)) await endAtRelay(client, e)
-        else if ((await client.endViewer(e.viewer.key)) !== null) await viewers.forget(e.shareId)
+        else if ((await client.endViewer(e.viewer.key)) !== null) await viewers.forget(e.shareId, true)
       } catch (err) {
         console.error('A viewer being removed could not be settled yet.', err)
       }
@@ -730,7 +730,7 @@ export function createSharing(options: SharingOptions): Sharing {
     } else if (answer.status !== 204) {
       return false
     }
-    await viewers.forget(v.shareId)
+    await viewers.forget(v.shareId, true)
     return true
   }
 
@@ -1182,7 +1182,8 @@ export function createSharing(options: SharingOptions): Sharing {
           const since = dayOf({ capturedAt: v.ending })
           const answer = await confirm({ kind: 'forget', viewer: v.name, relay: relay.address(), since })
           if (answer !== 'yes') return { ok: false, words: refused('forget', answer) }
-          await viewers.forget(v.shareId)
+          // Not known to be ended there: should the relay answer again, it is no restore.
+          await viewers.forget(v.shareId, false)
           return { ok: true }
         })
       }),

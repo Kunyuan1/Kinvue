@@ -845,7 +845,13 @@ function registerIpc(
   // process draws, over this window (`confirmIn`), before anything is kept.
   handle(
     "sharing:setRelay",
-    (event, typed: unknown): Promise<SetUpResult> => sharing.setRelay(typed, confirmIn(event)),
+    async (event, typed: unknown): Promise<SetUpResult> => {
+      const set = await sharing.setRelay(typed, confirmIn(event));
+      // Often the same relay, moved: someone taken off the list without it is still a viewer
+      // there, and is ended now rather than at the next check-in (KV-351; review of #353).
+      if (set.ok && set.status.step === "ready") outbox.changed();
+      return set;
+    },
   );
   handle("sharing:enrol", async (_e, token: unknown): Promise<SetUpResult> => {
     const enrolled = await sharing.enrol(token);

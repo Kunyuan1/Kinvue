@@ -917,9 +917,9 @@ describe('the person’s decision', () => {
     expect(screen.getByText('Confirm again')).toBeTruthy()
   })
 
-  it('says keys already held as the pairing’s, not as a problem with the name (review of #299)', async () => {
-    const words = 'That pairing is already on this computer’s list, so it was not added again.'
-    api.approvePairing.mockResolvedValue({ ok: false, problem: 'keys-held', words })
+  it.each(['keys-held', 'keys-removed'] as const)('says %s as the pairing’s, not as a problem with the name (review of #299)', async (problem) => {
+    const words = 'Those keys are already known to this computer, so it was not added again.'
+    api.approvePairing.mockResolvedValue({ ok: false, problem, words })
     await atCode()
     await screen.findByText(/Nothing from before today/)
     type('Their name', 'Ana')
@@ -1216,7 +1216,9 @@ describe('a relay found to disagree with this computer (KV-351)', () => {
     const said = note()?.textContent ?? ''
     expect(said).toContain(dayOf({ capturedAt: '2026-12-29T17:00:00.000Z' }))
     expect(said).toContain('restored from an older backup')
-    expect(said).toContain('it may not know the recovery card you have')
+    expect(said).toContain('If you have a recovery card, the relay may not know it either')
+    // Only a restore is noted (review of #353), so it is not said as one thing it might be.
+    expect(said).not.toContain('could not be reached')
 
     api.sharingAccess.mockResolvedValue(nobody)
     fireEvent.click(screen.getByRole('button', { name: 'Close what is said of the relay' }))

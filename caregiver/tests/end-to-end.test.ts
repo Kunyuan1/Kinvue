@@ -45,7 +45,13 @@ afterEach(async () => {
 /** The check-in device's outbox over `records`, sending to whoever is in `viewers`. */
 function sending(records: SessionRecord[], viewers: ApprovedViewer[], gone: string[] = []) {
   const outbox = createOutboxStore(join(dir, 'outbox.json'), cipher)
-  const list = { load: async () => 'ready' as const, list: () => viewers, removed: () => [], disagreed: { at: () => null, note: async () => undefined, clear: async () => undefined } }
+  const list = {
+    load: async () => 'ready' as const,
+    list: () => viewers,
+    removed: () => [],
+    endedAtRelay: async () => undefined,
+    disagreed: { at: () => null, note: async () => undefined, clear: async () => undefined },
+  }
   const failed = (err: unknown): void => {
     throw err
   }

@@ -1035,11 +1035,13 @@ them checkable:
   of window, which says what that leaves. Removing works whatever step sharing is at,
   including where it is no longer offered.
 
-  This computer keeps the key of each phone removed, for good, with no name or date
-  (KV-351). A relay restored from an older backup would have them as a viewer again, and
-  with their key this computer has it end their share again. It does so the next time it
-  asks the relay: as it starts, at a check-in, or when the list changes. Someone the backup
-  is too old to know is put back in the same way, without pairing again.
+  This computer keeps the key of each phone taken off the list, for good, with no name or
+  date, and whether the relay said that it ended their share (KV-351). A relay restored from
+  an older backup would have them as a viewer again, and with their key this computer has it
+  end their share again. It does so the next time it asks the relay: as it starts, at a
+  check-in, or when the list or the relay's address changes. If the relay does not say that it
+  did, it is asked again soon. Someone the backup is too old to know is put back in the same
+  way, without pairing again.
 
   **If this computer is lost, stolen or broken** (KV-340, #45), a recovery card kept on
   paper ends sharing without it. It is made here, by the cared-for person, and

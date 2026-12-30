@@ -64,7 +64,7 @@ export interface SendSteps {
    * the relay last said a recovery card ended every share, when nothing new is given.
    */
   fill?(ended: boolean): Promise<unknown>
-  viewers: Pick<ViewerStore, 'load' | 'list' | 'removed' | 'disagreed'>
+  viewers: Pick<ViewerStore, 'load' | 'list' | 'removed' | 'disagreed' | 'endedAtRelay'>
   outbox: OutboxStore
   /**
    * The relay to post to; `later` while what it needs is there but cannot be read just now
@@ -94,8 +94,16 @@ export type Sent =
    * The relay answered. `posted` envelopes went in; `waiting`, entries are not yet
    * acknowledged; `stuck`, the viewers the relay would not be posted to this pass, and why
    * (review of #305). A viewer this device failed to seal for is said, not listed.
+   * `unfinished` when it was told again who has access and may not have done it
+   * (`relay-agrees.ts`; review of #353).
    */
-  | { kind: 'sent'; posted: number; waiting: number; stuck: { shareId: string; why: StuckWhy }[] }
+  | {
+      kind: 'sent'
+      posted: number
+      waiting: number
+      stuck: { shareId: string; why: StuckWhy }[]
+      unfinished?: true
+    }
   /** The relay says a recovery card ended every share (KV-342): it takes nothing, for any of `shareIds`. */
   | { kind: 'ended'; shareIds: string[] }
 
@@ -191,8 +199,9 @@ const LOGGED: Record<Exclude<StuckWhy, 'refused' | 'ended'>, string> = {
  *
  * `ended` is whether the relay last said that a recovery card ended every share: it is asked
  * again then even with nothing waiting, as nothing is given while it says so (`fillOnce`).
+ * `unfinished` is whether the last pass was: a relay that does not answer then is tried again.
  */
-export async function sendOnce(steps: SendSteps, ended = false): Promise<Sent> {
+export async function sendOnce(steps: SendSteps, ended = false, unfinished = false): Promise<Sent> {
   const listed = await steps.viewers.load()
   const list = steps.viewers.list()
   if (list === null) return { kind: 'skipped', why: 'list', later: notYet(listed) }
@@ -207,24 +216,30 @@ export async function sendOnce(steps: SendSteps, ended = false): Promise<Sent> {
     return stream !== undefined && stream.entries.length > 0 ? [{ v, before: stream }] : []
   })
   /** Nothing waits, so the relay is asked only whether it agrees who has access. */
-  const only = toSend.length === 0 && !(ended && sentTo.length > 0)
+  const only = toSend.length === 0 && !unfinished && !(ended && sentTo.length > 0)
   if (only && sentTo.length === 0 && removed.length === 0) return { kind: 'idle' }
 
   const client = await steps.relay()
   if (client === null || client === 'later') return { kind: 'skipped', why: 'relay', later: client === 'later' }
-  const sealer = steps.sealer()
-  if (sealer === null || sealer === 'later') return { kind: 'skipped', why: 'keys', later: sealer === 'later' }
+  // Only what is sent needs sealing (review of #353).
+  const sealer = toSend.length === 0 ? null : steps.sealer()
+  if (sealer === 'later' || (sealer === null && toSend.length > 0)) {
+    return { kind: 'skipped', why: 'keys', later: sealer === 'later' }
+  }
 
   const answer = await client.deliveries()
   // For that alone it is not tried again and again: the relay may be gone for good.
   if (answer === null) return { kind: only ? 'idle' : 'unreachable' }
-  if (endedByCard(answer)) return { kind: 'ended', shareIds: sentTo.map((v) => v.shareId) }
+  if (endedByCard(answer)) {
+    // With nobody sent to, nothing goes unsent for it (review of #353).
+    return sentTo.length === 0 ? { kind: 'idle' } : { kind: 'ended', shareIds: sentTo.map((v) => v.shareId) }
+  }
   const read = standingsIn(answer)
   if (read === null) {
     steps.failed(new Error(`The relay's answer about deliveries was not read (status ${String(answer.status)}).`))
     return { kind: only ? 'idle' : 'unreachable' }
   }
-  const standings = await agreeing({
+  const agreed = await agreeing({
     client,
     viewers: steps.viewers,
     sentTo,
@@ -233,14 +248,22 @@ export async function sendOnce(steps: SendSteps, ended = false): Promise<Sent> {
     had: (v) => streamOf(v)?.acknowledged ?? 0,
     failed: (err) => steps.failed(err),
   })
+  const { standings } = agreed
 
   let posted = 0
-  const stuck: { shareId: string; why: StuckWhy }[] = []
+  // Whoever it would not take back and has nothing waiting: the rest are found below.
+  const stuck: { shareId: string; why: StuckWhy }[] = agreed.refused
+    .filter((v) => !toSend.some((x) => x.v === v))
+    .map((v) => ({
+      shareId: v.shareId,
+      why: standings.some((s) => s.viewer === v.viewer.key) ? 'behind' : 'not-held',
+    }))
   const stop = (v: ApprovedViewer, why: StuckWhy, words: string): void => {
     steps.failed(stuckOn(v, words))
     stuck.push({ shareId: v.shareId, why })
   }
   for (const { v, before } of toSend) {
+    if (sealer === null) break
     try {
       const at = standings.find((s) => s.viewer === v.viewer.key)
       if (at === undefined) {
@@ -302,7 +325,7 @@ export async function sendOnce(steps: SendSteps, ended = false): Promise<Sent> {
     }
   }
   const waiting = sentTo.reduce((n, v) => n + (streamOf(v)?.entries.length ?? 0), 0)
-  return { kind: 'sent', posted, waiting, stuck }
+  return { kind: 'sent', posted, waiting, stuck, ...(agreed.unfinished ? { unfinished: true } : {}) }
 }
 
 /** The first wait after the relay did not answer; each one after it is twice the last. */
@@ -342,6 +365,9 @@ const later: Later = (ms, run) => {
  * Nor once the relay says a recovery card ended every share (review of #343): it takes nothing
  * however often it is asked, so it is asked only as those ask, and what is new is kept out of
  * the outbox. Should it say otherwise, the same pass gives what was kept out, and sends it.
+ *
+ * **A pass left unfinished is run again as an unanswered one is** (review of #353), and so are
+ * those after it that the relay does not answer: someone removed may still have access there.
  */
 export function createOutboxSender(
   steps: SendSteps,
@@ -352,6 +378,7 @@ export function createOutboxSender(
   let cancel: (() => void) | null = null
   let backoff = RETRY_FIRST_MS
   let ended = false
+  let unfinished = false
   const state: SendingNow = { lastAt: null, unreachableSince: null, stuck: {} }
 
   const schedule = (ms: number): void => {
@@ -368,11 +395,11 @@ export function createOutboxSender(
     let sent: Sent | null
     try {
       await steps.fill?.(ended)
-      sent = await sendOnce(steps, ended)
+      sent = await sendOnce(steps, ended, unfinished)
       if (ended && (sent.kind === 'sent' || sent.kind === 'idle')) {
         ended = false
         await steps.fill?.(ended)
-        sent = await sendOnce(steps)
+        sent = await sendOnce(steps, ended, unfinished)
       }
     } catch (err) {
       // Not the relay's doing (the outbox, say): tried again, but not said as unreachable.
@@ -387,7 +414,9 @@ export function createOutboxSender(
       backoff = Math.min(backoff * 2, RETRY_MOST_MS)
       return
     }
-    backoff = RETRY_FIRST_MS
+    unfinished = sent.kind === 'sent' && sent.unfinished === true
+    const soon = backoff
+    backoff = unfinished ? Math.min(backoff * 2, RETRY_MOST_MS) : RETRY_FIRST_MS
     // Answered, nothing to send, or nothing to send it to: the relay is not waited on
     // (review of #305), so the dashboard does not say it is tried again, and who it would
     // not take is what this pass found.
@@ -400,7 +429,9 @@ export function createOutboxSender(
       return
     }
     state.stuck = sent.kind === 'sent' ? Object.fromEntries(sent.stuck.map((x) => [x.shareId, x.why])) : {}
-    if (sent.kind === 'sent' && sent.waiting > 0) schedule(ASK_AGAIN_MS)
+    const waits = sent.kind === 'sent' && sent.waiting > 0
+    if (unfinished) schedule(waits ? Math.min(soon, ASK_AGAIN_MS) : soon)
+    else if (waits) schedule(ASK_AGAIN_MS)
   }
 
   const send = (): Promise<void> => {

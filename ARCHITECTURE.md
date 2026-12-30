@@ -3167,11 +3167,19 @@ backup serves a past (T21), and until now the check-in device noticed only what 
 post. It is the authority on who has access, so it now tells the relay again, in
 `app/main/relay-agrees.ts`, from the deliveries each of the outbox's passes reads.
 
-- **Someone removed is remembered, by key and nothing else.** `viewers.json` (version 4) keeps
-  the signing key of everyone taken off the list: no name, no person, no date. Kept for good,
-  since a backup can be of any age. Listed by the relay again, they are ended again with the
-  device's signature, so what waited for them goes and their phone deletes its copy (KV-317).
-  The same now ends someone taken off without the relay, should it answer later.
+- **Someone removed is remembered, by key.** `viewers.json` (version 4) keeps the signing key of
+  everyone taken off the list, one never confirmed included, and whether the relay was known to
+  have ended them: no name, no person, no date. Kept for good, since a backup can be of any age.
+  Listed by the relay again, they are ended again with the device's signature, so what waited for
+  them goes and their phone deletes its copy (KV-317). The same now ends someone taken off
+  without the relay, should it answer later.
+- **Kept past a new address too** (review of #353). An address changes most often because the
+  relay moved, and nobody can be on the list when it does, so whoever was taken off without the
+  old address answering is still a viewer at the new one. They are looked for as soon as it is set.
+- **An ending the relay does not confirm is asked for again** (review of #353), in 30 seconds and
+  then less often, and so is someone put back with no answer: until it is done, someone removed
+  can still fetch. The same pass ends someone removed while they were being put back. A list that
+  cannot be read just then is not taken for a removal.
 - **Only someone this device removed.** A viewer the relay lists and this device has never
   heard of is left alone and not sent to: it may be the device's list that is the older one.
 - **Someone approved is put back without pairing again**: `POST /v1/viewers/:key`, the
@@ -3184,15 +3192,24 @@ post. It is the authority on who has access, so it now tells the relay again, in
   The relay's earlier word is good: only the phone could sign that acknowledgement, and only
   what came after it is still here to send.
 - **Asked at a check-in, a change to the list, or the app's start**, even with nothing to send,
-  and only when somebody has or had access. That costs the relay's owner one more time at
-  which this computer was on (T4). For this alone an unanswered ask is not repeated.
+  and only when somebody has or had access. It shows the relay's owner little more of when this
+  computer is on (T4): the dashboard asks where sharing and the card stand as it opens. For this
+  alone an unanswered ask is not repeated. A key store still locked is tried again, which asks
+  the relay nothing.
+- **Part of the outbox's pass, not one of its own** (review of #353). What may be posted depends on
+  it, and one ask serves both. It never waits for the list to be written, since a write waits
+  behind an approval's dialog, and it needs no key to seal with when nothing is to be sent.
+- **A refusal is logged with its status**, and kept as why that viewer is not sent to.
 - **Who was on the list, and off it, is read before the relay is asked**, so a removal or an
   approval made while it answers is not taken for something forgotten. Someone removed while
   they are being put back is ended straight after.
 - **The Sharing screen says that it happened**, with the day, until it is closed, and to make a
   new recovery card if the relay was restored: a card made, replaced or cancelled since the
-  backup is not checked (KV-352). It names nobody, and cannot tell a restore from a removal
-  the relay never answered, so it says it may be either.
+  backup is not checked (KV-352). It names nobody, and gives the last day it happened. It is not
+  said when all the relay had wrong is someone taken off without it, which it was only never told
+  (review of #353): that is no restore, and needs no new card.
+- **The relay's log tells a viewer put back from one who paired:** `POST /v1/viewers/:viewer`
+  against `POST /v1/pairings/:pairing/confirm`, with no key in either.
 - **Not mended:** someone approved and removed since the same backup is unknown to the relay, so
   their phone is told neither; when each phone fetched, since the backup, is gone (T1, T4); and
   what the relay served before the device next asked.

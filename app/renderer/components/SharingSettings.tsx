@@ -797,10 +797,10 @@ function Pairing({
                   moved(result.pairing)
                   return null
                 }
-                // A problem with the name is the name field's to say. Keys already held are
+                // A problem with the name is the name field's to say. Keys held or taken off are
                 // not, as no name puts them right: the pairing's, as is anything else, and a
                 // pairing may have closed (KV-296; review of #299).
-                if (result.problem === 'keys-held') {
+                if (result.problem === 'keys-held' || result.problem === 'keys-removed') {
                   setSaid(result.words)
                   return null
                 }

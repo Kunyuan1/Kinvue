@@ -1,7 +1,7 @@
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { TrustCipher } from '../../app/main/cipher'
 import { type ApprovedViewer, createViewerStore, type ViewerStore } from '../../app/main/device-viewers'
 import { createOutboxStore, type OutboxStore } from '../../app/main/outbox'
@@ -100,7 +100,7 @@ const receive = (who: Caregiver) => who.client.receive('')
 async function remove(who: Caregiver): Promise<void> {
   await list.end(who.viewer.shareId)
   expect((await home.client.endViewer(who.viewer.viewer.key))?.status).toBe(204)
-  await list.forget(who.viewer.shareId)
+  await list.forget(who.viewer.shareId, true)
 }
 
 describe('a relay restored from a backup', () => {
@@ -121,8 +121,47 @@ describe('a relay restored from a backup', () => {
     expect((await home.relay.deliveries(home.clock.at)).viewers).toEqual([])
     expect(await receive(ana)).toEqual({ kind: 'ended' })
     expect(await ana.held()).toBeNull()
-    expect(list.disagreed.at()).not.toBeNull()
+    // Written once the pass is over, which does not wait for it (review of #353).
+    await vi.waitFor(() => expect(list.disagreed.at()).not.toBeNull())
     expect(failures).toEqual([])
+  })
+
+  it('is put right, and check-ins are sent, with an approval waiting on its dialog (review of #353)', async () => {
+    const ana = await approved('Ana')
+    const ben = await approved('Ben')
+    const backup = await home.backUp()
+    await remove(ana)
+    await home.restore(backup)
+    await checkIn(ben, 'one')
+    let answer = (_yes: false): void => undefined
+    const asked = vi.fn(() => new Promise<false>((resolve) => (answer = resolve)))
+    const approving = list.add(
+      { personId: 'pat', viewer: await publicKeys(await newSecrets()), name: 'Cleo', painNote: false },
+      asked,
+    )
+    await vi.waitFor(() => expect(asked).toHaveBeenCalled())
+    expect(await pass()).toEqual({ kind: 'sent', posted: 1, waiting: 1, stuck: [] })
+    expect(await receive(ana)).toEqual({ kind: 'ended' })
+    expect(await receive(ben)).toMatchObject({ added: 1 })
+    expect(list.disagreed.at()).toBeNull()
+    answer(false)
+    expect(await approving).toMatchObject({ declined: true })
+    await vi.waitFor(() => expect(list.disagreed.at()).not.toBeNull())
+  })
+
+  it('and one never restored, that only never heard of a removal, ends it with nothing noted (review of #353)', async () => {
+    const ana = await approved('Ana')
+    await checkIn(ana, 'one')
+    await pass()
+    await receive(ana)
+    // Taken off the list without the relay, as when it could not be reached.
+    await list.end(ana.viewer.shareId)
+    await list.forget(ana.viewer.shareId, false)
+    await pass()
+    expect(await receive(ana)).toEqual({ kind: 'ended' })
+    expect(await ana.held()).toBeNull()
+    await vi.waitFor(() => expect(list.removed()).toEqual([{ key: ana.viewer.viewer.key, ended: true }]))
+    expect(list.disagreed.at()).toBeNull()
   })
 
   it('from before someone was approved: put back without pairing again, and their phone carries on', async () => {
