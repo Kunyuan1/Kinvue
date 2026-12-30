@@ -268,6 +268,9 @@ export type RevealResult =
   | 'too-early'
   | 'mismatch'
 
+/** `key-in-use`: their sharing ended, or one of the keys is held for another. */
+export type PutBackResult = 'held' | 'key-in-use'
+
 export type ConfirmResult = 'enrolled' | 'unknown' | 'not-revealed' | 'key-in-use'
 
 /** `not-device`: whoever vouched for it is not the check-in device by its turn (review of #333). */
@@ -310,6 +313,14 @@ export interface RelayStore {
    * one ended already without one, it is kept, and one already kept is not replaced.
    */
   revoke(viewer: string, at: number, ending?: string | null): Promise<boolean>
+  /**
+   * A viewer the check-in device approved, held here with everything up to `ackedThrough`
+   * acknowledged (KV-351): this file may be a backup from before they were, or from before
+   * they had that much. Only ever forward, and never someone whose sharing ended here: a
+   * device that has itself forgotten that it removed them does not bring them back. One not
+   * held is let in, so it throws when nobody may be (`mayLetIn`).
+   */
+  putBack(keys: Keys, ackedThrough: number, at: number): Promise<PutBackResult>
   /** The device's signature that `viewer`'s sharing ended, or null: none held, or not ended. */
   endingOf(viewer: string): Promise<string | null>
   /**
@@ -1140,6 +1151,22 @@ export function createRelayStore(path: string): RelayStore {
         if (draft.card?.use != null) delete draft.card.use.endings[key]
         draft.ended[key] = { at, ending, card: null }
         return { result: true, then: 'write' }
+      }),
+
+    putBack: ({ key, receiveKey }, ackedThrough, at) =>
+      change<PutBackResult>(at, (draft) => {
+        const held = Object.hasOwn(draft.viewers, key) ? draft.viewers[key] : undefined
+        if (held === undefined) {
+          if (takenBy(draft, { key, receiveKey })) return { result: 'key-in-use', then: 'keep' }
+          mayLetIn(draft)
+          draft.viewers[key] = { receiveKey, enrolledAt: at, ackedThrough, waiting: [], fetchedAt: [] }
+          return { result: 'held', then: 'write' }
+        }
+        if (held.receiveKey !== receiveKey) return { result: 'key-in-use', then: 'keep' }
+        if (ackedThrough <= held.ackedThrough) return { result: 'held', then: 'keep' }
+        held.ackedThrough = ackedThrough
+        held.waiting = held.waiting.filter((w) => w.stream > ackedThrough)
+        return { result: 'held', then: 'write' }
       }),
 
     expire: (at) => change(at, () => ({ result: undefined, then: 'keep' })),

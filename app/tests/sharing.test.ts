@@ -127,6 +127,7 @@ function relay() {
     confirmPairing: () => Promise.reject(new Error('the stand-in pairing does this')),
     closePairing: () => Promise.reject(new Error('the stand-in pairing does this')),
     postEnvelopes: () => Promise.reject(new Error('sharing does not post')),
+    putBack: () => Promise.reject(new Error('the outbox does this')),
     setCard: (key, replaces) => {
       r.asks.push(`${asker} setCard`)
       r.cardsSent.push({ key, replaces })
@@ -1123,6 +1124,21 @@ describe('calls that wait on the relay (review of #291)', () => {
     expect(t.r.deliveriesAsked - before).toBe(1)
   })
 
+  it('says when the relay was found to disagree, until that is closed, with a slow relay too (KV-351)', async () => {
+    const t = await enrolled()
+    await t.viewers.disagreed.note()
+    const at = t.viewers.disagreed.at()
+    expect(at).not.toBeNull()
+    expect(await t.sharing.access()).toMatchObject({ disagreed: at })
+    let answer = (): void => undefined
+    t.r.slow = new Promise((resolve) => (answer = resolve))
+    const waiting = t.sharing.status()
+    await t.sharing.closeDisagreed()
+    expect(await t.sharing.access()).toEqual({ known: true, over: false, viewers: [], offers: [] })
+    answer()
+    await waiting
+  })
+
   it('says who has access, and the pairing, without waiting behind a call to the relay', async () => {
     const t = await enrolled()
     const relay = held()
@@ -1217,6 +1233,8 @@ describe('removing a viewer (KV-300, #45)', () => {
     expect(t.asked.at(-1)).toEqual({ kind: 'removal', person: 'Pat', viewer: 'Ana' })
     expect(t.r.ended).toEqual([phone(1).key])
     expect(t.r.holds).toEqual([])
+    // Known to be ended there: listed again later, the relay has forgotten it (review of #353).
+    expect(t.viewers.removed()).toEqual([{ key: phone(1).key, ended: true }])
     expect(await t.sharing.access()).toEqual({ known: true, over: false, viewers: [], offers: [] })
   })
 
@@ -1252,6 +1270,7 @@ describe('removing a viewer (KV-300, #45)', () => {
     t.r.ends = 503
     await t.sharing.status()
     expect(t.viewers.list()).toEqual([])
+    expect(t.viewers.removed()).toEqual([{ key: phone(1).key, ended: true }])
     await t.sharing.status()
     expect(t.r.ended).toHaveLength(3)
   })
@@ -1430,7 +1449,12 @@ describe('removing a viewer (KV-300, #45)', () => {
       // The relay is asked nothing more of them.
       expect(t.r.ended).toEqual([phone(1).key])
       expect(t.viewers.list()).toEqual([])
+      // Remembered as never known to be ended there, and past a new address: it is often the
+      // same relay, moved, which would still have them (review of #353).
+      const gone = [{ key: phone(1).key, ended: false }]
+      expect(t.viewers.removed()).toEqual(gone)
       expect(await t.sharing.setRelay('https://other.example')).toMatchObject({ ok: true })
+      expect(t.viewers.removed()).toEqual(gone)
     })
 
     it('takes nobody off on anything but yes', async () => {

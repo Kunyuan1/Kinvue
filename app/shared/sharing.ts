@@ -74,11 +74,26 @@ export interface OfferShown {
  * it cannot, which would say nobody has access when nobody can say who does (KV-286).
  * `offers` holds one for each person someone is listed for (KV-313). `over` is that the relay
  * last said a recovery card ended every share (KV-342): who had access, then, until the list is
- * cleared.
+ * cleared. `disagreed`, when it is there, is when the relay was last found to have forgotten
+ * something, and was told again (KV-351): the note `disagreedWords` gives, until it is closed.
  */
 export type AccessNow =
-  | { known: true; over: boolean; viewers: ViewerShown[]; offers: OfferShown[] }
+  | { known: true; over: boolean; viewers: ViewerShown[]; offers: OfferShown[]; disagreed?: string }
   | { known: false; words: string }
+
+/**
+ * That the relay had forgotten something, found at `at`, and what is left for whoever looks after
+ * sharing to do (KV-351). It names nobody: who was removed is not kept by name. Not said of
+ * someone taken off the list without the relay, which is then only told late (review of #353).
+ */
+export const disagreedWords = (at: string): string[] => [
+  `On ${dayOf({ capturedAt: at })} the relay had forgotten something about who has access, or ` +
+    'about what a phone had collected. This computer told it again, and the list here is the ' +
+    'one that counts.',
+  'That happens when a relay is restored from an older backup. It should always be the newest.',
+  'If you have a recovery card, the relay may not know it either. Make a new one below to be ' +
+    'sure, and throw the old one away.',
+]
 
 /** When one viewer's phone fetched check-ins, as the relay recorded it (KV-311). */
 export interface FetchedShown {
@@ -204,7 +219,7 @@ export interface ApprovalAsked {
 }
 
 /** Why a viewer was not kept, for the person to put right. */
-export type ApprovalRefused = NameProblem | 'keys-held'
+export type ApprovalRefused = NameProblem | 'keys-held' | 'keys-removed'
 
 /**
  * A pairing call's answer: the pairing as it now stands, or why the call was refused, in
@@ -332,7 +347,7 @@ function whenSaid(at: number, now: number): string {
 function stuckWords(name: string, why: StuckWhy | undefined): string {
   switch (why) {
     case 'not-held':
-      return `Not sent to ${name}: the relay no longer knows their phone. If the relay was restored from a backup, it needs its newest one.`
+      return `Not sent to ${name}: the relay does not know their phone, and did not take it back. If the relay was restored from a backup, it needs its newest one. If that does not help, remove ${name} and pair their phone again.`
     case 'behind':
       return `Not sent to ${name}: the relay says their phone has less than it said before, as a relay restored from an older backup would. It needs its newest one.`
     case 'ahead':

@@ -845,9 +845,20 @@ function registerIpc(
   // process draws, over this window (`confirmIn`), before anything is kept.
   handle(
     "sharing:setRelay",
-    (event, typed: unknown): Promise<SetUpResult> => sharing.setRelay(typed, confirmIn(event)),
+    async (event, typed: unknown): Promise<SetUpResult> => {
+      const set = await sharing.setRelay(typed, confirmIn(event));
+      // Often the same relay, moved: someone taken off the list without it is still a viewer
+      // there, and is ended now rather than at the next check-in (KV-351; review of #353).
+      if (set.ok && set.status.step === "ready") outbox.changed();
+      return set;
+    },
   );
-  handle("sharing:enrol", (_e, token: unknown): Promise<SetUpResult> => sharing.enrol(token));
+  handle("sharing:enrol", async (_e, token: unknown): Promise<SetUpResult> => {
+    const enrolled = await sharing.enrol(token);
+    // A relay that lost its file knows nobody: whoever is still listed is put back (KV-351).
+    if (enrolled.ok) outbox.changed();
+    return enrolled;
+  });
   handle("sharing:access", (): Promise<AccessNow> => sharing.access());
   // KV-313. The page says the list was closed, and main dates it, and only when it was due
   // to be shown after a check-in: said at any other time, or again, it puts nothing off
@@ -903,6 +914,7 @@ function registerIpc(
     "sharing:clearEnded",
     (event): Promise<ForgetResult> => sharing.clearEnded(confirmIn(event)),
   );
+  handle("sharing:closeDisagreed", (): Promise<void> => sharing.closeDisagreed());
 
   // KV-304. Whether a check-in reached each viewer it is sent to, for the line under it on
   // the dashboard: names and states, from the list and the outbox, asking the relay nothing.

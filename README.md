@@ -212,7 +212,8 @@ app/                     the desktop app (its package is still named `kinvue`, b
                          sealed under the OS's own key and read only then, never
                          written over a file that will not open (KV-286, #40); one
                          being removed is kept, never sealed to, until the relay
-                         has ended their share (KV-300, #45)
+                         has ended their share (KV-300, #45); then only their key
+                         is remembered, to end it again (KV-351)
     outbox.ts            each viewer's stream: their check-ins as messages, numbered
                          and linked, each sealed once and kept so, until the relay
                          says it was acknowledged; nothing once handed to the relay
@@ -230,6 +231,9 @@ app/                     the desktop app (its package is still named `kinvue`, b
                          whether a check-in reached each viewer, and whether their
                          phone has deleted those deleted here; no Electron
                          (KV-304, KV-325, #41)
+    relay-agrees.ts      a relay restored from an older backup told again who has
+                         access: one removed ended again, one it forgot put back,
+                         from where their phone had got to; no Electron (KV-351)
     device-keys.ts       the check-in device's own keys: made when asked, sealed under
                          the OS's own key and read only then, written once and never
                          replaced; signs for the relay client and seals for the
@@ -1030,6 +1034,14 @@ them checkable:
   someone being removed can be taken off the list without it, confirmed in the same kind
   of window, which says what that leaves. Removing works whatever step sharing is at,
   including where it is no longer offered.
+
+  This computer keeps the key of each phone taken off the list, for good, with no name or
+  date, and whether the relay said that it ended their share (KV-351). A relay restored from
+  an older backup would have them as a viewer again, and with their key this computer has it
+  end their share again. It does so the next time it asks the relay: as it starts, at a
+  check-in, or when the list or the relay's address changes. If the relay does not say that it
+  did, it is asked again soon. Someone the backup is too old to know is put back in the same
+  way, without pairing again.
 
   **If this computer is lost, stolen or broken** (KV-340, #45), a recovery card kept on
   paper ends sharing without it. It is made here, by the cared-for person, and

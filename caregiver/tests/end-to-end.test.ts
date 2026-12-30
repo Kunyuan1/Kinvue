@@ -45,7 +45,13 @@ afterEach(async () => {
 /** The check-in device's outbox over `records`, sending to whoever is in `viewers`. */
 function sending(records: SessionRecord[], viewers: ApprovedViewer[], gone: string[] = []) {
   const outbox = createOutboxStore(join(dir, 'outbox.json'), cipher)
-  const list = { load: async () => 'ready' as const, list: () => viewers }
+  const list = {
+    load: async () => 'ready' as const,
+    list: () => viewers,
+    removed: () => [],
+    endedAtRelay: async () => undefined,
+    disagreed: { at: () => null, note: async () => undefined, clear: async () => undefined },
+  }
   const failed = (err: unknown): void => {
     throw err
   }
@@ -129,7 +135,7 @@ it('carries check-ins from the device to the phone, and takes them back', async 
   await send()
   const outbox = cipher.open(JSON.parse(await readFile(join(dir, 'outbox.json'), 'utf8')).sealed as string)
   expect(outbox).not.toContain('the left knee')
-  expect(await send()).toEqual({ kind: 'idle' })
+  expect(await send()).toMatchObject({ kind: 'sent', posted: 0, waiting: 0 })
 
   // An older check-in, restored on the device later, comes last and is shown in its place.
   const older = { ...history(12)[0]!, id: 'restored' }
@@ -251,7 +257,7 @@ it('deletes on the phone what is deleted at the check-in computer, though the ap
   expect(await open().receive(share)).toEqual({ kind: 'received', added: 0, trouble: null, ack: 'done' })
   expect(await onPhone()).not.toContain('a fall')
   await send()
-  expect(await send()).toEqual({ kind: 'idle' })
+  expect(await send()).toMatchObject({ kind: 'sent', posted: 0, waiting: 0 })
   const as = { shareId: 'the-share', painNote: true }
   expect(await open().read(share)).toEqual({
     ended: false,

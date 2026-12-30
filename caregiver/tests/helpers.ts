@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import type { AddressInfo } from 'node:net'
 import type { Server } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -112,14 +113,19 @@ export interface Household {
   /** The check-in device's own secrets, to sign as it does. */
   secrets: DeviceSecrets
   keys: Keys
+  /** The relay's file, as a backup would copy it. */
+  backUp(): Promise<string>
+  /** The relay stopped, its file put back as `backup`, and started again at its address. */
+  restore(backup: string): Promise<void>
   close(): Promise<void>
 }
 
 export async function household(): Promise<Household> {
   const dir = await mkdtemp(join(tmpdir(), 'kinvue-caregiver-'))
-  const relay = createRelayStore(join(dir, 'relay.json'))
+  const path = join(dir, 'relay.json')
+  const relay = createRelayStore(path)
   const clock = { at: Date.now() }
-  const server: Server = createRelayServer({ store: relay, now: () => clock.at })
+  let server: Server = createRelayServer({ store: relay, now: () => clock.at })
   const base = await listening(server)
   const { secrets, sealer, keys } = await deviceKeys()
   const client = createRelayClient(
@@ -137,7 +143,8 @@ export async function household(): Promise<Household> {
   )
   const enrolled = await client.enrol(await relay.issueToken(clock.at))
   if (enrolled.outcome !== 'enrolled') throw new Error(enrolled.words)
-  return {
+  const stop = (): Promise<unknown> => new Promise((resolve) => server.close(resolve))
+  const home: Household = {
     base,
     clock,
     relay,
@@ -146,9 +153,19 @@ export async function household(): Promise<Household> {
     secrets,
     keys,
     pairing: createDevicePairing({ client, now: () => clock.at }),
+    backUp: () => readFile(path, 'utf8'),
+    restore: async (backup) => {
+      const { port } = server.address() as AddressInfo
+      await stop()
+      await writeFile(path, backup)
+      home.relay = createRelayStore(path)
+      server = createRelayServer({ store: home.relay, now: () => clock.at })
+      await new Promise<void>((resolve) => server.listen(port, '127.0.0.1', resolve))
+    },
     close: async () => {
-      await new Promise((resolve) => server.close(resolve))
+      await stop()
       await rm(dir, { recursive: true, force: true })
     },
   }
+  return home
 }

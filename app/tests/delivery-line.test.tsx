@@ -78,7 +78,7 @@ describe('deliveryLines', () => {
       unreachableSince: null,
     })
     expect(lines).toEqual([
-      'Not sent to Ana: the relay no longer knows their phone. If the relay was restored from a backup, it needs its newest one.',
+      'Not sent to Ana: the relay does not know their phone, and did not take it back. If the relay was restored from a backup, it needs its newest one. If that does not help, remove Ana and pair their phone again.',
       'Not sent to Ana: the relay says their phone has less than it said before, as a relay restored from an older backup would. It needs its newest one.',
       'Not sent to Ana: the relay says their phone has more than this computer ever sent it, so nothing more is sent there.',
       'Not sent to Ana: their mailbox at the relay is full. It empties as their phone collects, and this computer tries again on its own.',

@@ -9,6 +9,7 @@ import {
   type AccessNow,
   type ApproveResult,
   dayOf,
+  disagreedWords,
   type KeptViewer,
   offerLine,
   type PairingCloses,
@@ -411,6 +412,29 @@ function Access({
       <h3 ref={heading} tabIndex={-1} className="font-semibold">
         Who has access
       </h3>
+      {access.disagreed !== undefined && (
+        <div role="group" aria-label="The relay and this computer" className="mt-2">
+          {disagreedWords(access.disagreed).map((line) => (
+            <p key={line} className="mt-2 text-(--color-elevated)">
+              {line}
+            </p>
+          ))}
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() =>
+              void run(async () => {
+                await window.kinvue.closeDisagreed()
+                return 'Closed.'
+              })
+            }
+            aria-label="Close what is said of the relay"
+            className={`mt-2 ${BUTTON}`}
+          >
+            Close
+          </button>
+        </div>
+      )}
       {access.viewers.length === 0 ? (
         <p className="mt-2 text-(--color-muted)">Nobody yet.</p>
       ) : (
@@ -773,10 +797,10 @@ function Pairing({
                   moved(result.pairing)
                   return null
                 }
-                // A problem with the name is the name field's to say. Keys already held are
+                // A problem with the name is the name field's to say. Keys held or taken off are
                 // not, as no name puts them right: the pairing's, as is anything else, and a
                 // pairing may have closed (KV-296; review of #299).
-                if (result.problem === 'keys-held') {
+                if (result.problem === 'keys-held' || result.problem === 'keys-removed') {
                   setSaid(result.words)
                   return null
                 }

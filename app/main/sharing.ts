@@ -203,6 +203,8 @@ export interface Sharing {
    * could otherwise have the list of who holds their check-ins gone.
    */
   clearEnded(confirm: Confirm): Promise<ForgetResult>
+  /** Closes the note that the relay disagreed with this computer (KV-351). */
+  closeDisagreed(): Promise<void>
   /**
    * Where the recovery card stands, asked of the relay (KV-340). Not queued, as `fetched` is
    * not; asked again while it is being asked, it is the same answer.
@@ -684,7 +686,7 @@ export function createSharing(options: SharingOptions): Sharing {
     for (const e of viewers.list()?.filter((v) => v.ending !== null) ?? []) {
       try {
         if (listed.includes(e.viewer.key)) await endAtRelay(client, e)
-        else if ((await client.endViewer(e.viewer.key)) !== null) await viewers.forget(e.shareId)
+        else if ((await client.endViewer(e.viewer.key)) !== null) await viewers.forget(e.shareId, true)
       } catch (err) {
         console.error('A viewer being removed could not be settled yet.', err)
       }
@@ -728,7 +730,7 @@ export function createSharing(options: SharingOptions): Sharing {
     } else if (answer.status !== 204) {
       return false
     }
-    await viewers.forget(v.shareId)
+    await viewers.forget(v.shareId, true)
     return true
   }
 
@@ -998,9 +1000,11 @@ export function createSharing(options: SharingOptions): Sharing {
         const v = await viewers.load()
         const list = viewers.list()
         if (list === null) return { known: false, words: viewersWords(v) }
+        const disagreed = viewers.disagreed.at()
         return {
           known: true,
           over: sharingOver,
+          ...(disagreed === null ? {} : { disagreed }),
           viewers: list.map(({ shareId: id, personId, name, painNote, approvedAt, ending }) => ({
             shareId: id,
             personId,
@@ -1178,7 +1182,8 @@ export function createSharing(options: SharingOptions): Sharing {
           const since = dayOf({ capturedAt: v.ending })
           const answer = await confirm({ kind: 'forget', viewer: v.name, relay: relay.address(), since })
           if (answer !== 'yes') return { ok: false, words: refused('forget', answer) }
-          await viewers.forget(v.shareId)
+          // Not known to be ended there: should the relay answer again, it is no restore.
+          await viewers.forget(v.shareId, false)
           return { ok: true }
         })
       }),
@@ -1205,6 +1210,9 @@ export function createSharing(options: SharingOptions): Sharing {
           return { ok: true }
         }),
       ),
+
+    // Not queued behind a slow relay: it changes only the note.
+    closeDisagreed: () => viewers.disagreed.clear(),
 
     card: () => {
       if (askingCard !== null) return askingCard

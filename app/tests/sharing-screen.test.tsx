@@ -94,6 +94,7 @@ function stand() {
     cancelRecoveryCard: vi.fn<() => Promise<CardResult>>(),
     useRecoveryCard: vi.fn<() => Promise<void>>(() => Promise.resolve()),
     clearEnded: vi.fn<() => Promise<ForgetResult>>(() => Promise.resolve({ ok: true })),
+    closeDisagreed: vi.fn<() => Promise<void>>(() => Promise.resolve()),
     forgetViewer: vi.fn<(shareId: string) => Promise<ForgetResult>>(() => Promise.resolve({ ok: true })),
   }
 }
@@ -916,9 +917,9 @@ describe('the person’s decision', () => {
     expect(screen.getByText('Confirm again')).toBeTruthy()
   })
 
-  it('says keys already held as the pairing’s, not as a problem with the name (review of #299)', async () => {
-    const words = 'That pairing is already on this computer’s list, so it was not added again.'
-    api.approvePairing.mockResolvedValue({ ok: false, problem: 'keys-held', words })
+  it.each(['keys-held', 'keys-removed'] as const)('says %s as the pairing’s, not as a problem with the name (review of #299)', async (problem) => {
+    const words = 'Those keys are already known to this computer, so it was not added again.'
+    api.approvePairing.mockResolvedValue({ ok: false, problem, words })
     await atCode()
     await screen.findByText(/Nothing from before today/)
     type('Their name', 'Ana')
@@ -1200,6 +1201,48 @@ describe('the recovery card (KV-340)', () => {
     await settle()
     expect(document.body.textContent).toContain('A recovery card ended sharing with everyone')
     expect(screen.queryByRole('button', { name: /(make|new|finish).*card/i })).toBeNull()
+  })
+})
+
+describe('a relay found to disagree with this computer (KV-351)', () => {
+  const nobody: AccessNow = { known: true, over: false, offers: [], viewers: [] }
+  const note = (): HTMLElement | null => screen.queryByRole('group', { name: 'The relay and this computer' })
+
+  it('says when, what is left to do, and nobody’s name, until it is closed', async () => {
+    api.sharingStatus.mockResolvedValue(READY)
+    api.sharingAccess.mockResolvedValue({ ...nobody, disagreed: '2026-12-29T17:00:00.000Z' })
+    shown()
+    await settle()
+    const said = note()?.textContent ?? ''
+    expect(said).toContain(dayOf({ capturedAt: '2026-12-29T17:00:00.000Z' }))
+    expect(said).toContain('restored from an older backup')
+    expect(said).toContain('If you have a recovery card, the relay may not know it either')
+    // Only a restore is noted (review of #353), so it is not said as one thing it might be.
+    expect(said).not.toContain('could not be reached')
+
+    api.sharingAccess.mockResolvedValue(nobody)
+    fireEvent.click(screen.getByRole('button', { name: 'Close what is said of the relay' }))
+    await settle()
+    expect(api.closeDisagreed).toHaveBeenCalledTimes(1)
+    expect(note()).toBeNull()
+    expect(document.activeElement?.textContent).toBe('Who has access')
+  })
+
+  it('stays when it could not be closed, and is not there when nothing was found', async () => {
+    api.sharingStatus.mockResolvedValue(READY)
+    api.sharingAccess.mockResolvedValue(nobody)
+    shown()
+    await settle()
+    expect(note()).toBeNull()
+    cleanup()
+    api.sharingAccess.mockResolvedValue({ ...nobody, disagreed: '2026-12-29T17:00:00.000Z' })
+    api.closeDisagreed.mockRejectedValueOnce(new Error('disk full'))
+    vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    shown()
+    await settle()
+    fireEvent.click(screen.getByRole('button', { name: 'Close what is said of the relay' }))
+    await settle()
+    expect(note()).not.toBeNull()
   })
 })
 

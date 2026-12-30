@@ -228,6 +228,9 @@ const api = {
    */
   clearEnded: (): Promise<ForgetResult> => ipcRenderer.invoke('sharing:clearEnded'),
 
+  /** Closes the note that the relay disagreed with this computer (KV-351). */
+  closeDisagreed: (): Promise<void> => ipcRenderer.invoke('sharing:closeDisagreed'),
+
   /**
    * Whether a check-in reached each viewer it is sent to (KV-304): their names and states,
    * from what this computer keeps, never waiting on the relay.

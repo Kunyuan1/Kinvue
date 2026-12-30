@@ -392,6 +392,9 @@ describe('tellingOnChange: the outbox hears of every change to who is sent to', 
     end: vi.fn(() => Promise.resolve(viewer(1))),
     forget: vi.fn(() => Promise.reject(new Error('not being removed'))),
     clear: vi.fn(() => Promise.resolve()),
+    removed: vi.fn(() => []),
+    endedAtRelay: vi.fn(() => Promise.resolve()),
+    disagreed: { at: () => null, note: vi.fn(() => Promise.resolve()), clear: vi.fn(() => Promise.resolve()) },
   })
 
   it('after a confirmation or a removal, once made, and not for a change refused', async () => {
@@ -403,7 +406,7 @@ describe('tellingOnChange: the outbox hears of every change to who is sent to', 
     expect(changed).toHaveBeenCalledTimes(2)
     await told.clear()
     expect(changed).toHaveBeenCalledTimes(3)
-    await expect(told.forget('share-1')).rejects.toThrow('not being removed')
+    await expect(told.forget('share-1', true)).rejects.toThrow('not being removed')
     expect(changed).toHaveBeenCalledTimes(3)
   })
 
@@ -412,7 +415,7 @@ describe('tellingOnChange: the outbox hears of every change to who is sent to', 
     // they get, or not. A method added later — a pain-note toggle, say — is in neither list,
     // and fails here until someone decides whether the outbox must hear of it.
     const CHANGES = ['confirm', 'end', 'forget', 'clear']
-    const NOT = ['load', 'status', 'list', 'pending', 'add', 'drop']
+    const NOT = ['load', 'status', 'list', 'pending', 'add', 'drop', 'removed', 'endedAtRelay', 'disagreed']
     const dir = await mkdtemp(join(tmpdir(), 'kinvue-outbox-fill-'))
     dirs.push(dir)
     const real = createViewerStore(join(dir, 'viewers.json'), ours, { isPerson: () => Promise.resolve(true) })
@@ -488,6 +491,11 @@ describe('main fills and sends the outbox wherever what is sent may have changed
     expect(changedAfter(listener('history:restoreConfirmed'), 'store.restore')).toBe(true)
     expect(changedAfter(listener('history:remove'), 'store.remove')).toBe(true)
     expect(changedAfter(listener('sessions:startNewHistory'), 'store.startNewHistory')).toBe(true)
+  })
+
+  it('after a relay is set, and after enrolling, so whoever it forgot or never ended is put right (KV-351)', () => {
+    expect(changedAfter(listener('sharing:setRelay'), 'sharing.setRelay')).toBe(true)
+    expect(changedAfter(listener('sharing:enrol'), 'sharing.enrol')).toBe(true)
   })
 
   it('fills, then sends, in the sender\u2019s one queue, and never waits on either (review of #305)', () => {

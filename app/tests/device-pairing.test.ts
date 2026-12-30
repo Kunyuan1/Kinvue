@@ -69,6 +69,7 @@ function standIn(scripts: Partial<Record<keyof RelayClient, Script>> = {}) {
     closePairing: (id) => answer('closePairing', id),
     endViewer: () => Promise.reject(new Error('not asked here')),
     postEnvelopes: () => Promise.reject(new Error('not asked here')),
+    putBack: () => Promise.reject(new Error('the outbox does this')),
     setCard: () => Promise.reject(new Error('not asked here')),
     card: () => Promise.reject(new Error('not asked here')),
     cancelCard: () => Promise.reject(new Error('not asked here')),
