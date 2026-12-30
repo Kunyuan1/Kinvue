@@ -15,7 +15,7 @@ import {
 } from '@kinvue/core/sync/protocol'
 import { DEVICE } from '@kinvue/core/sync/vectors'
 import type { TrustCipher } from '../main/cipher'
-import type { ApprovedViewer, Removed } from '../main/device-viewers'
+import type { ApprovedViewer, CardsKept, Removed } from '../main/device-viewers'
 import { type DeviceSealer, publicKeys, sealEnvelope } from '../main/envelope-seal'
 import { createOutboxStore, type OutboxStore } from '../main/outbox'
 import {
@@ -117,7 +117,7 @@ function relay() {
   const r = {
     boxes: new Map<string, Mailbox>(),
     /** Null: no answer to deliveries. A number: that status instead of the list. */
-    deliveries: 'list' as 'list' | null | number | 'ended',
+    deliveries: 'list' as 'list' | null | number | 'ended' | 'not-enrolled',
     /** Null: no answer to a post, though it was taken (`lostAnswers`) or not. */
     postAnswer: 'ok' as 'ok' | null | number,
     lostAnswers: false,
@@ -145,6 +145,7 @@ function relay() {
     address: 'https://relay.example',
     deliveries: (): Promise<RelayAnswer | null> => {
       if (r.deliveries === null) return Promise.resolve(null)
+      if (r.deliveries === 'not-enrolled') return Promise.resolve({ status: 401, body: { error: REFUSED.notEnrolled } })
       if (r.deliveries === 'ended') return Promise.resolve({ status: 410, body: { error: REFUSED.retired } })
       if (typeof r.deliveries === 'number') return Promise.resolve({ status: r.deliveries, body: null })
       const viewers = [...r.boxes].map(([key, box]) => ({
@@ -211,12 +212,21 @@ function listOf(
       return Promise.resolve()
     },
     disagreed: {
-      at: () => null,
+      now: () => null,
       note: () => {
         noted.times += 1
         return Promise.resolve()
       },
       clear: () => Promise.resolve(),
+    },
+    // No card known: `card-agrees.test.ts` has what is done with one (KV-352).
+    cards: {
+      now: () => null,
+      making: () => Promise.resolve(),
+      made: () => Promise.resolve(),
+      settled: () => Promise.resolve(),
+      voided: () => Promise.resolve(),
+      used: () => Promise.resolve(),
     },
   }
 }
@@ -854,6 +864,79 @@ describe('a relay that has forgotten what it was told (KV-351)', () => {
     expect(await sendOnce({ ...steps(await outbox(), [], client), viewers })).toEqual({ kind: 'idle' })
   })
 
+  // Review of #354: a household with a card and nobody paired yet, or one who was only cancelled.
+  describe('the recovery card, with nobody listed and nothing to send (KV-352)', () => {
+    const CARD = Buffer.alloc(32, 9).toString('base64url')
+    const ADDRESS = 'https://relay.example'
+    const kept = (told: boolean | null): CardsKept =>
+      told === null
+        ? { current: { key: CARD, address: ADDRESS, usedAt: null }, making: null, void: [] }
+        : { current: null, making: null, void: [{ key: CARD, address: ADDRESS, told }] }
+    const having = async (cards: CardsKept) => {
+      const { r, client } = relay()
+      const asked = { cards: 0 }
+      const list = listOf(() => [])
+      const s = {
+        ...steps(await outbox(), [], {
+          ...client,
+          address: ADDRESS,
+          card: () => {
+            asked.cards += 1
+            return Promise.resolve({ status: 200, body: { card: null, use: null, viewers: [] } })
+          },
+          setCard: () => Promise.resolve({ status: 204, body: null }),
+        }),
+        viewers: {
+          ...list,
+          cards: { ...list.cards, now: () => cards },
+        },
+      }
+      return { r, s, asked }
+    }
+
+    it('is checked, whether good, called off, or not known to have been heard', async () => {
+      for (const told of [null, true, false]) {
+        const { s, asked } = await having(kept(told))
+        expect(await sendOnce(s)).toMatchObject({ kind: 'sent', posted: 0 })
+        expect(asked.cards).toBe(1)
+      }
+      const { s, asked } = await having({ current: null, making: null, void: [] })
+      expect(await sendOnce(s)).toEqual({ kind: 'idle' })
+      expect(asked.cards).toBe(0)
+    })
+
+    it('is asked of a silent relay again only for one it may not have heard is void', async () => {
+      for (const [told, kind] of [[null, 'idle'], [true, 'idle'], [false, 'unreachable']] as const) {
+        const { r, s } = await having(kept(told))
+        r.deliveries = null
+        expect(await sendOnce(s)).toEqual({ kind })
+      }
+      // Nor for one that was another relay's, which this one cannot settle (second review of #354).
+      const elsewhere = [{ key: CARD, address: 'https://before.example', told: false }]
+      const { r, s } = await having({ current: null, making: null, void: elsewhere })
+      r.deliveries = null
+      expect(await sendOnce(s)).toEqual({ kind: 'idle' })
+    })
+
+    it('is checked while one is being made, which only the relay can settle', async () => {
+      const making = { key: CARD, address: ADDRESS, replaces: null, at: 1 }
+      const { s, asked } = await having({ current: null, making, void: [] })
+      expect(await sendOnce(s)).toMatchObject({ kind: 'sent' })
+      expect(asked.cards).toBe(1)
+    })
+
+    // Second review of #354: each pass logged a 401 and, for one unheard, was tried again.
+    it('waits, with nothing said, for this computer to enrol at a new relay', async () => {
+      for (const told of [null, true, false]) {
+        const { r, s, asked } = await having(kept(told))
+        r.deliveries = 'not-enrolled'
+        expect(await sendOnce(s, false, true)).toEqual({ kind: 'idle' })
+        expect(asked.cards).toBe(0)
+        expect(s.failures).toEqual([])
+      }
+    })
+  })
+
   it('says of a phone put forward only what the relay still has after it (review of #353)', async () => {
     const { client, r } = relay()
     r.putBack = 204
@@ -863,8 +946,10 @@ describe('a relay that has forgotten what it was told (KV-351)', () => {
         viewers: listOf(() => [ana]),
         sentTo: [ana],
         removed: [],
+        cards: null,
         standings: [{ viewer: ana.viewer.key, ackedThrough: 1, highestWaiting }],
         had: () => 3,
+        now: 0,
         failed: (err) => {
           throw err
         },

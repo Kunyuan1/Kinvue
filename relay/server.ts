@@ -65,7 +65,8 @@ import { CardInUseError, RelayFullError, type RelayStore, type Role } from './st
  * The household's relay, as HTTP (KV-39). Its routes, each for one role but one:
  *
  * - the check-in device posts envelopes, reads when each viewer fetched, ends a viewer's
- *   sharing, lets one in, makes a recovery card, and cancels one in use;
+ *   sharing, lets one in, makes a recovery card, cancels one in use, and takes away one it made
+ *   void that a restored relay has again (KV-352);
  * - a viewer fetches its own mailbox and acknowledges what it holds;
  * - a recovery card is used, and with the device reads who has access (KV-332).
  *
@@ -732,6 +733,18 @@ export function createRelayServer({
   const voidedBy = (key: string, { card, signature }: VoidCard): boolean =>
     signedBy(key, cardVoidBytes(card), signature)
 
+  /**
+   * The card a request asks to be gone, `?card=` with the device's `?signature=` that it is void.
+   * Refused, not kept, for the reason a card is: the phones would go on taking it.
+   */
+  const voidCardAsked = (url: string | undefined, key: string): VoidCard => {
+    const asked = new URLSearchParams((url ?? '').split('?')[1])
+    const card = { card: asked.get('card'), signature: asked.get('signature') }
+    if (!isVoidCard(card)) throw new Refusal(400, 'not a card and a signature')
+    if (!voidedBy(key, card)) throw new Refusal(422, REFUSED.voidCard)
+    return card
+  }
+
   const only = (role: Role, wanted: keyof typeof FOR): void => {
     if (role !== wanted) throw new Refusal(403, FOR[wanted])
   }
@@ -968,6 +981,15 @@ export function createRelayServer({
       send(res, 204)
       return
     }
+    if (path === ROUTES.card && req.method === 'DELETE') {
+      only(role, 'device')
+      const card = voidCardAsked(req.url, key)
+      const result = await store.dropCard(key, card, at)
+      if (result === 'not-device') throw await noLongerDevice(key)
+      if (result === 'changed') throw new Refusal(409, REFUSED.cardOther)
+      send(res, 204)
+      return
+    }
     if (path === ROUTES.cardUse && req.method === 'POST') {
       only(role, 'card')
       const value = parseJson(body)
@@ -990,12 +1012,7 @@ export function createRelayServer({
     }
     if (path === ROUTES.cardUse && req.method === 'DELETE') {
       only(role, 'device')
-      const asked = new URLSearchParams((req.url ?? '').split('?')[1])
-      const card = { card: asked.get('card'), signature: asked.get('signature') }
-      if (!isVoidCard(card)) throw new Refusal(400, 'not a card and a signature')
-      // Refused, not kept, for the reason a card is above: the phones would go on taking it.
-      if (!voidedBy(key, card)) throw new Refusal(422, REFUSED.voidCard)
-      const result = await store.cancelCard(key, card, at)
+      const result = await store.cancelCard(key, voidCardAsked(req.url, key), at)
       if (result === 'not-device') throw await noLongerDevice(key)
       if (result === 'not-used') throw new Refusal(409, REFUSED.cardNotUsed)
       if (result === 'changed') throw new Refusal(409, REFUSED.cardOther)

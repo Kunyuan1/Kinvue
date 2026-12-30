@@ -447,6 +447,54 @@ describe('cancelling it', () => {
   })
 })
 
+describe('taking away one the device made void, from a relay that has it again (KV-352)', () => {
+  const dropping = (which = card, by = device) =>
+    cancelling(which, by).replace(ROUTES.cardUse, ROUTES.card)
+  const drop = (which = card) => ask(device, 'DELETE', dropping(which))
+
+  it.each([['in use', true], ['not in use', false]])('%s, and every phone is told', async (_, inUse) => {
+    await setCard()
+    if (inUse) await use()
+    expect((await drop()).status).toBe(204)
+    expect((await mailbox(ann)).json).toEqual({ envelopes: [], voidCards: [voided(card.key)] })
+    expect((await ask(card, 'GET', ROUTES.card)).status).toBe(401)
+    clock += CARD_WAIT_MS
+    expect((await mailbox(ann)).status).toBe(200)
+    // Asked again after an answer that was lost: it is gone, and nothing is written.
+    const before = await readFile(path, 'utf8')
+    expect((await drop()).status).toBe(204)
+    expect(await readFile(path, 'utf8')).toBe(before)
+  })
+
+  it('leaves another that is there, in use or not', async () => {
+    const first = card
+    await setCard()
+    card = identity()
+    await setCard()
+    const other = { status: 409, json: { error: REFUSED.cardOther } }
+    expect(await drop(first)).toEqual(other)
+    await use()
+    expect(await drop(first)).toEqual(other)
+    expect((await standing()).use).not.toBeNull()
+  })
+
+  it('is the check-in device’s alone, and signed by it', async () => {
+    await setCard()
+    for (const who of [ann, card]) expect((await ask(who, 'DELETE', dropping())).status).toBe(403)
+    expect(await ask(device, 'DELETE', dropping(card, card))).toEqual({ status: 422, json: { error: REFUSED.voidCard } })
+    expect((await ask(device, 'DELETE', ROUTES.card)).status).toBe(400)
+    expect(await store.dropCard(identity().key, voided(card.key), clock)).toBe('not-device')
+    expect((await standing()).card).toBe(card.key)
+  })
+
+  it('is too late once its 72 hours are over', async () => {
+    await setCard()
+    await use()
+    clock += CARD_WAIT_MS
+    expect((await drop()).status).toBe(410)
+  })
+})
+
 describe('a card replaced or cancelled is void, and every phone is told (KV-336)', () => {
   const told = async (who = ann) => ((await mailbox(who)).json as Mailbox).voidCards
 

@@ -183,8 +183,16 @@ export interface RelayClient {
    * it, is good for nothing more, which this device signs for the phones (KV-336). **Only once
    * the card's own signature shows that it was used** (review of #339): the standing is the
    * relay's word, and on that alone it could have the card in the person's hand made void.
+   * `asking` is waited for once it does, and before the relay is asked: the device writes there
+   * that the card is void (KV-352). It is not to fail.
    */
-  cancelCard(standing: CardStanding): Promise<CancelledCard>
+  cancelCard(standing: CardStanding, asking?: () => Promise<void>): Promise<CancelledCard>
+  /**
+   * DELETE /v1/card: a card this device made void, gone from a relay restored from a backup that
+   * still has it, in use or not (KV-352). **Only for one this device's own record says is void**,
+   * never on the relay's word. 204 gone; 409 another is there.
+   */
+  dropCard(card: string): Promise<RelayAnswer | null>
 }
 
 /** What cancelling a card's use comes to. Only `cancelled` says that every share goes on. */
@@ -516,11 +524,12 @@ export function createRelayClient(transport: RelayTransport): RelayClient {
       return await transport.request('POST', ROUTES.card, body)
     },
     card: () => transport.request('GET', ROUTES.card),
-    cancelCard: async ({ card, use }) => {
+    cancelCard: async ({ card, use }, asking) => {
       if (card === null || use === null) return { outcome: 'not-used' }
       const used =
         use.signature !== null && (await signatureHolds(card, cardUseBytes(use.at), use.signature))
       if (!used) return { outcome: 'unproven' }
+      await asking?.()
       const signature = await transport.signVoidCard(card)
       const path = `${ROUTES.cardUse}?card=${card}&signature=${signature}`
       const answer = await transport.request('DELETE', path)
@@ -530,6 +539,10 @@ export function createRelayClient(transport: RelayTransport): RelayClient {
       if (said === REFUSED.cardNotUsed) return { outcome: 'not-used' }
       if (said === REFUSED.cardOther) return { outcome: 'changed' }
       return { outcome: 'refused', status: answer.status }
+    },
+    dropCard: async (card) => {
+      const signature = await transport.signVoidCard(card)
+      return await transport.request('DELETE', `${ROUTES.card}?card=${card}&signature=${signature}`)
     },
 
     async enrol(typed) {

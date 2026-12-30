@@ -363,6 +363,7 @@ describe('the client', () => {
       'closePairing',
       'confirmPairing',
       'deliveries',
+      'dropCard',
       'endViewer',
       'enrol',
       'enrolled',
@@ -425,6 +426,17 @@ describe('the pairing calls (KV-283)', () => {
       expect(sent).toHaveLength(0)
     },
   )
+})
+
+describe('taking away a card made void (KV-352)', () => {
+  it('names it with this device’s signature that it is void', async () => {
+    const CARD = Buffer.alloc(32, 9).toString('base64url')
+    const { fetch, sent } = standIn(empty(204))
+    const keys = secrets()
+    expect(await clientOf(fetch, keys).dropCard(CARD)).toEqual({ status: 204, body: null })
+    expect(sent[0]?.url).toBe(`${ADDRESS}${ROUTES.card}?card=${CARD}&signature=${await signVoidCard(keys, CARD)}`)
+    expect(sent[0]?.init.method).toBe('DELETE')
+  })
 })
 
 describe('ending a viewer’s share (KV-300)', () => {

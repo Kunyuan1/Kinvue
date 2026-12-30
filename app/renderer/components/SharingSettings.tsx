@@ -10,6 +10,7 @@ import {
   type ApproveResult,
   dayOf,
   disagreedWords,
+  NO_GOOD_CARD,
   type KeptViewer,
   offerLine,
   type PairingCloses,
@@ -253,7 +254,8 @@ export default function SharingSettings({
             status.step !== 'unreachable' &&
             status.step !== 'ended' &&
             access?.known === true &&
-            access.viewers.length > 0 && (
+            // With nobody listed, for the note the dashboard points to (KV-352).
+            (access.viewers.length > 0 || access.disagreed !== undefined) && (
               <Access access={access} people={people} onChanged={onChanged} />
             )}
           {(status.step === 'not-enrolled' ||
@@ -539,6 +541,9 @@ function HadAccess({
   return (
     <div className="mt-4">
       <h3 className="font-semibold">Who had access</h3>
+      {access.noGoodCard !== undefined && (
+        <p className="mt-2 text-(--color-elevated)">{NO_GOOD_CARD[access.noGoodCard]}</p>
+      )}
       {access.viewers.length === 0 ? (
         <p className="mt-2 text-(--color-muted)">Nobody is on the list now.</p>
       ) : (

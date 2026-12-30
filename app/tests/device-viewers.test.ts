@@ -13,6 +13,7 @@ import {
   sharingWith,
   type Approval,
   type ApprovedViewer,
+  type CardCame,
   type Consent,
   type ViewerStore,
 } from '../main/device-viewers'
@@ -186,8 +187,13 @@ describe('keeping a viewer', () => {
     expect(text).not.toContain(PERSON)
     const file = JSON.parse(text) as { version: unknown; sealed: string }
     expect(Object.keys(file).sort()).toEqual(['sealed', 'version'])
-    expect(file.version).toBe(4)
-    expect(JSON.parse(cipher('ours').open(file.sealed))).toEqual({ viewers: store.list(), removed: [], disagreed: null })
+    expect(file.version).toBe(5)
+    expect(JSON.parse(cipher('ours').open(file.sealed))).toEqual({
+      viewers: store.list(),
+      removed: [],
+      disagreed: null,
+      cards: { current: null, making: null, void: [] },
+    })
   })
 
   it('reads the same list back after a restart, oldest first', async () => {
@@ -462,20 +468,267 @@ describe('removing a viewer: kept as being removed until the relay has ended it 
     let at = AT
     const store = createViewerStore(path, cipher('ours'), { isPerson, now: () => at })
     await store.load()
-    expect(store.disagreed.at()).toBeNull()
+    expect(store.disagreed.now()).toBeNull()
     await store.disagreed.clear()
     await expect(readFile(path, 'utf8')).rejects.toThrow('ENOENT')
-    await store.disagreed.note()
+    await store.disagreed.note({ card: 'works', calledOff: true, useLost: true })
     at = new Date(AT.getTime() + 86_400_000)
-    await store.disagreed.note()
+    await store.disagreed.note({ card: 'unsure', calledOff: false, useLost: false })
     await admit(store, approval())
     const again = createViewerStore(path, cipher('ours'), { isPerson })
     await again.load()
     // The last (review of #353): a card made since the first may be lost with the second.
-    expect(again.disagreed.at()).toBe(at.toISOString())
+    // And of the card, but for what it did, which stays said until the note is closed (KV-352).
+    expect(again.disagreed.now()).toEqual({ at: at.toISOString(), card: 'unsure', calledOff: true, useLost: true })
     await again.disagreed.clear()
-    expect(again.disagreed.at()).toBeNull()
+    expect(again.disagreed.now()).toBeNull()
     expect(again.list()).toHaveLength(1)
+  })
+
+  describe('the recovery cards made here (KV-352)', () => {
+    const [ONE, TWO, THREE] = [phone(5).key, phone(6).key, phone(7).key]
+    const address = 'https://relay.example'
+    const made = async (path: string, ...keys: string[]): Promise<ViewerStore> => {
+      const store = createViewerStore(path, cipher('ours'), { isPerson, now: () => AT })
+      await store.load()
+      for (const key of keys) await store.cards.made({ key, address, replaces: null })
+      return store
+    }
+    const again = async (path: string): Promise<ViewerStore> => {
+      const store = createViewerStore(path, cipher('ours'), { isPerson })
+      await store.load()
+      return store
+    }
+
+    it('keeps the one made last, and those it took the place of as void, across a restart', async () => {
+      const path = await listPath()
+      const store = await made(path, ONE)
+      // The relay had another than was known here: that one is void as well.
+      await store.cards.made({ key: TWO, address, replaces: THREE })
+      expect((await again(path)).cards.now()).toEqual({
+        current: { key: TWO, address, usedAt: null },
+        making: null,
+        void: [{ key: THREE, address, told: true }, { key: ONE, address, told: true }],
+      })
+    })
+
+    it('keeps one called off, whether the relay heard, and never as unheard once it had', async () => {
+      const path = await listPath()
+      const store = await made(path, ONE)
+      await store.cards.voided(ONE, address, false)
+      expect(store.cards.now()).toEqual({ current: null, making: null, void: [{ key: ONE, address, told: false }] })
+      await store.cards.voided(ONE, address, true)
+      await store.cards.voided(ONE, address, false)
+      expect((await again(path)).cards.now()).toEqual({ current: null, making: null, void: [{ key: ONE, address, told: true }] })
+    })
+
+    it('keeps when the one made last was used, and of no other', async () => {
+      const path = await listPath()
+      const store = await made(path, ONE, TWO)
+      await store.cards.used(ONE, 7)
+      expect(store.cards.now()?.current).toMatchObject({ key: TWO, usedAt: null })
+      await store.cards.used(TWO, 8)
+      expect((await again(path)).cards.now()?.current).toMatchObject({ key: TWO, usedAt: 8 })
+    })
+
+    // Second review of #354: a restored relay was given the card before, and the one on paper stopped.
+    it('keeps that one is being made, over a restart, until it is known what came of it', async () => {
+      const path = await listPath()
+      const store = await made(path, ONE)
+      await store.cards.making({ key: TWO, address, replaces: ONE })
+      const current = { key: ONE, address, usedAt: null }
+      const making = { key: TWO, address, replaces: ONE, at: AT.getTime() }
+      expect((await again(path)).cards.now()).toEqual({ current, making, void: [] })
+      // Not of another, which was settled since.
+      await store.cards.settled(THREE, 'not-made')
+      expect(store.cards.now()?.making).toEqual(making)
+
+      const came = async (how: CardCame) => {
+        const next = await again(path)
+        await next.cards.settled(TWO, how)
+        const kept = (await again(path)).cards.now()
+        await next.cards.settled(TWO, 'made')
+        expect(next.cards.now()).toEqual(kept)
+        return kept
+      }
+      const file = await readFile(path)
+      expect(await came('not-made')).toEqual({ current, making: null, void: [] })
+      await writeFile(path, file)
+      expect(await came('unknown')).toEqual({ current: null, making: null, void: [] })
+      await writeFile(path, file)
+      expect(await came('made')).toEqual({
+        current: { key: TWO, address, usedAt: null },
+        making: null,
+        void: [{ key: ONE, address, told: true }],
+      })
+    })
+
+    it('has one as made once the relay had it to replace, or had it called off', async () => {
+      const store = await made(await listPath(), ONE)
+      await store.cards.making({ key: TWO, address, replaces: ONE })
+      await store.cards.making({ key: THREE, address, replaces: TWO })
+      expect(store.cards.now()).toMatchObject({
+        current: { key: TWO },
+        making: { key: THREE },
+        void: [{ key: ONE, address, told: true }],
+      })
+      await store.cards.voided(THREE, address, false)
+      expect(store.cards.now()).toEqual({
+        current: null,
+        making: null,
+        void: [
+          { key: ONE, address, told: true },
+          { key: TWO, address, told: true },
+          { key: THREE, address, told: false },
+        ],
+      })
+    })
+
+    it('has one being made again no longer void, and one the relay took as it is', async () => {
+      const path = await listPath()
+      const store = await made(path, ONE)
+      await store.cards.making({ key: ONE, address, replaces: TWO })
+      expect(store.cards.now()).toEqual({ current: { key: ONE, address, usedAt: null }, making: null, void: [] })
+      await store.clear()
+      await store.cards.making({ key: ONE, address, replaces: null })
+      expect((await again(path)).cards.now()).toMatchObject({ current: null, making: { key: ONE }, void: [] })
+      await store.cards.voided(ONE, address, true)
+      await store.cards.made({ key: ONE, address, replaces: null })
+      expect((await again(path)).cards.now()).toMatchObject({ current: { key: ONE }, making: null, void: [] })
+    })
+
+    it('goes by nothing that could not be written, and says so', async () => {
+      const path = await listPath()
+      const os = cipher('ours')
+      const noted = vi.fn()
+      const store = createViewerStore(path, os, { isPerson, noted })
+      await store.load()
+      await store.cards.made({ key: ONE, address, replaces: null })
+      await store.cards.voided(TWO, address, false)
+      const before = store.cards.now()
+      const seal = vi.spyOn(os, 'seal').mockImplementation(() => {
+        throw new Error('no key store')
+      })
+      await expect(store.cards.making({ key: THREE, address, replaces: ONE })).rejects.toThrow()
+      await expect(store.cards.voided(ONE, address, false)).rejects.toThrow()
+      await expect(store.cards.voided(TWO, address, true)).rejects.toThrow()
+      expect(store.cards.now()).toEqual(before)
+      expect(noted).not.toHaveBeenCalled()
+      seal.mockRestore()
+      expect((await again(path)).cards.now()).toEqual(before)
+    })
+
+    it('writes nothing when what it is told is what it keeps', async () => {
+      const os = cipher('ours')
+      const store = createViewerStore(await listPath(), os, { isPerson })
+      await store.load()
+      await store.cards.voided(ONE, address, true)
+      await store.cards.voided(TWO, address, false)
+      await store.cards.made({ key: THREE, address, replaces: null })
+      const seal = vi.spyOn(os, 'seal')
+      await store.cards.settled(THREE, 'made')
+      for (const told of [true, false]) await store.cards.voided(ONE, address, told)
+      await store.cards.voided(TWO, address, false)
+      await store.cards.used(THREE, null)
+      expect(seal).not.toHaveBeenCalled()
+    })
+
+    it('has the card void once sharing is cleared after one ended it, with nobody listed too', async () => {
+      const path = await listPath()
+      const store = await made(path, ONE)
+      await store.clear()
+      expect((await again(path)).cards.now()).toEqual({ current: null, making: null, void: [{ key: ONE, address, told: true }] })
+    })
+
+    it('has one being made void too, once sharing is cleared', async () => {
+      const store = await made(await listPath())
+      await store.cards.making({ key: ONE, address, replaces: null })
+      await store.clear()
+      expect(store.cards.now()).toEqual({ current: null, making: null, void: [{ key: ONE, address, told: true }] })
+    })
+
+    it('has nothing more to say of a card once another is made in its place', async () => {
+      const store = await made(await listPath())
+      await store.disagreed.note({ card: 'unsure', calledOff: true, useLost: true })
+      await store.cards.made({ key: ONE, address, replaces: null })
+      expect(store.disagreed.now()).toEqual({ at: AT.toISOString(), card: 'works', calledOff: true, useLost: false })
+    })
+
+    it('tells whoever asked to hear once a note is kept, and not when it could not be', async () => {
+      const noted = vi.fn()
+      const os = cipher('ours')
+      const store = createViewerStore(await listPath(), os, { isPerson, noted })
+      await store.load()
+      await store.disagreed.note({ card: null, calledOff: false, useLost: false })
+      expect(noted).toHaveBeenCalledTimes(1)
+      const seal = vi.spyOn(os, 'seal').mockImplementation(() => {
+        throw new Error('no key store')
+      })
+      await expect(store.disagreed.note({ card: null, calledOff: false, useLost: false })).rejects.toThrow()
+      expect(noted).toHaveBeenCalledTimes(1)
+      seal.mockRestore()
+    })
+
+    it('tells them once the relay has heard at last that a card is void', async () => {
+      const noted = vi.fn()
+      const store = createViewerStore(await listPath(), cipher('ours'), { isPerson, noted })
+      await store.load()
+      await store.cards.voided(ONE, address, false)
+      expect(noted).not.toHaveBeenCalled()
+      await store.cards.voided(ONE, address, true)
+      expect(noted).toHaveBeenCalledTimes(1)
+      await store.cards.voided(TWO, address, true)
+      expect(noted).toHaveBeenCalledTimes(1)
+    })
+
+    it('knows of no card in a list from before, and what a note from before said', async () => {
+      const path = await listPath()
+      await writeFile(path, sealedFile({ viewers: [kept()], removed: [], disagreed: AT.toISOString() }, 4))
+      const store = await again(path)
+      expect(store.list()).toHaveLength(1)
+      expect(store.cards.now()).toEqual({ current: null, making: null, void: [] })
+      expect(store.disagreed.now()).toEqual({ at: AT.toISOString(), card: 'unsure', calledOff: false, useLost: false })
+    })
+
+    it.each<[string, object]>([
+      ['no word on the cards', {}],
+      ['a card that is not a key', { cards: { current: { key: 'one', address, usedAt: null }, making: null, void: [] } }],
+      ['a card with no relay', { cards: { current: { key: ONE, usedAt: null }, making: null, void: [] } }],
+      ['a use at no time', { cards: { current: { key: ONE, address, usedAt: 'then' }, making: null, void: [] } }],
+      ['one both good and void', { cards: { current: { key: ONE, address, usedAt: null }, making: null, void: [{ key: ONE, address, told: true }] } }],
+      ['one void twice', { cards: { current: null, making: null, void: [true, false].map((told) => ({ key: ONE, address, told })) } }],
+      ['one void with no word on the relay', { cards: { current: null, making: null, void: [{ key: ONE, address }] } }],
+      ['one void for no relay', { cards: { current: null, making: null, void: [{ key: ONE, told: true }] } }],
+      ['no word on one being made', { cards: { current: null, void: [] } }],
+      ['one being made at no time', { cards: { current: null, making: { key: ONE, address, replaces: null }, void: [] } }],
+      [
+        'one being made in the place of no key',
+        { cards: { current: null, making: { key: ONE, address, replaces: 'two', at: 1 }, void: [] } },
+      ],
+      [
+        'one both being made and void',
+        {
+          cards: {
+            current: null,
+            making: { key: ONE, address, replaces: null, at: 1 },
+            void: [{ key: ONE, address, told: true }],
+          },
+        },
+      ],
+      ['a note that is only a time', { cards: { current: null, making: null, void: [] }, disagreed: AT.toISOString() }],
+      [
+        'a note of a card that is neither',
+        { cards: { current: null, making: null, void: [] }, disagreed: { at: AT.toISOString(), card: 'good', calledOff: false, useLost: false } },
+      ],
+    ])('refuses a version 5 list with %s, and keeps the file', async (_what, more) => {
+      const path = await listPath()
+      const text = sealedFile({ viewers: [kept()], removed: [], disagreed: null, ...more }, 5)
+      await writeFile(path, text)
+      const store = await again(path)
+      expect(store.status()).toBe('unreadable')
+      expect(store.cards.now()).toBeNull()
+      expect(await readFile(path, 'utf8')).toBe(text)
+    })
   })
 
   it.each<[string, object]>([
@@ -528,7 +781,7 @@ describe('removing a viewer: kept as being removed until the relay has ended it 
     expect(await readFile(path, 'utf8')).toBe('not json')
   })
 
-  it('reads a version 1 list with nobody being removed, and writes it as version 4 at its next change', async () => {
+  it('reads a version 1 list with nobody being removed, and writes it as version 5 at its next change', async () => {
     const path = await listPath()
     const old = { ...kept() } as Partial<ApprovedViewer>
     delete old.ending
@@ -538,7 +791,7 @@ describe('removing a viewer: kept as being removed until the relay has ended it 
     expect(store.list()).toEqual([kept()])
     await store.end(kept().shareId)
     const file = JSON.parse(await readFile(path, 'utf8')) as { version: unknown }
-    expect(file.version).toBe(4)
+    expect(file.version).toBe(5)
   })
 })
 
@@ -794,7 +1047,7 @@ describe('where no list can be kept', () => {
 describe('a file that will not open', () => {
   it.each([
     ['not JSON', 'not json'],
-    ['another version', sealedFile({ viewers: [] }, 4)],
+    ['another version', sealedFile({ viewers: [], removed: [], disagreed: null, cards: { current: null, void: [] } }, 6)],
     [
       'a pending viewer being removed (KV-300)',
       sealedFile({ viewers: [kept({ confirmed: false, ending: AT.toISOString() })] }, 2),

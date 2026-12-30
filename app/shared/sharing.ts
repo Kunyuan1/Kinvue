@@ -74,26 +74,93 @@ export interface OfferShown {
  * it cannot, which would say nobody has access when nobody can say who does (KV-286).
  * `offers` holds one for each person someone is listed for (KV-313). `over` is that the relay
  * last said a recovery card ended every share (KV-342): who had access, then, until the list is
- * cleared. `disagreed`, when it is there, is when the relay was last found to have forgotten
- * something, and was told again (KV-351): the note `disagreedWords` gives, until it is closed.
+ * cleared. `disagreed`, when it is there, is what the relay was last found to have forgotten, and
+ * was told again (KV-351): the note `disagreedWords` gives, until it is closed. `noGoodCard` is
+ * that sharing is over, and not by a use of a good card that this computer saw (KV-352).
  */
 export type AccessNow =
-  | { known: true; over: boolean; viewers: ViewerShown[]; offers: OfferShown[]; disagreed?: string }
+  | {
+      known: true
+      over: boolean
+      viewers: ViewerShown[]
+      offers: OfferShown[]
+      disagreed?: RelayNote
+      noGoodCard?: NoGoodCard
+    }
   | { known: false; words: string }
 
+/** That the relay had forgotten something, and what became of the recovery card (KV-352). */
+export interface RelayNote {
+  /** When it was last found, as an instant. */
+  at: string
+  /** The card on paper: it works, or whether it does is not known; null when there is no more to say. */
+  card: 'works' | 'unsure' | null
+  /** The relay had a card in use that was replaced or called off here, and it was called off again. */
+  calledOff: boolean
+  /** The relay forgot that the card was used, so sharing is no longer to end. */
+  useLost: boolean
+}
+
 /**
- * That the relay had forgotten something, found at `at`, and what is left for whoever looks after
- * sharing to do (KV-351). It names nobody: who was removed is not kept by name. Not said of
+ * That the relay had forgotten something, and what is left for whoever looks after sharing to do
+ * (KV-351), of the recovery card too (KV-352). It names nobody: who was removed is not kept by name. Not said of
  * someone taken off the list without the relay, which is then only told late (review of #353).
  */
-export const disagreedWords = (at: string): string[] => [
-  `On ${dayOf({ capturedAt: at })} the relay had forgotten something about who has access, or ` +
-    'about what a phone had collected. This computer told it again, and the list here is the ' +
-    'one that counts.',
+export const disagreedWords = ({ at, card, calledOff, useLost }: RelayNote): string[] => [
+  `On ${dayOf({ capturedAt: at })} the relay had forgotten something about who has access, what ` +
+    'a phone had collected, or the recovery card. This computer told it again, and the list ' +
+    'here is the one that counts.',
   'That happens when a relay is restored from an older backup. It should always be the newest.',
-  'If you have a recovery card, the relay may not know it either. Make a new one below to be ' +
-    'sure, and throw the old one away.',
+  ...(calledOff
+    ? [
+        'It had gone back to a recovery card that is no longer good, and to ending sharing for ' +
+          'everyone by it. This computer called that off again, so sharing goes on.',
+      ]
+    : []),
+  ...(useLost
+    ? [
+        'Someone had used the recovery card, and the relay no longer knows that. Sharing will ' +
+          'not end unless the card is used again.',
+      ]
+    : []),
+  ...(card === 'works' ? ['The recovery card made last still works.'] : []),
+  ...(card === 'unsure'
+    ? [
+        'If you have a recovery card, the relay may not know it either. Make a new one below to ' +
+          'be sure, and throw the old one away.',
+      ]
+    : []),
 ]
+
+/** The pointer to that note, at the top of the dashboard. */
+export const DISAGREED_POINTER =
+  'The relay had forgotten something about sharing, and this computer told it again. What that ' +
+  'means is under Sharing check-ins, below.'
+
+/**
+ * What this computer knows of a card that ended sharing, when it saw no good one used (KV-352):
+ * there was none, and the relay had `heard` so; or it may be `unheard` that one was called off
+ * (review of #354); or one is good and this computer saw no use of it, with others void before it.
+ */
+export type NoGoodCard = 'heard' | 'unheard' | 'not-seen'
+
+const PAIRED_AGAIN = 'To share again, everyone is paired again.'
+
+/** Said of it once sharing is over. Each says only what this computer can tell. */
+export const NO_GOOD_CARD: Record<NoGoodCard, string> = {
+  heard:
+    'As far as this computer knows, no recovery card was still good. The relay was most likely ' +
+    'restored from an older backup, from before a card was called off, and ended sharing by that ' +
+    `one. Whoever runs the relay can look into it. ${PAIRED_AGAIN}`,
+  unheard:
+    'A recovery card was cancelled here, but the relay did not confirm it. It most likely did not ' +
+    `hear in time, and ended sharing by that card. ${PAIRED_AGAIN}`,
+  'not-seen':
+    'This computer did not see the recovery card made last being used. It may have been, while ' +
+    'this computer was off or could not reach the relay. Or the relay was restored from an older ' +
+    'backup, and ended sharing by a card that was no longer good: whoever runs it can look into ' +
+    `that. ${PAIRED_AGAIN}`,
+}
 
 /** When one viewer's phone fetched check-ins, as the relay recorded it (KV-311). */
 export interface FetchedShown {

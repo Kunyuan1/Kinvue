@@ -77,13 +77,27 @@ export async function cardKeyOf(typed: string): Promise<CardKey | null> {
   return keyOf(code.random)
 }
 
+/**
+ * How long a card the relay did not answer for is kept to be finished (reviews of #341): past an
+ * outage, and past a night. The relay may have it, and the card before be void, so one let go
+ * of early leaves a card nobody can use. Not for ever, as it is a code that ends every share;
+ * though this process holds the device's own keys all along, which can do that and more.
+ */
+export const UNFINISHED_MS = 24 * 60 * 60 * 1000
+
 export type MadeCard =
   /** The code to print, for the only time. The relay has its key, and any card before it is void. */
-  | { outcome: 'made'; code: string }
+  | {
+      outcome: 'made'
+      code: string
+      /** Its public key, and that of the one it took the place of: what the device keeps (KV-352). */
+      key: string
+      replaces: string | null
+    }
   /** One is in use: it is cancelled first. */
-  | { outcome: 'in-use' }
+  | { outcome: 'in-use'; key: string }
   /** Another is there than the one this was to replace, and stands: this one is no card. */
-  | { outcome: 'changed' }
+  | { outcome: 'changed'; key: string }
   /**
    * No answer, or none of the relay's own. It may have this card all the same, and any card
    * before it be void, so `again` asks with this same one, which the relay answers as it did
@@ -91,27 +105,35 @@ export type MadeCard =
    * of #333). Kept only here, so it goes with the app.
    */
   | { outcome: 'unreachable'; again: () => Promise<MadeCard> }
-  | { outcome: 'refused'; status: number }
+  | { outcome: 'refused'; status: number; key: string }
 
 /**
  * A new card, vouched for by the check-in device and given to the relay (`setCard`), in the place
  * of the one with the key `replaces`, or of none. That is whoever asks for it to say, from the
  * standing the person was shown, and not looked up here: `again` pressed after a later card was
  * made, or a screen left open since, would find that one and void it (review of #333).
+ *
+ * `asking` is told its key each time before the relay is asked, and by failing keeps it from being:
+ * the device writes there what it is about to do (KV-352, second review of #354).
  */
-export async function makeCard(relay: RelayClient, replaces: string | null): Promise<MadeCard> {
+export async function makeCard(
+  relay: RelayClient,
+  replaces: string | null,
+  asking: (key: string) => Promise<void> = () => Promise.resolve(),
+): Promise<MadeCard> {
   const random = cardRandom(randomBytes(CARD_RANDOM_CHARS))
   const { key } = await keyOf(random)
   const code = showCard(random, cardCheckOf(sha256(cardCheckInput(random))))
   const give = async (): Promise<MadeCard> => {
+    await asking(key)
     const answer = await relay.setCard(key, replaces)
     // A 5xx is as good as none: a proxy gives one for an answer that was lost behind it.
     if (answer === null || answer.status >= 500) return { outcome: 'unreachable', again: give }
-    if (answer.status === 204) return { outcome: 'made', code }
+    if (answer.status === 204) return { outcome: 'made', code, key, replaces }
     const said = answer.status === 409 ? errorOf(answer.body) : null
-    if (said === REFUSED.cardInUse) return { outcome: 'in-use' }
-    if (said === REFUSED.cardChanged) return { outcome: 'changed' }
-    return { outcome: 'refused', status: answer.status }
+    if (said === REFUSED.cardInUse) return { outcome: 'in-use', key }
+    if (said === REFUSED.cardChanged) return { outcome: 'changed', key }
+    return { outcome: 'refused', status: answer.status, key }
   }
   return give()
 }

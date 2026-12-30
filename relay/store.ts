@@ -280,6 +280,8 @@ export type SetCardResult = 'set' | 'in-use' | 'changed' | 'key-in-use' | 'not-d
 /** `not-used`: none is in use. `not-device`: as at `setCard`, its shares ended by then, say. */
 export type CancelCardResult = 'cancelled' | 'not-used' | 'changed' | 'not-device'
 
+/** `changed`: the card there is another, which stays. */
+export type DropCardResult = 'dropped' | 'not-device' | 'changed'
 /** `not-card`: another is in its place by its turn, or none (review of #333). */
 export type UseCardResult = 'used' | 'missed' | 'not-card'
 
@@ -355,6 +357,11 @@ export interface RelayStore {
    * shares go on (review of #333).
    */
   cancelCard(device: string, card: VoidCard, at: number): Promise<CancelCardResult>
+  /**
+   * `card` gone from the relay, in use or not, for the `device` that made it void before this
+   * relay was restored from a backup that has it still (KV-352). Gone already is as good.
+   */
+  dropCard(device: string, card: VoidCard, at: number): Promise<DropCardResult>
   /** The cards the check-in device enrolled now has signed as void, for a viewer's phone. */
   voidCards(): Promise<VoidCard[]>
   /** What a card signed for `viewer`: while it is in use, and once it has ended them. */
@@ -1295,6 +1302,16 @@ export function createRelayStore(path: string): RelayStore {
         voided(draft, device, card)
         draft.card = null
         return { result: 'cancelled', then: 'write' }
+      }),
+
+    dropCard: (device, card, at) =>
+      change<DropCardResult>(at, (draft) => {
+        if (draft.device !== device) return { result: 'not-device', then: 'keep' }
+        if (draft.card === null) return { result: 'dropped', then: 'keep' }
+        if (draft.card.key !== card.card) return { result: 'changed', then: 'keep' }
+        voided(draft, device, card)
+        draft.card = null
+        return { result: 'dropped', then: 'write' }
       }),
 
     // Cut here too, for a file that holds more than was ever written: a phone reads no further
