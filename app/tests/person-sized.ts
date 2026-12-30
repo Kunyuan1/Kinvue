@@ -36,13 +36,15 @@ export function checkPersonSized(root: Element): number {
   for (const line of root.querySelectorAll('summary')) {
     expect(line.className, line.textContent ?? '').toMatch(/\bmin-h-12\b/)
   }
-  for (const field of root.querySelectorAll('input')) {
+  for (const field of root.querySelectorAll<HTMLInputElement>('input, textarea, select')) {
     if (field.type === 'checkbox') {
       expect(field.className).toMatch(/\bsize-6\b/)
       expect(field.closest('label')?.className, 'the label of a box to tick').toMatch(/\bmin-h-12\b/)
       continue
     }
-    expect(field.className, field.id).toMatch(/\bmin-h-12\b/)
+    // A box of several lines is taller than that by them.
+    if (field instanceof HTMLTextAreaElement) expect(field.rows, field.id).toBeGreaterThan(1)
+    else expect(field.className, field.id).toMatch(/\bmin-h-12\b/)
     expect(field.className, field.id).toMatch(EDGE)
     expect(AT_LEAST_18PX, field.id).toContain(SIZE.exec(field.className)?.[1])
   }

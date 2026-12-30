@@ -4,6 +4,7 @@ import { isObject, type Keys, REFUSED } from '@kinvue/core/sync/protocol'
 import type { CardStanding } from '@kinvue/core/sync/card'
 import type {
   AccessNow,
+  NoteReaders,
   ApproveResult,
   CardNow,
   CardResult,
@@ -162,6 +163,11 @@ export interface Sharing {
    * person was last shown it, and whether it is due to be shown them again (KV-313).
    */
   access(): Promise<AccessNow>
+  /**
+   * Who `personId`'s pain note goes to (KV-355), read from the list alone, so nothing else that
+   * cannot be read makes it "cannot tell" (review of #356).
+   */
+  noteReaders(personId: string): Promise<NoteReaders>
   /**
    * That `personId` has been shown who can see their check-ins (KV-313), now. Kept only if
    * it was to be shown them now, by main's own reckoning and not the page's (`show`, review
@@ -1089,6 +1095,19 @@ export function createSharing(options: SharingOptions): Sharing {
           offers: list.length === 0 ? [] : await offers(list),
         }
       })(),
+
+    noteReaders: async (personId) => {
+      await viewers.load()
+      const list = viewers.list()
+      const pending = viewers.pending()
+      if (list === null || pending === null) return { known: false }
+      // One the relay has not confirmed yet too: the person said yes to them, and what is
+      // written now is sent once it has. One being removed is sent nothing more.
+      const theirs = [...list, ...pending].filter(
+        (v) => v.personId === personId && v.painNote && v.ending === null,
+      )
+      return { known: true, over: sharingOver, names: theirs.map((v) => v.name) }
+    },
 
     accessShown: async (personId) => {
       const v = await viewers.load()

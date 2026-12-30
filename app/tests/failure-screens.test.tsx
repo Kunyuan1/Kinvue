@@ -37,7 +37,7 @@ beforeEach(() => {
       onCaptureSettling: vi.fn(() => off),
       onCaptureGuidance: vi.fn(() => off),
       onCaptureFrame: vi.fn(() => off),
-      sharingAccess: () => Promise.resolve({ known: true, over: false, offers: [], viewers: [] }),
+      noteReaders: () => Promise.resolve({ known: true, over: false, names: [] }),
     },
   })
   // jsdom has no object URLs, and the frame preview makes them.

@@ -11,6 +11,7 @@ import {
   fetchedTitle,
   NOTE_ASKING,
   noteLine,
+  type NoteReaders,
   type RemoveResult,
 } from '../../shared/sharing'
 
@@ -36,21 +37,29 @@ export const readAccess = (): Promise<AccessNow> =>
   })
 
 /**
- * Who will be able to read this person's pain note, in words, or null for nobody (KV-355). Asked
- * as the questions open, so it is known by the one with the note.
+ * Who will be able to read this person's pain note, in words (KV-355). Asked as the questions
+ * open, so it is known by the one with the note. What was said is kept while it is asked again,
+ * but only for the same person: another's readers are never shown as theirs (review of #356).
  */
-export function useNoteLine(personId: string | null, changes: number): string | null {
-  const [line, setLine] = useState<string | null>(NOTE_ASKING)
+export function useNoteLine(personId: string | null, changes: number): string {
+  const [said, setSaid] = useState<{ of: string | null; line: string } | null>(null)
   useEffect(() => {
     let live = true
-    void readAccess().then((now) => {
-      if (live) setLine(noteLine(now, personId))
-    })
+    const say = (readers: NoteReaders): void => {
+      if (live) setSaid({ of: personId, line: noteLine(readers) })
+    }
+    if (personId === null) say({ known: false })
+    else {
+      window.kinvue.noteReaders(personId).then(say, (e: unknown) => {
+        console.error('Could not ask who will be able to read the pain note.', e)
+        say({ known: false })
+      })
+    }
     return () => {
       live = false
     }
   }, [personId, changes])
-  return line
+  return said !== null && said.of === personId ? said.line : NOTE_ASKING
 }
 
 /** When each phone fetched check-ins, when asking threw: never shown as nobody fetching. */

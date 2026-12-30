@@ -88,6 +88,7 @@ describe('the theme’s contrast (KV-20)', () => {
         .join('')
     for (const control of [PERSON_PRIMARY, PERSON_BUTTON]) {
       expect(control).toMatch(/\bdisabled:opacity-50\b/)
+      expect(control).toMatch(/\bdisabled:cursor-not-allowed\b/)
     }
     for (const surface of surfaces) {
       const faded = blend(token('ink'), token(surface), 0.5)
@@ -118,10 +119,9 @@ describe('the questions, walked without a mouse (KV-20)', () => {
     )
 
   beforeEach(() => {
-    const now = { known: true, over: false, offers: [], viewers: [] }
     Object.defineProperty(window, 'kinvue', {
       configurable: true,
-      value: { sharingAccess: () => Promise.resolve(now) },
+      value: { noteReaders: () => Promise.resolve({ known: true, over: false, names: [] }) },
     })
   })
   afterEach(cleanup)

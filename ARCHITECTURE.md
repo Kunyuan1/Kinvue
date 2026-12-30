@@ -1923,8 +1923,12 @@ contrast, focus and what is read aloud decide whether the check-in happens at al
 - **The sharing screens are on it too (KV-355).** Decided 2026-12-30. They were drawn as the
   dashboard is, for the caregiver at a desk, though letting someone see the check-ins,
   taking them off again and the recovery card are the cared-for person's decisions. So all
-  of *Sharing check-ins* is at the path's sizes, setting up the relay included, as are the
-  lines at the top about a card used and about the relay, and the way to use a card. A
+  of *Sharing check-ins* is at the path's sizes, as are the lines at the top about a card
+  used and about the relay. Setting up the relay is too, though whoever looks after the
+  computer may well do it: one section at two sizes would put the smaller text between the
+  person and their decision, and larger text costs the other reader nothing. So is the way
+  to use a card, on the first screen as well, where the rest is the caregiver's: it is
+  there for someone whose own computer is gone (review of #356). A
   field is as tall as a button and edged as one; the box that shares the pain note is 24px
   with its words, one target 48px tall. The two answers to an approval still look alike:
   neither is drawn as the one to press. `expectPersonSized` now checks fields, tick boxes
@@ -2082,14 +2086,20 @@ field to it (KV-53, KV-87, KV-100, KV-138, KV-154), and a sixth must not leave b
   it is on for anyone, the note field says who will read it, as they type.
   **Built in KV-355,** 2026-12-30; until then this and T11 said so and the screen did not.
   Above the box, and read out with it: "Ana will be able to read what you write here"
-  (`noteLine`, `app/shared/sharing.ts`). It names those of that person's viewers given the
-  note, not one being removed, and says nothing where there are none. Asked as the
-  questions open and again when the list changes. Until it is known it says it is being
-  checked, and where the list cannot be read, that this cannot be told and anyone given the
-  note may read it: never silence, which would read as nobody. Once the relay says sharing
-  has ended, that it is not being sent to them now. And turning it on covers notes already
-  written in the history a new viewer is given, which the approval and main's dialog now
-  say.
+  (`noteLine`, `app/shared/sharing.ts`), and that anyone who looks at the check-ins on this
+  computer can too. That second part is said even where the note is shared with nobody,
+  since silence would read as nobody at all; and never "only" them, which a history that
+  can be exported, or shared later, does not allow (review of #356). Main answers whose
+  names they are (`noteReaders`), from the list alone: that person's viewers given the
+  note, one whose confirmation the relay has not answered included, since what is written
+  now is sent once it has, and not one being removed. Asked as the questions open and
+  again when the list changes. Until it is known it says it is being checked, and where the
+  list cannot be read, that this cannot be told and anyone given the note may read it. Once
+  the relay says sharing has ended, that it is not being sent to them now, and that they
+  could read it if sharing started again: that is the relay's word alone, and were it to
+  change, the outbox would send this note with the rest (review of #356). And turning it on
+  covers notes already written in the history a new viewer is given, which the approval and
+  main's dialog now say.
 - **A new viewer gets every check-in from the earliest one behind the current usual
   onward** — refused captures included, since the chart's and the cards' caveats are counted
   from them (KV-12, KV-100), and a viewer shown fewer would be more confident than the

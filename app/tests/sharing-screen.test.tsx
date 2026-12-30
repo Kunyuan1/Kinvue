@@ -781,7 +781,7 @@ describe('the person’s decision', () => {
       await screen.findByText(`Their history would begin on ${dayOf(start!)}`, { exact: false }),
     ).toBeTruthy()
     expect(api.listSessions).toHaveBeenCalledWith(PAT.id)
-    expect(screen.getByText(/Any already written in their history are shared too/)).toBeTruthy()
+    expect(screen.getByText(/If you choose it, any already written in their history are shared too\./)).toBeTruthy()
     // The code compared, the name, the box to tick and its label, and each button (KV-355).
     expectPersonSized(document.body)
   })
@@ -802,7 +802,7 @@ describe('the person’s decision', () => {
   it('says nothing from before today is shared when nothing would be sent', async () => {
     await atCode()
     expect(await screen.findByText(/Nothing from before today would be shared/)).toBeTruthy()
-    expect(screen.queryByText(/Any already written/)).toBeNull()
+    expect(screen.queryByText(/any already written/)).toBeNull()
   })
 
   it('cannot approve without a name, or before the date is worked out, or when it could not be', async () => {

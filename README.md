@@ -1025,7 +1025,8 @@ them checkable:
   see, whether the pain note is shared (off unless chosen; if so, any already written in
   the history they are given are too), and the date the viewer's history would reach back
   to. From then on the question about pain names whoever will be able to read the note,
-  above the box it is written in (KV-355).
+  above the box it is written in, and says, shared or not, that anyone who looks at the
+  check-ins on this computer can read it (KV-355).
   Main's window states that date again, from its own reading of the history, and the
   date is kept with the viewer (KV-302), so what is sent to them later never reaches
   further back, whatever happens to the history meanwhile. Their phone cannot add itself.

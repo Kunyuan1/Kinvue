@@ -2,61 +2,51 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import QuestionFlow from '@renderer/components/QuestionFlow'
-import { type AccessNow, NOTE_ASKING, noteLine, type ViewerShown } from '../shared/sharing'
+import { NOTE_ASKING, noteLine, type NoteReaders } from '../shared/sharing'
+import { expectPersonSized } from './person-sized'
 
 /**
  * Who will be able to read the pain note, said as it is written (KV-355): KV-32 decided it, and
- * the threat model's T11 rests on it.
+ * the threat model's T11 rests on it. Whose names main gives is `sharing.test.ts`'s to check.
  */
 
 const PAT = 'test-person'
-const viewer = (name: string, more: Partial<ViewerShown> = {}): ViewerShown => ({
-  shareId: `share-${name}`,
-  personId: PAT,
-  name,
-  painNote: true,
-  approvedAt: '2026-12-01T09:00:00.000Z',
-  ending: false,
-  ...more,
-})
-const access = (viewers: ViewerShown[], over = false): AccessNow => ({ known: true, over, viewers, offers: [] })
+const to = (names: string[], over = false): NoteReaders => ({ known: true, over, names })
+const HERE = 'Anyone who looks at the check-ins on this computer can read'
 
 describe('who will be able to read a pain note, in words', () => {
-  it('names everyone given it, as the person named them', () => {
-    expect(noteLine(access([viewer('Ana')]), PAT)).toBe('Ana will be able to read what you write here.')
-    expect(noteLine(access([viewer('Ana'), viewer('Ben')]), PAT)).toMatch(/^Ana and Ben will be able/)
-    expect(noteLine(access([viewer('Ana'), viewer('Ben'), viewer('Cy')]), PAT)).toMatch(/^Ana, Ben and Cy will/)
+  it('names everyone given it, as the person named them, and whoever is at this computer', () => {
+    expect(noteLine(to(['Ana']))).toBe(`Ana will be able to read what you write here. ${HERE} it too.`)
+    expect(noteLine(to(['Ana', 'Ben']))).toMatch(/^Ana and Ben will be able/)
+    expect(noteLine(to(['Ana', 'Ben', 'Cy']))).toMatch(/^Ana, Ben and Cy will/)
   })
 
-  it('names nobody who is not sent it: without the note, being removed, or another person’s', () => {
-    const others = [
-      viewer('Ben', { painNote: false }),
-      viewer('Cy', { ending: true }),
-      viewer('Dee', { personId: 'someone-else' }),
-    ]
-    expect(noteLine(access([viewer('Ana'), ...others]), PAT)).toMatch(/^Ana will be able/)
-    expect(noteLine(access(others), PAT)).toBeNull()
-    expect(noteLine(access([]), PAT)).toBeNull()
+  it('says who can read it here where it is shared with nobody, and never that nobody else can', () => {
+    expect(noteLine(to([]))).toBe(`${HERE} what you write here.`)
+    expect(noteLine(to([], true))).toBe(`${HERE} what you write here.`)
+    expect(noteLine(to([]))).not.toMatch(/only|nobody/i)
   })
 
-  it('says it is not sent now, and to whom, once the relay says sharing has ended', () => {
-    expect(noteLine(access([viewer('Ana')], true), PAT)).toBe(
-      'Sharing has ended, so this is not being sent to Ana now.',
+  it('says it is not sent once sharing has ended, and that it would be if sharing went on (review of #356)', () => {
+    expect(noteLine(to(['Ana', 'Ben'], true))).toBe(
+      'Sharing has ended, so this is not being sent to Ana and Ben now. If sharing starts again, ' +
+        `Ana and Ben will be able to read it. ${HERE} it too.`,
     )
-    expect(noteLine(access([viewer('Ana', { painNote: false })], true), PAT)).toBeNull()
   })
 
-  it('never reads as nobody when it cannot be told', () => {
-    expect(noteLine({ known: false, words: 'Not just now.' }, PAT)).toMatch(/cannot tell just now who/)
-    expect(noteLine(access([]), null)).toMatch(/cannot tell just now who/)
+  it('never reads as nobody when it cannot be told, nor as something that will pass', () => {
+    const line = noteLine({ known: false })
+    expect(line).toMatch(/cannot tell whose phones .+ Anyone you share your pain note with may be able/)
+    expect(line).toContain(HERE)
+    expect(line).not.toMatch(/just now/)
   })
 })
 
 describe('the question about pain (KV-355)', () => {
-  let sharingAccess: ReturnType<typeof vi.fn<() => Promise<AccessNow>>>
+  let noteReaders: ReturnType<typeof vi.fn<(personId: string) => Promise<NoteReaders>>>
   beforeEach(() => {
-    sharingAccess = vi.fn<() => Promise<AccessNow>>(() => Promise.resolve(access([viewer('Ana')])))
-    Object.defineProperty(window, 'kinvue', { configurable: true, value: { sharingAccess } })
+    noteReaders = vi.fn<(personId: string) => Promise<NoteReaders>>(() => Promise.resolve(to(['Ana'])))
+    Object.defineProperty(window, 'kinvue', { configurable: true, value: { noteReaders } })
     vi.spyOn(console, 'error').mockImplementation(() => undefined)
   })
   afterEach(() => {
@@ -64,13 +54,13 @@ describe('the question about pain (KV-355)', () => {
     vi.restoreAllMocks()
   })
 
-  const flow = (accessChanges = 0): React.JSX.Element => (
+  const flow = (accessChanges = 0, personId: string | null = PAT): React.JSX.Element => (
     <QuestionFlow
       onDone={() => undefined}
       onCancel={() => undefined}
       submitting={false}
       failure={null}
-      personId={PAT}
+      personId={personId}
       accessChanges={accessChanges}
     />
   )
@@ -81,7 +71,7 @@ describe('the question about pain (KV-355)', () => {
     return screen.getByRole('textbox')
   }
   const settle = (): Promise<void> => act(async () => { await Promise.resolve() })
-  const read = 'Ana will be able to read what you write here.'
+  const read = noteLine(to(['Ana']))
 
   it('says who will be able to read the note before its box, and with it to a screen reader', async () => {
     render(flow())
@@ -94,40 +84,61 @@ describe('the question about pain (KV-355)', () => {
     // As they type, too.
     fireEvent.change(box, { target: { value: 'left hip' } })
     expect(screen.getByText(read)).toBeTruthy()
-    expect(sharingAccess).toHaveBeenCalledTimes(1)
+    expect(noteReaders.mock.calls).toEqual([[PAT]])
+    // The box itself, and what is said over it (review of #356).
+    expectPersonSized(document.body)
   })
 
   it('says it is being checked until it is known, and that it cannot be told when it cannot', async () => {
     let fail: (e: Error) => void = () => undefined
-    sharingAccess.mockReturnValue(new Promise((_, reject) => (fail = reject)))
+    noteReaders.mockReturnValue(new Promise((_, reject) => (fail = reject)))
     render(flow())
     toNote()
     expect(screen.getByText(NOTE_ASKING)).toBeTruthy()
     fail(new Error('gone'))
     await settle()
-    expect(screen.getByText(/cannot tell just now who will be able to read this/)).toBeTruthy()
+    expect(screen.getByText(noteLine({ known: false }))).toBeTruthy()
   })
 
-  it('says nothing where nobody is given it', async () => {
-    sharingAccess.mockResolvedValue(access([viewer('Ana', { painNote: false })]))
+  it('says it cannot tell where nobody is said to be answering, and asks nothing', async () => {
+    render(flow(0, null))
+    await settle()
+    toNote()
+    expect(screen.getByText(noteLine({ known: false }))).toBeTruthy()
+    expect(noteReaders).not.toHaveBeenCalled()
+  })
+
+  it('never shows one person’s readers as another’s, even for a moment (review of #356)', async () => {
+    const drawn = render(flow())
+    await settle()
+    toNote()
+    expect(screen.getByText(read)).toBeTruthy()
+    noteReaders.mockReturnValue(new Promise(() => undefined))
+    drawn.rerender(flow(0, 'someone-else'))
+    expect(screen.queryByText(read)).toBeNull()
+    expect(screen.getByText(NOTE_ASKING)).toBeTruthy()
+  })
+
+  it('names nobody where nobody is given it', async () => {
+    noteReaders.mockResolvedValue(to([]))
     render(flow())
     await settle()
     toNote()
-    expect(document.body.textContent).not.toMatch(/Ana|able to read|Checking/)
+    expect(screen.getByText(noteLine(to([])))).toBeTruthy()
   })
 
   it('asks again when who has access changed, keeping what it said, and drops an answer from before', async () => {
     const drawn = render(flow())
     await settle()
     toNote()
-    const answers: ((now: AccessNow) => void)[] = []
-    sharingAccess.mockImplementation(() => new Promise((r) => answers.push(r)))
+    const answers: ((now: NoteReaders) => void)[] = []
+    noteReaders.mockImplementation(() => new Promise((r) => answers.push(r)))
     drawn.rerender(flow(1))
     drawn.rerender(flow(2))
     expect(screen.getByText(read)).toBeTruthy()
-    answers[1]?.(access([]))
+    answers[1]?.(to([]))
     await settle()
-    answers[0]?.(access([viewer('Ana')]))
+    answers[0]?.(to(['Ana']))
     await settle()
     expect(screen.queryByText(read)).toBeNull()
   })

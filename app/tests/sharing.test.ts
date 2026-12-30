@@ -552,6 +552,53 @@ describe('when each viewer’s phone fetched check-ins (KV-311, T1)', () => {
   })
 })
 
+describe('whose phones a pain note goes to (KV-355)', () => {
+  const add = async (t: Awaited<ReturnType<typeof setUp>>, n: number, name: string, more = {}) => {
+    const added = await t.viewers.add({ personId: PERSON, viewer: phone(n), name, painNote: true, ...more }, YES)
+    if (!added.ok) throw new Error('not added')
+    return added.viewer.shareId
+  }
+
+  it('names those given it, confirmed by the relay or not yet, and nobody else', async () => {
+    const people = [PERSON]
+    const t = await enrolled({ people })
+    people.push(SECOND)
+    await t.viewers.confirm(await add(t, 1, 'Ana'))
+    await t.viewers.confirm(await add(t, 2, 'Ben', { painNote: false }))
+    await t.viewers.confirm(await add(t, 3, 'Cleo', { personId: SECOND }))
+    // Approved, with no answer from the relay: sent what is written now once there is one.
+    await add(t, 4, 'Dee')
+    expect(await t.sharing.noteReaders(PERSON)).toEqual({ known: true, over: false, names: ['Ana', 'Dee'] })
+    expect(await t.sharing.noteReaders(SECOND)).toEqual({ known: true, over: false, names: ['Cleo'] })
+    expect(await (await setUp()).sharing.noteReaders(PERSON)).toEqual({ known: true, over: false, names: [] })
+  })
+
+  it('does not name one being removed', async () => {
+    const t = await enrolled()
+    const ana = await add(t, 1, 'Ana')
+    await t.viewers.confirm(ana)
+    await t.viewers.confirm(await add(t, 2, 'Ben'))
+    t.r.holds = null
+    await t.sharing.remove(ana, () => Promise.resolve('yes'))
+    expect(await t.sharing.access()).toMatchObject({ viewers: [{ name: 'Ana', ending: true }, { name: 'Ben' }] })
+    expect(await t.sharing.noteReaders(PERSON)).toMatchObject({ names: ['Ben'] })
+  })
+
+  it('still names them once the relay says sharing has ended, as its word may change', async () => {
+    const t = await enrolled()
+    await t.viewers.confirm(await add(t, 1, 'Ana'))
+    t.r.over = true
+    await t.sharing.status()
+    expect(await t.sharing.noteReaders(PERSON)).toEqual({ known: true, over: true, names: ['Ana'] })
+  })
+
+  it('cannot tell when the list will not open, never that nobody is', async () => {
+    const t = await setUp()
+    await writeFile(t.paths.viewers, 'not a list')
+    expect(await t.sharing.noteReaders(PERSON)).toEqual({ known: false })
+  })
+})
+
 describe('showing the person who can see their check-ins, unasked (KV-313)', () => {
   const FOUR_WEEKS = 28 * 24 * 60 * 60 * 1000
 

@@ -8,6 +8,7 @@ import { fromCaptureReply } from '../shared/capture-reply'
 import type { NamedResult, PeopleNow } from '../shared/people'
 import type {
   AccessNow,
+  NoteReaders,
   ApprovalAsked,
   ApproveResult,
   CardNow,
@@ -166,6 +167,10 @@ const api = {
 
   /** Who has access, or that this computer cannot tell. Never a key. */
   sharingAccess: (): Promise<AccessNow> => ipcRenderer.invoke('sharing:access'),
+
+  /** The names of those this person's pain note goes to, or that this computer cannot tell (KV-355). */
+  noteReaders: (personId: string): Promise<NoteReaders> =>
+    ipcRenderer.invoke('sharing:noteReaders', personId),
 
   /**
    * That this person was shown who can see their check-ins, after a check-in (KV-313): it

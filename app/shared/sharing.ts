@@ -186,23 +186,34 @@ const namesOf = (names: readonly string[]): string =>
 
 /** Beside the pain note until who has access is known: never left as though nobody could. */
 export const NOTE_ASKING = 'Checking who will be able to read this…'
-const NOTE_NOT_KNOWN =
-  'This computer cannot tell just now who will be able to read this. Anyone you share your ' +
-  'pain note with may be.'
 
 /**
- * Who will be able to read a pain note, said to the person as they write it (KV-32; #36's T11);
- * null when it is shared with nobody. Not one being removed, who is sent nothing. Once the relay
- * says sharing has ended it is not sent, but its word alone clears no list, so they are named.
+ * Who a person's pain note goes to, by the names they gave them (KV-355), or that this computer
+ * cannot tell. `over` is that the relay last said a recovery card ended every share (KV-342).
  */
-export function noteLine(access: AccessNow, personId: string | null): string | null {
-  if (!access.known || personId === null) return NOTE_NOT_KNOWN
-  const theirs = access.viewers.filter((v) => v.personId === personId && v.painNote && !v.ending)
-  if (theirs.length === 0) return null
-  const who = namesOf(theirs.map((v) => v.name))
-  return access.over
-    ? `Sharing has ended, so this is not being sent to ${who} now.`
-    : `${who} will be able to read what you write here.`
+export type NoteReaders = { known: true; over: boolean; names: string[] } | { known: false }
+
+/**
+ * Who will be able to read a pain note, said to the person as they write it (KV-32; #36's T11).
+ * Whoever sees the check-ins here always can, shared or not (review of #356): not "only" them,
+ * which nobody can promise of a history that can be exported, or shared later. Once the relay
+ * says sharing has ended the note is not sent, but that is its word alone: were it to stop
+ * saying so, this note would go with the rest, so that is said too.
+ */
+export function noteLine(readers: NoteReaders): string {
+  const here = 'Anyone who looks at the check-ins on this computer can read'
+  if (!readers.known) {
+    return (
+      'This computer cannot tell whose phones this will be sent to. Anyone you share your pain ' +
+      `note with may be able to read it. ${here} it too.`
+    )
+  }
+  if (readers.names.length === 0) return `${here} what you write here.`
+  const who = namesOf(readers.names)
+  return readers.over
+    ? `Sharing has ended, so this is not being sent to ${who} now. If sharing starts again, ` +
+        `${who} will be able to read it. ${here} it too.`
+    : `${who} will be able to read what you write here. ${here} it too.`
 }
 
 /**

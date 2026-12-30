@@ -964,7 +964,7 @@ function Approval({
         <p id={`${id}-pain-said`} className="text-(--color-muted)">
           Off unless you choose it. The note is in your own words.
           {typeof from === 'string' &&
-            ' Any already written in their history are shared too.'}
+            ' If you choose it, any already written in their history are shared too.'}
         </p>
       </div>
       {kept === null ? (
