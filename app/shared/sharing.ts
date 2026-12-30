@@ -12,14 +12,23 @@ import { knownZone } from '@kinvue/core/session/time'
 export type SharingStatus =
   /** Not offered here: no key store, its key not on disk yet, or more than one person (T2). */
   | { step: 'not-offered'; why: 'no-key-store' | 'not-yet' | 'more-than-one'; words: string }
-  /** The device's keys, the list of who has access, or the relay's address will not open. */
-  | { step: 'will-not-open'; words: string }
-  /** No relay's address kept yet: the first step of setting up. */
-  | { step: 'no-relay' }
+  /**
+   * The device's keys, the list of who has access, or the relay's address will not open.
+   * `startAgain`: the keys never will, so sharing can be started again here (KV-357).
+   */
+  | { step: 'will-not-open'; words: string; startAgain?: true }
+  /**
+   * No relay's address kept yet: the first step of setting up. `startedAgain`: keys from before
+   * were set aside here (KV-357), so phones given access then may still hold check-ins.
+   */
+  | { step: 'no-relay'; startedAgain?: true }
   /** An address kept, and the relay did not answer when asked. */
   | { step: 'unreachable'; address: string; words: string }
-  /** An address kept, and the relay does not know this computer: the token is next. */
-  | { step: 'not-enrolled'; address: string }
+  /**
+   * An address kept, and the relay does not know this computer: the token is next.
+   * `startedAgain`, as above: the relay may still have this computer as it was before.
+   */
+  | { step: 'not-enrolled'; address: string; startedAgain?: true }
   /**
    * The relay says a recovery card ended every share, and this computer's enrolment with them
    * (KV-342). Whoever is on the list had access. It is the relay's word, so the list is the

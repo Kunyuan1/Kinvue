@@ -3,6 +3,7 @@ import { mkdir, readFile, unlink } from 'node:fs/promises'
 import { dirname } from 'node:path'
 import { keepToOwnUser, OWN_USER_ONLY, writeOnce } from '@kinvue/core/session/replace'
 import type { TrustCipher } from './cipher'
+import { setAsideFile, wasSetAside } from './set-aside'
 import {
   type DeviceSealer,
   type DeviceSecrets,
@@ -48,9 +49,10 @@ import { oneAtATime } from './one-at-a-time'
  *   read and opened again: keys that would not open from the disk are removed, before
  *   anything could have told the relay of them.
  * - **A file that will not open is never replaced here.** New keys are a new device: the
- *   relay would not know it, and every viewer would have to be approved again. Replacing a
- *   device is the recovery card's (#45). So `create` refuses over a locked or unreadable
- *   file, and the file is left as it is. A locked one is read again each time it is asked
+ *   relay would not know it, and every viewer would have to be approved again. So `create`
+ *   refuses over a locked or unreadable file, and the file is left as it is. The one way past
+ *   it is the person's, asked in a dialog (KV-357): `setAside` moves a `lost` file out of the
+ *   way, and keeps it. A locked one is read again each time it is asked
  *   for (review of #281): reading cannot replace anything, so there is nothing to wait for.
  *
  * Takes the cipher rather than building it, so the rules are tested in plain node with a
@@ -106,6 +108,21 @@ export interface DeviceKeyStore {
    * the key store will not seal; and writes nothing then.
    */
   create(): Promise<DeviceSecrets>
+  /**
+   * Whether the keys are `unreadable` for good, once read (KV-357): the key store is here and
+   * answered, and the file is damaged or sealed under a key that is not this account's now.
+   * Not where no key is held, which another start may hold; nor for a file a newer version
+   * wrote, or something that is no file. On macOS never for a seal that will not open, which
+   * looks the same as a prompt dismissed (`locked`).
+   */
+  lost(): boolean
+  /**
+   * Moves a `lost` file beside where it is, so that new keys can be made (KV-357). Read again
+   * first, and refused in words unless it is lost still: nothing else moves keys that may open.
+   */
+  setAside(now: Date): Promise<void>
+  /** Whether keys from before were ever set aside here. */
+  startedAgain(): Promise<boolean>
 }
 
 const FILE_VERSION = 1
@@ -210,15 +227,22 @@ const FOUND_UNKEYED =
 /** Written, and would not open from the disk: removed again, never handed out. */
 const NOT_READ_BACK = "The device's keys did not read back as written, so they were not kept."
 
+const NOT_LOST =
+  "This computer's sharing keys may still open here, so they were left as they are."
+
 export function createDeviceKeyStore(path: string, cipher: TrustCipher): DeviceKeyStore {
-  /** What the file held when last read: not read yet, nothing, kept unread, or the secrets. */
-  let found: 'unread' | 'nothing' | 'locked' | 'unreadable' | DeviceSecrets = 'unread'
+  /**
+   * What the file held when last read: not read yet, nothing, kept unread, or the secrets.
+   * `lost` is an `unreadable` file that nothing here will ever open.
+   */
+  let found: 'unread' | 'nothing' | 'locked' | 'unreadable' | 'lost' | DeviceSecrets = 'unread'
   let reading: Promise<DeviceKeysStatus> | null = null
   // Two `create`s arriving together would make two pairs: one at a time.
   const exclusive = oneAtATime()
 
   const status = (): DeviceKeysStatus => {
     if (found === 'unread' || found === 'locked' || found === 'unreadable') return found
+    if (found === 'lost') return 'unreadable'
     if (found !== 'nothing') return 'ready'
     if (!cipher.holdsKey) return 'no-key-store'
     return cipher.encrypts ? 'none' : 'not-yet'
@@ -243,16 +267,12 @@ export function createDeviceKeyStore(path: string, cipher: TrustCipher): DeviceK
     try {
       file = JSON.parse(text) as typeof file
     } catch {
-      return 'unreadable'
+      return 'lost'
     }
-    if (
-      typeof file !== 'object' ||
-      file === null ||
-      file.version !== FILE_VERSION ||
-      typeof file.sealed !== 'string'
-    ) {
-      return 'unreadable'
-    }
+    if (typeof file !== 'object' || file === null) return 'lost'
+    // A newer version's keys are not lost: that version opens them.
+    if (typeof file.version === 'number' && file.version > FILE_VERSION) return 'unreadable'
+    if (file.version !== FILE_VERSION || typeof file.sealed !== 'string') return 'lost'
     // Opened only under a key anyone could not seal with (KV-288): a seal any Linux install
     // opens, or one found where no key is held, could have been written by anyone, who
     // could then sign as this device. Kept, as any file that will not open is. Whether a
@@ -260,7 +280,7 @@ export function createDeviceKeyStore(path: string, cipher: TrustCipher): DeviceK
     // of reach at start holds none for now, and its file is locked, not unreadable.
     if (!cipher.keyed(file.sealed)) {
       console.error(FOUND_UNKEYED)
-      return 'unreadable'
+      return 'lost'
     }
     if (!cipher.available()) return 'locked'
     if (!cipher.holdsKey) return 'unreadable'
@@ -270,9 +290,9 @@ export function createDeviceKeyStore(path: string, cipher: TrustCipher): DeviceK
     } catch {
       // On macOS a dismissed Keychain prompt fails like a key that is not ours (review of
       // #281): read as locked there, and asked again, since nothing here replaces it.
-      return cipher.lockedLooksLikeForeign ? 'locked' : 'unreadable'
+      return cipher.lockedLooksLikeForeign ? 'locked' : 'lost'
     }
-    return secretsIn(opened) ?? 'unreadable'
+    return secretsIn(opened) ?? 'lost'
   }
 
   const load = (): Promise<DeviceKeysStatus> => {
@@ -285,6 +305,9 @@ export function createDeviceKeyStore(path: string, cipher: TrustCipher): DeviceK
     })
     return reading
   }
+
+  /** Lost, with a key store here to make new keys with, and to have asked of the old ones. */
+  const lost = (): boolean => found === 'lost' && cipher.holdsKey && cipher.available()
 
   /** Whether the file at `path` opens to `made`, read from the disk as a restart would. */
   const readsBack = async (made: DeviceSecrets): Promise<boolean> => {
@@ -385,5 +408,24 @@ export function createDeviceKeyStore(path: string, cipher: TrustCipher): DeviceK
           if (found !== made) zero(made)
         }
       }),
+
+    lost,
+
+    setAside: (now) =>
+      exclusive(async () => {
+        await load()
+        // Only what is lost is read again: keys that opened are not dropped to look.
+        if (found === 'lost') found = await read()
+        if (!lost()) throw new Error(NOT_LOST)
+        try {
+          await setAsideFile(path, now)
+        } finally {
+          // Moved or not, what is on disk now decides.
+          found = 'unread'
+        }
+        await load()
+      }),
+
+    startedAgain: () => wasSetAside(path),
   }
 }

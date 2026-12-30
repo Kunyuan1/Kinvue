@@ -32,8 +32,8 @@ export default function UseCard({
     <div className="mt-6 text-lg">
       <Heading className="font-semibold">Use a recovery card</Heading>
       <p className="mt-2 text-(--color-muted)">
-        For someone whose check-ins were shared from another computer that is now lost, stolen or
-        broken. With their card, sharing can be ended from here.
+        For someone whose check-ins were shared from a computer that is now lost, stolen or broken,
+        or whose sharing keys will not open. With their card, sharing can be ended from here.
       </p>
       <button type="button" disabled={busy} onClick={() => void open()} className={`mt-3 ${PERSON_BUTTON}`}>
         Use a recovery card&hellip;

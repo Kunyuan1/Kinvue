@@ -929,6 +929,16 @@ function registerIpc(
     "sharing:clearEnded",
     (event): Promise<ForgetResult> => sharing.clearEnded(confirmIn(event)),
   );
+  // KV-357. Where this computer's sharing keys will never open: confirmed too.
+  handle(
+    "sharing:startAgain",
+    async (event): Promise<SetUpResult> => {
+      const result = await sharing.startAgain(confirmIn(event));
+      // A pass under way may have written to the outbox after it went: this one empties it.
+      outbox.changed();
+      return result;
+    },
+  );
   handle("sharing:closeDisagreed", (): Promise<void> => sharing.closeDisagreed());
 
   // KV-304. Whether a check-in reached each viewer it is sent to, for the line under it on
@@ -1147,6 +1157,7 @@ app.whenReady().then(async () => {
     keys: deviceKeys,
     viewers,
     relay: relayAddress,
+    outbox,
     shown: createAccessShownStore(join(userData, "access-shown.json"), cipher),
     people: () => store.people(),
     sessions: (personId) => store.list(personId),

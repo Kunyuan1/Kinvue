@@ -233,6 +233,12 @@ const api = {
    */
   clearEnded: (): Promise<ForgetResult> => ipcRenderer.invoke('sharing:clearEnded'),
 
+  /**
+   * Starts sharing again from the beginning, where this computer's sharing keys will never open
+   * (KV-357): main asks the person first, in a window of its own, and sets the files aside.
+   */
+  startSharingAgain: (): Promise<SetUpResult> => ipcRenderer.invoke('sharing:startAgain'),
+
   /** Closes the note that the relay disagreed with this computer (KV-351). */
   closeDisagreed: (): Promise<void> => ipcRenderer.invoke('sharing:closeDisagreed'),
 

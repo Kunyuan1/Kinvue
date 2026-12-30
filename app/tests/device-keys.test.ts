@@ -421,6 +421,69 @@ describe('a keys file that will not open', () => {
     expect(await keys.load()).toBe('unreadable')
   })
 
+  it.each([
+    ['sealed under another key', (theirs: string) => theirs],
+    ['damaged', () => 'nope'],
+    ['holding something else', () => '7'],
+    ['from no version', () => JSON.stringify({ sealed: 'x' })],
+    ['holding no keys', () => sealedFile('{}')],
+    ['sealed under a key any install holds', () => JSON.stringify({ version: 1, sealed: 'djEwOng=' })],
+  ])('is lost %s: set aside whole, and new keys are then made (KV-357)', async (_, text) => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    const path = await keysPath()
+    await createDeviceKeyStore(path, cipher('theirs')).create()
+    const before = text(await readFile(path, 'utf8'))
+    await writeFile(path, before, 'utf8')
+    const keys = createDeviceKeyStore(path, cipher('ours'))
+    expect(keys.lost()).toBe(false)
+    expect(await keys.load()).toBe('unreadable')
+    expect(keys.lost()).toBe(true)
+    expect(await keys.startedAgain()).toBe(false)
+    await keys.setAside(new Date(2026, 11, 30))
+    expect(await readFile(`${path}.set-aside-2026-12-30`, 'utf8')).toBe(before)
+    expect(keys.status()).toBe('none')
+    expect(keys.lost()).toBe(false)
+    expect(await keys.startedAgain()).toBe(true)
+    await keys.create()
+    expect(keys.status()).toBe('ready')
+  })
+
+  it.each([
+    ['the key store is out of reach', { reachable: false }, null],
+    ['no key is held here now, which another start may hold', { holds: false }, null],
+    ['a prompt dismissed looks the same (macOS)', { lockedLooksLikeForeign: true }, null],
+    ['it is damaged, and no key is held here to make new ones with', { holds: false }, 'nope'],
+    ['a newer version wrote it', {}, JSON.stringify({ version: 2, sealed: 'x' })],
+  ])('is not lost where %s, and is not set aside (KV-357)', async (_, state, text) => {
+    const path = await keysPath()
+    await createDeviceKeyStore(path, cipher('theirs')).create()
+    if (text !== null) await writeFile(path, text, 'utf8')
+    const before = await readFile(path, 'utf8')
+    const keys = createDeviceKeyStore(path, cipher('ours', state))
+    await keys.load()
+    expect(keys.lost()).toBe(false)
+    await expect(keys.setAside(new Date())).rejects.toThrow(/may still open/)
+    expect(await readFile(path, 'utf8')).toBe(before)
+  })
+
+  it('is not lost once a key store that answered is out of reach again (KV-357)', async () => {
+    const path = await keysPath()
+    await writeFile(path, 'nope', 'utf8')
+    const os = cipher('ours')
+    const keys = createDeviceKeyStore(path, os)
+    await keys.load()
+    os.s.reachable = false
+    expect(keys.lost()).toBe(false)
+  })
+
+  it('keeps keys that open, held as they were, when asked to set them aside (KV-357)', async () => {
+    const path = await keysPath()
+    const keys = createDeviceKeyStore(path, cipher('ours'))
+    const made = await keys.create()
+    await expect(keys.setAside(new Date())).rejects.toThrow(/may still open/)
+    expect(keys.secrets()).toEqual(made)
+  })
+
   it('reads a file that will not open as locked where a locked store can look foreign (macOS)', async () => {
     const path = await keysPath()
     await createDeviceKeyStore(path, cipher('ours')).create()

@@ -96,6 +96,7 @@ function stand() {
     cancelRecoveryCard: vi.fn<() => Promise<CardResult>>(),
     useRecoveryCard: vi.fn<() => Promise<void>>(() => Promise.resolve()),
     clearEnded: vi.fn<() => Promise<ForgetResult>>(() => Promise.resolve({ ok: true })),
+    startSharingAgain: vi.fn<() => Promise<SetUpResult>>(),
     closeDisagreed: vi.fn<() => Promise<void>>(() => Promise.resolve()),
     forgetViewer: vi.fn<(shareId: string) => Promise<ForgetResult>>(() => Promise.resolve({ ok: true })),
   }
@@ -168,6 +169,27 @@ describe('where sharing stands', () => {
     api.sharingStatus.mockResolvedValue(status)
     shown()
     expect(await screen.findByText(words, { exact: false })).toBeTruthy()
+  })
+
+  it('says, where sharing was started again, what phones from before keep, and why the relay may give no token (KV-357)', async () => {
+    api.sharingStatus.mockResolvedValue({ step: 'no-relay', startedAgain: true })
+    const { unmount } = shown()
+    await settle()
+    screen.getByText(/starting again on this computer\. Phones that had access before keep the check-ins/)
+    // It is not known that nobody can: a phone from before may hold them.
+    expect(screen.queryByText(/Nobody else can see/)).toBeNull()
+    screen.getByLabelText("The relay's address")
+    unmount()
+    api.sharingStatus.mockResolvedValue({ step: 'not-enrolled', address: RELAY, startedAgain: true })
+    const again = shown()
+    await settle()
+    screen.getByText(/gives no token until a recovery card has been used and its 72 hours are over/)
+    screen.getByLabelText('Enrolment token')
+    again.unmount()
+    api.sharingStatus.mockResolvedValue({ step: 'not-enrolled', address: RELAY })
+    shown()
+    await settle()
+    expect(screen.queryByText(/72 hours/)).toBeNull()
   })
 
   it('keeps a relay through main, and says main’s words when it is refused', async () => {
@@ -1452,5 +1474,69 @@ describe('using a recovery card from this computer (KV-342)', () => {
     fireEvent.click(use())
     await settle()
     expect(screen.queryByText(/could not be opened/)).toBeNull()
+  })
+})
+
+describe('keys that will never open (KV-357)', () => {
+  const LOST: SharingStatus = { step: 'will-not-open', words: 'The keys will not open any more.', startAgain: true }
+  const start = (): HTMLElement | null => screen.queryByRole('button', { name: 'Start sharing again…' })
+
+  it('says first how to end the sharing from before, then offers to start again', async () => {
+    api.sharingStatus.mockResolvedValue(LOST)
+    shown()
+    await settle()
+    screen.getByText('The keys will not open any more.')
+    const ends = screen.getByText(/To end that, use the recovery card/)
+    expect(ends.compareDocumentPosition(start()!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    screen.getByText(/The relay takes this computer only once the card has ended/)
+    // The card's own step is there to use, as its words say.
+    screen.getByRole('heading', { name: 'Use a recovery card' })
+  })
+
+  it('offers it for no other file that will not open', async () => {
+    api.sharingStatus.mockResolvedValue({ step: 'will-not-open', words: 'The list will not open.' })
+    shown()
+    await settle()
+    expect(start()).toBeNull()
+  })
+
+  it('goes on to setting up once started, says the files were kept, and reads the rest again', async () => {
+    api.sharingStatus.mockResolvedValue(LOST)
+    shown()
+    await settle()
+    const cards = api.recoveryCard.mock.calls.length
+    const next: SharingStatus = { step: 'no-relay', startedAgain: true }
+    let done = (_: SetUpResult): void => undefined
+    api.startSharingAgain.mockReturnValueOnce(new Promise((r) => (done = r)))
+    fireEvent.click(start()!)
+    await settle()
+    expect(start()).toHaveProperty('disabled', true)
+    api.sharingStatus.mockResolvedValue(next)
+    done({ ok: true, status: next })
+    await settle()
+    await settle()
+    screen.getByText(/The old files were set aside, not deleted/)
+    screen.getByLabelText("The relay's address")
+    expect(start()).toBeNull()
+    expect(api.recoveryCard.mock.calls.length).toBeGreaterThan(cards)
+    expect(onChanged).toHaveBeenCalledTimes(1)
+    expect(document.activeElement?.textContent).toBe('Sharing check-ins')
+  })
+
+  it('says main’s words when it was not, and that main could not be reached, and offers it still', async () => {
+    api.sharingStatus.mockResolvedValue(LOST)
+    shown()
+    await settle()
+    api.startSharingAgain.mockResolvedValueOnce({ ok: false, words: 'Nothing was set aside: it was not confirmed.' })
+    fireEvent.click(start()!)
+    await settle()
+    await settle()
+    screen.getByText('Nothing was set aside: it was not confirmed.')
+    api.startSharingAgain.mockRejectedValueOnce(new Error('gone'))
+    fireEvent.click(start()!)
+    await settle()
+    await settle()
+    screen.getByText(UNREACHABLE)
+    expect(start()).toHaveProperty('disabled', false)
   })
 })

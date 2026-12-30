@@ -238,10 +238,14 @@ app/                     the desktop app (its package is still named `kinvue`, b
     card-agrees.ts       and which recovery card is good: a void one it has again
                          taken away, the one made last given back; no Electron
                          (KV-352)
+    set-aside.ts         sharing's files moved beside where they were, never deleted, to
+                         start sharing again where the device's keys will never open;
+                         no Electron (KV-357, #40)
     device-keys.ts       the check-in device's own keys: made when asked, sealed under
                          the OS's own key and read only then, written once and never
-                         replaced; signs for the relay client and seals for the
-                         outbox without handing them out (KV-280, KV-282, KV-304)
+                         replaced, only set aside once they will never open; signs for the relay client and seals for the
+                         outbox without handing them out (KV-280, KV-282, KV-304,
+                         KV-357)
     recovery-card.ts     the recovery card: made, its code handed back once and kept
                          nowhere, and used from any computer by typing it, to see who
                          has access or end every share after 72 hours (KV-332, #45)
@@ -1076,6 +1080,20 @@ them checkable:
   Nothing else has to be set up there, and nothing of the card is kept. Once sharing has
   ended, the old computer, if it still works, says so, and the list of who had access can be
   cleared before it is enrolled again.
+
+  **If this computer can no longer open its sharing keys** (KV-357), as after a password reset
+  that loses the key they are sealed with, or where Kinvue's files were copied from another
+  computer, nothing is sent from it and nobody can be removed at it. Sharing says so, and offers
+  to *start again*: once confirmed in a window of main's own, the keys, the list of who has
+  access, the relay's address and the outbox are set aside, never deleted, as
+  `<name>.set-aside-<date>` beside where they were, and sharing is set up from the beginning.
+  **It ends nobody's sharing.** Phones from before keep the check-ins on them, and can collect
+  what still waits at the relay, until the recovery card ends that; it can be used at this same
+  computer. The relay has one check-in computer, so it gives this one no token until the card's
+  72 hours are over. With no card, whoever runs the relay stops it, removes its data file and
+  starts it again; the phones from before are then never told that sharing ended. A history that
+  will not open is started again on its own, first. On a Mac keys lost this way look the same as
+  a key store that is locked, so starting again is not offered there.
 
   One limit, said on the screen too: **sharing is offered only where one person takes
   readings.** Anyone else who uses the computer can still approve or remove a phone,

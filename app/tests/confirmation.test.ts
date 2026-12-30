@@ -34,10 +34,11 @@ const REMOVAL: Confirmation = { kind: 'removal', person: 'Pat', viewer: 'Ana' }
 const CARD: Confirmation = { kind: 'card', address: 'https://relay.example', replacing: false }
 const CANCEL: Confirmation = { kind: 'card-cancel', used: '29 December 2026 at 09:00', ends: '1 January 2027 at 09:00' }
 const FORGET: Confirmation = { kind: 'forget', viewer: 'Ana', relay: 'https://relay.example', since: '13 December 2026' }
+const AGAIN: Confirmation = { kind: 'start-again', viewers: [], address: null }
 const CLEAR: Confirmation = { kind: 'clear', viewers: ['Ana', 'Ben'], address: 'https://relay.example' }
 
 describe('the dialog', () => {
-  it.each([RELAY, VIEWER, KEY, REMOVAL, FORGET, CLEAR, CARD, CANCEL])('refuses by default, by Enter and by Escape alike: %o', (asked) => {
+  it.each([RELAY, VIEWER, KEY, REMOVAL, FORGET, CLEAR, AGAIN, CARD, CANCEL])('refuses by default, by Enter and by Escape alike: %o', (asked) => {
     const { box, answers } = confirmationDialog(asked)
     expect(box.defaultId).toBe(0)
     expect(box.cancelId).toBe(0)
@@ -95,6 +96,20 @@ describe('the dialog', () => {
     expect(many(9)).toContain('N7 and 1 more person.')
     expect(many(400)).toContain('N7 and 392 more people.')
     expect(notConfirmed('clear', 'no')).toBe('The list was not cleared: it was not confirmed.')
+  })
+
+  it('says what starting sharing again keeps, and that it ends nobody’s sharing (KV-357)', () => {
+    const { box } = confirmationDialog(AGAIN)
+    expect(box.message).toBe('Start sharing again from the beginning?')
+    expect(box.detail).toMatch(/set aside on this computer, not deleted/)
+    expect(box.detail).toMatch(/does not end sharing with anyone.*until a recovery card ends that/)
+    expect(box.detail).toContain('The relay takes this computer only after a recovery card')
+    expect(box.detail).toContain('The check-ins on this computer are not changed.')
+    expect(box.detail).not.toContain('On the list now')
+    const known = confirmationDialog({ ...AGAIN, viewers: ['Ana', 'Ben'], address: 'https://relay.example' } as Confirmation).box
+    expect(known.detail).toContain('On the list now: Ana and Ben.')
+    expect(known.detail).toContain('The relay at https://relay.example takes this computer')
+    expect(notConfirmed('start-again', 'no')).toBe('Nothing was set aside: it was not confirmed.')
   })
 
   it('asks before a recovery card is made, saying the one there is stops working only when there is one (KV-340)', () => {
@@ -275,6 +290,7 @@ describe('each handler asks before it keeps', () => {
     ['sharing:makeCard', 'sharing.makeCard', ['confirmIn', 'openCardIn']],
     ['sharing:cancelCard', 'sharing.cancelCard', ['confirmIn']],
     ['sharing:clearEnded', 'sharing.clearEnded', ['confirmIn']],
+    ['sharing:startAgain', 'sharing.startAgain', ['confirmIn']],
   ])('%s is confirmed, and drawn, over the window that asked (KV-340)', (channel, callee, by) => {
     const { fn, event } = listener(channel)
     const calls = callsIn(fn, callee)
