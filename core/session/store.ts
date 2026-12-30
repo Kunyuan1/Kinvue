@@ -30,7 +30,14 @@ import {
   type Person,
   type PersonTombstone,
 } from './people'
-import { keepToOwnUser, localDay, moveAside, OWN_USER_ONLY, replaceFile } from './replace'
+import {
+  keepToOwnUser,
+  localDay,
+  MAX_ASIDE_NAMES,
+  moveAside,
+  OWN_USER_ONLY,
+  replaceFile,
+} from './replace'
 import type { SessionRecord, Tombstone } from './types'
 
 /**
@@ -844,7 +851,7 @@ async function setAside(path: string, now: Date): Promise<string> {
   const kept = await moveAside(path, `${path}.unreadable-${localDay(now)}`)
   if (kept === null) {
     throw new Error(
-      `The check-in history at ${path} could not be set aside: 100 ` +
+      `The check-in history at ${path} could not be set aside: ${String(MAX_ASIDE_NAMES)} ` +
         'files for today already exist beside it. Nothing has been changed.',
     )
   }

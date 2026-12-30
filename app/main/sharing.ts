@@ -54,6 +54,7 @@ import {
   type RelayAnswer,
   type RelayClient,
 } from './relay-client'
+import type { StartAgain } from './set-aside'
 import { type Answer, type Confirm, type Confirmation, notConfirmed } from './confirmation'
 
 /**
@@ -73,7 +74,7 @@ import { type Answer, type Confirm, type Confirmation, notConfirmed } from './co
  *   Someone being removed at a relay gone for good can be taken off without it, once the
  *   person confirms (`forget`; review of #301), so the device is not held to that relay.
  * - **Keys that will never open are set aside, once the person confirms** (KV-357), with the
- *   list, the outbox and the address kept beside them: each belongs to the device those keys
+ *   list, the outbox and the address, in one folder: each belongs to the device those keys
  *   made it. It ends nobody's share, which nothing here can sign for any more, and every
  *   word it is offered with says so.
  * - **A viewer is kept before the confirmation is sent** (KV-286): kept pending, then the
@@ -113,6 +114,8 @@ export interface SharingOptions {
   relay: RelayAddressStore
   /** The outbox's file, moved out of the way with the rest when sharing starts again (KV-357). */
   outbox: Pick<OutboxStore, 'load' | 'setAside'>
+  /** Where those files go, and whether that is still being got over (KV-357). */
+  again: StartAgain
   /** When each person was last shown who can see their check-ins (KV-313). */
   shown: AccessShownStore
   /** The people who take readings here, never the demo: the history's `people()`. */
@@ -296,6 +299,7 @@ const NOT_OFFERED: Record<'no-key-store' | 'not-yet' | 'more-than-one', string> 
 }
 
 function keysWords(status: DeviceKeysStatus): string {
+  if (status === 'lost') return "This computer's sharing keys will not open any more."
   return status === 'locked'
     ? "This computer's sharing keys could not be read just now. They are kept, and read " +
         'again when asked.'
@@ -312,6 +316,11 @@ const KEYS_LOST =
 const NOT_LOST =
   "This computer's sharing keys are not known to be lost, so nothing was set aside. Ask again " +
   'where sharing stands.'
+
+/** Lost when it was offered, and open by the time the person said yes (review of #358). */
+const KEYS_BACK =
+  "This computer's sharing keys open again, so nothing was set aside. Close Kinvue and open it " +
+  'again to go on sharing as before.'
 
 const NOT_READ_FOR_ASIDE =
   "Some of sharing's files could not be read just now, so nothing was set aside. Try again in a " +
@@ -521,7 +530,7 @@ type Local =
   | { ready: true; address: string; signer: DeviceSigner }
 
 export function createSharing(options: SharingOptions): Sharing {
-  const { keys, viewers, relay, outbox, people, sessions, connect, shown: dates } = options
+  const { keys, viewers, relay, outbox, again, people, sessions, connect, shown: dates } = options
   const now = options.now ?? Date.now
   const pair = options.pair ?? ((client: RelayClient) => createDevicePairing({ client }))
   const queue = createCallQueue(MOST_CALLS_WAITING)
@@ -665,7 +674,7 @@ export function createSharing(options: SharingOptions): Sharing {
     if (k === 'no-key-store' || k === 'not-yet') {
       return { ready: false, status: { step: 'not-offered', why: k, words: NOT_OFFERED[k] } }
     }
-    if (k === 'unreadable' && keys.lost()) {
+    if (k === 'lost') {
       return { ready: false, status: { step: 'will-not-open', words: KEYS_LOST, startAgain: true } }
     }
     if (k === 'locked' || k === 'unreadable' || k === 'unread') {
@@ -692,8 +701,8 @@ export function createSharing(options: SharingOptions): Sharing {
     const address = relay.address()
     const signer = keys.signer()
     if (address === null || signer === null) {
-      const again = await keys.startedAgain()
-      return { ready: false, status: { step: 'no-relay', ...(again && { startedAgain: true }) } }
+      const startedAgain = await again.underWay()
+      return { ready: false, status: { step: 'no-relay', ...(startedAgain && { startedAgain }) } }
     }
     // Kept by a build whose rule for an address was not this one's: said, not thrown. A new
     // one replaces it only while nobody has access (review of #291), so it says which.
@@ -835,7 +844,7 @@ export function createSharing(options: SharingOptions): Sharing {
     if (address !== null && signer !== null) return { step: 'ready', address, signer }
     if (k === 'none') return { step: 'none' }
     if (k === 'no-key-store') return { step: 'cannot', words: NOT_OFFERED[k] }
-    return k === 'unreadable' ? { step: 'cannot', words: keysWords(k) } : { step: 'later' }
+    return k === 'unreadable' || k === 'lost' ? { step: 'cannot', words: keysWords(k) } : { step: 'later' }
   }
 
   /**
@@ -966,9 +975,11 @@ export function createSharing(options: SharingOptions): Sharing {
     }
     if (sharingOver) return { step: 'ended', address: here.address }
     if (!enrolled) {
-      const again = await keys.startedAgain()
-      return { step: 'not-enrolled', address: here.address, ...(again && { startedAgain: true }) }
+      const startedAgain = await again.underWay()
+      return { step: 'not-enrolled', address: here.address, ...(startedAgain && { startedAgain }) }
     }
+    // Here too, for an enrolment whose answer was lost.
+    await again.enrolled()
     const at = now()
     await settle(answer, client)
     statusRead = { address: client.address, of: sharesOf(viewers.list() ?? []), answer, at }
@@ -1103,6 +1114,7 @@ export function createSharing(options: SharingOptions): Sharing {
         }
         const enrolment = await client.enrol(token)
         if (enrolment.outcome !== 'enrolled') return { ok: false, words: enrolment.words }
+        await again.enrolled()
         return { ok: true, status: await status() }
       }),
 
@@ -1344,25 +1356,32 @@ export function createSharing(options: SharingOptions): Sharing {
     startAgain: (confirm) =>
       exclusive(() =>
         inWords(async (): Promise<SetUpResult> => {
-          await keys.load()
-          if (!keys.lost()) return { ok: false, words: NOT_LOST }
+          if ((await keys.load()) !== 'lost') return { ok: false, words: NOT_LOST }
           // One out of reach now may be read, and stand, after the keys it goes with have gone.
           const kept = [await viewers.load(), await outbox.load(), await relay.load()]
           if (kept.includes('locked')) return { ok: false, words: NOT_READ_FOR_ASIDE }
-          // Said where they open, as when only the keys' own file is damaged: it is the last
-          // time this computer can say whose phones those are.
+          // Said where they open, as when only the keys' own file is damaged: once the list has
+          // gone, this computer cannot say whose phones those are.
           const answer = await confirm({
             kind: 'start-again',
             viewers: [...(viewers.list() ?? []), ...(viewers.pending() ?? [])].map(({ name }) => name),
             address: relay.address(),
           })
           if (answer !== 'yes') return { ok: false, words: refused('start-again', answer) }
-          const at = new Date(now())
+          // Read again now, before anything moves (review of #358): keys that open after all can
+          // still end each share at the relay, and would be left with no list of whose.
+          const still = await keys.recheck()
+          if (still !== 'lost') return { ok: false, words: still === 'ready' ? KEYS_BACK : NOT_LOST }
           try {
-            await viewers.setAside(at)
-            await outbox.setAside(at)
-            await relay.setAside(at)
-            await keys.setAside(at)
+            const folder = await again.folder(new Date(now()))
+            // The outbox before the list (review of #358): the list gone has the outbox filled
+            // for nobody, which would empty one still here. The list as late as can be, so one
+            // stopped before it can still say whose phones those are when it is pressed again.
+            await outbox.setAside(folder)
+            await relay.setAside(folder)
+            await viewers.setAside(folder)
+            await again.begin()
+            await keys.setAside(folder)
           } catch (err) {
             console.error('Not every file of sharing could be set aside.', err)
             return { ok: false, words: NOT_ALL_ASIDE }

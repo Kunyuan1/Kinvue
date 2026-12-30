@@ -107,11 +107,11 @@ export function localDay(now: Date): string {
 }
 
 /** How many same-day names to try before giving up rather than hanging. */
-const MAX_ASIDE_NAMES = 100
+export const MAX_ASIDE_NAMES = 100
 
 /**
  * Moves the file at `path` to `base`, or to `base-2`, `base-3` where that is taken, and
- * returns where it went: null when a hundred names are taken, and nothing has moved then.
+ * returns where it went: null when `MAX_ASIDE_NAMES` are taken, and nothing has moved then.
  *
  * **Exclusive, not check-then-act.** `rename` silently replaces whatever is at
  * its destination, so a name that was free when checked could be taken by the

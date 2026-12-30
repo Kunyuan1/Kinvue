@@ -14,7 +14,7 @@ import { isKey, isObject, isSealed, isStream, MAX_SEALED_CHARS } from '@kinvue/c
 import type { TrustCipher } from './cipher'
 import { type Entry, linkOf } from './envelope-seal'
 import { oneAtATime } from './one-at-a-time'
-import { setAsideFile } from './set-aside'
+import { setAsideBy } from './set-aside'
 
 /**
  * The outbox's streams on the check-in device (KV-302, the first half of #41): for each
@@ -161,11 +161,11 @@ export interface OutboxStore {
   load(): Promise<OutboxStatus>
   status(): OutboxStatus
   /**
-   * Moves the file beside where it is, whatever it holds, so that nothing is kept here (KV-357):
+   * Moves the file into `folder`, whatever it holds, so that nothing is kept here (KV-357):
    * only for starting sharing again, once the device's keys are lost and the person said so.
    * Throws while it is out of reach.
    */
-  setAside(now: Date): Promise<void>
+  setAside(folder: string): Promise<void>
   /** Copies of every stream, or null while the outbox cannot be told: unread, locked or unreadable. */
   streams(): Stream[] | null
   /**
@@ -456,17 +456,10 @@ export function createOutboxStore(path: string, cipher: TrustCipher): OutboxStor
   return {
     load,
     status,
-    setAside: (at) =>
-      exclusive(async () => {
-        if ((await load()) === 'locked') throw new Error(refusal('locked'))
-        try {
-          await setAsideFile(path, at)
-        } finally {
-          // Moved or not, what is on disk now decides.
-          found = 'unread'
-        }
-        await load()
-      }),
+    setAside: (folder) =>
+      exclusive(() =>
+        setAsideBy({ path, load, reset: () => (found = 'unread'), locked: refusal('locked') }, folder),
+      ),
 
     streams: () => held()?.map(copyOf) ?? null,
 

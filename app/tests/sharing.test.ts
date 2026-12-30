@@ -22,6 +22,8 @@ import { closedWords } from '../main/device-pairing'
 import { createAccessShownStore } from '../main/access-shown'
 import { TOO_MANY_WAITING } from '../main/call-queue'
 import { UNFINISHED_MS } from '../main/recovery-card'
+import { fillOnce } from '../main/outbox-fill'
+import { createStartAgain } from '../main/set-aside'
 import { createSharing, MOST_CALLS_WAITING, WRITE_FIRST_MS } from '../main/sharing'
 
 /**
@@ -258,6 +260,7 @@ async function setUp(
   lists.push(viewers)
   const address = createRelayAddressStore(paths.relay, os)
   const outbox = createOutboxStore(paths.outbox, os)
+  const again = createStartAgain(dir)
   const { r, client } = relay()
   const { p, pair } = pairing()
   const clock = { at: NOW }
@@ -266,6 +269,7 @@ async function setUp(
     viewers,
     relay: address,
     outbox,
+    again,
     shown: createAccessShownStore(paths.shown, os),
     people: peopleNow,
     sessions: options.sessions ?? (() => Promise.resolve([])),
@@ -830,7 +834,8 @@ describe('where sharing stands', () => {
 describe('starting again, where the keys will never open (KV-357)', () => {
   const FILES = ['device-keys.json', 'viewers.json', 'relay.json', 'outbox.json'] as const
   const names = async (dir: string): Promise<string[]> => (await readdir(dir)).sort()
-  const aside = (name: string): string => `${name}.set-aside-2026-12-27`
+  const FOLDER = 'sharing-set-aside-2026-12-27'
+  const MARK = 'sharing-started-again'
 
   /** A computer that shared with Ana, and what each of its files held. */
   async function shared() {
@@ -865,8 +870,9 @@ describe('starting again, where the keys will never open (KV-357)', () => {
     expect(await u.sharing.startAgain()).toEqual({ ok: true, status: { step: 'no-relay', startedAgain: true } })
     // Nobody's names, and no relay: neither file opens to say them.
     expect(u.asked).toEqual([{ kind: 'start-again', viewers: [], address: null }])
-    expect(await names(u.dir)).toEqual([...FILES.map(aside), 'sharing-set-aside-README.txt'].sort())
-    for (const f of FILES) expect(await readFile(join(u.dir, aside(f)), 'utf8')).toBe(held[f])
+    expect(await names(u.dir)).toEqual([FOLDER, MARK])
+    expect(await names(join(u.dir, FOLDER))).toEqual([...FILES, 'README.txt'].sort())
+    for (const f of FILES) expect(await readFile(join(u.dir, FOLDER, f), 'utf8')).toBe(held[f])
     expect(await u.sharing.access()).toMatchObject({ known: true, viewers: [] })
   })
 
@@ -915,12 +921,17 @@ describe('starting again, where the keys will never open (KV-357)', () => {
     }
   })
 
-  it('refuses keys that open again by the time the person has said yes, and leaves them', async () => {
+  it.each([
+    ['open again', (t: Awaited<ReturnType<typeof setUp>>) => (t.os.s.key = ''), /open again.*Close Kinvue/],
+    ['are out of reach', (t: Awaited<ReturnType<typeof setUp>>) => (t.os.s.reachable = false), /not known to be lost/],
+  ])('moves nothing where the keys %s by the time the person has said yes (review of #358)', async (_, turn, words) => {
     const { u, held } = await afterReset()
-    // The profile's own key put back, as from a backup of it.
-    u.answer.onAsk = () => (u.os.s.key = '')
-    expect(await u.sharing.startAgain()).toMatchObject({ ok: false })
-    expect(await readFile(u.paths.keys, 'utf8')).toBe(held['device-keys.json'])
+    // The first is the profile's own key put back, as from a backup of it.
+    u.answer.onAsk = () => turn(u)
+    expect(await u.sharing.startAgain()).toEqual({ ok: false, words: expect.stringMatching(words) })
+    // Not one of the four: the keys could still end each share of the list they go with.
+    expect(await names(u.dir)).toEqual([...FILES].sort())
+    for (const f of FILES) expect(await readFile(join(u.dir, f), 'utf8')).toBe(held[f])
   })
 
   it('refuses while another of the files cannot be read just now', async () => {
@@ -950,9 +961,49 @@ describe('starting again, where the keys will never open (KV-357)', () => {
     const v = await setUp({ dir: u.dir, os: u.os })
     expect(await v.sharing.status()).toMatchObject({ startAgain: true })
     expect(await v.sharing.startAgain()).toMatchObject({ ok: true })
-    for (const f of FILES) expect(await readFile(join(v.dir, aside(f)), 'utf8')).toBe(held[f])
+    // All in the one folder, though it took two goes (review of #358).
+    expect(await names(v.dir)).toEqual([FOLDER, MARK])
+    for (const f of FILES) expect(await readFile(join(v.dir, FOLDER, f), 'utf8')).toBe(held[f])
     expect(stopped).toHaveBeenCalledTimes(1)
   })
+
+  // POSIX only: Windows keeps no such mode.
+  it.skipIf(process.platform === 'win32')('makes the folder its own user’s (KV-257)', async () => {
+    const { u } = await afterReset()
+    await u.sharing.startAgain()
+    expect((await stat(join(u.dir, FOLDER))).mode & 0o777).toBe(0o700)
+  })
+
+  /** Only the keys' own file damaged, so the list, the outbox and the address still open. */
+  async function keysDamaged() {
+    const { t, held } = await shared()
+    await writeFile(t.paths.keys, 'damaged')
+    return { u: await setUp({ dir: t.dir, os: t.os }), held }
+  }
+
+  it.each(['outbox', 'address', 'viewers', 'keys'] as const)(
+    'names whose phones they are again, and loses no stream, when the %s could not be moved (review of #358)',
+    async (which) => {
+      vi.spyOn(console, 'error').mockImplementation(() => undefined)
+      const { u } = await keysDamaged()
+      // As main joins them: the list changed has the outbox filled for whoever is on it.
+      const moved = u.viewers.setAside
+      let filled: unknown = null
+      u.viewers.setAside = async (folder) => {
+        await moved(folder)
+        filled = await fillOnce({ viewers: u.viewers, outbox: u.outbox, sessions: () => Promise.resolve([]), deleted: () => Promise.resolve([]), failed: (e) => expect(e).toBeNull() })
+      }
+      vi.spyOn(u[which], 'setAside').mockRejectedValueOnce(new Error('disk'))
+      expect(await u.sharing.startAgain()).toMatchObject({ ok: false })
+      const stream = join(which === 'outbox' ? u.dir : join(u.dir, FOLDER), 'outbox.json')
+      expect(u.os.open((JSON.parse(await readFile(stream, 'utf8')) as { sealed: string }).sealed)).toContain('a message')
+      expect(filled !== null).toBe(which === 'keys')
+      expect(await u.sharing.startAgain()).toMatchObject({ ok: true })
+      // Only once the list itself has gone is there nobody left to name.
+      expect(u.asked[1]).toMatchObject({ viewers: which === 'keys' ? [] : ['Ana'] })
+      expect((await names(u.dir)).filter((n) => n.startsWith('sharing-set-aside'))).toEqual([FOLDER])
+    },
+  )
 
   it('keeps an earlier set of files when it is done twice in a day', async () => {
     const { u, held } = await afterReset()
@@ -960,15 +1011,40 @@ describe('starting again, where the keys will never open (KV-357)', () => {
     await u.sharing.setRelay(RELAY)
     const v = await setUp({ dir: u.dir, os: cipher({ key: 'newer|' }) })
     expect(await v.sharing.startAgain()).toMatchObject({ ok: true })
-    expect(await readFile(join(v.dir, aside('device-keys.json')), 'utf8')).toBe(held['device-keys.json'])
-    expect(await exists(join(v.dir, `${aside('device-keys.json')}-2`))).toBe(true)
+    expect(await readFile(join(v.dir, FOLDER, 'device-keys.json'), 'utf8')).toBe(held['device-keys.json'])
+    // Each start-again's files together, in a folder of their own (review of #358).
+    expect(await names(join(v.dir, `${FOLDER}-2`))).toEqual(['README.txt', 'device-keys.json', 'relay.json'])
+  })
+
+  it('says it only until the relay has taken this computer, though the folder stays (review of #358)', async () => {
+    const { u } = await afterReset()
+    await u.sharing.startAgain()
+    await u.sharing.setRelay(RELAY)
+    // Asked again, and after a restart, for as long as the relay does not know it.
+    const v = await setUp({ dir: u.dir, os: u.os })
+    expect(await v.sharing.status()).toMatchObject({ step: 'not-enrolled', startedAgain: true })
+    v.r.enrolled = true
+    expect(await v.sharing.status()).toEqual({ step: 'ready', address: RELAY })
+    // A relay that forgets it later is not put down to starting again.
+    v.r.enrolled = false
+    expect(await v.sharing.status()).toEqual({ step: 'not-enrolled', address: RELAY })
+    const w = await setUp({ dir: u.dir, os: u.os })
+    expect(await w.sharing.status()).toEqual({ step: 'not-enrolled', address: RELAY })
+    expect(await names(u.dir)).toContain(FOLDER)
+  })
+
+  it('is over once the relay takes the token, whether or not it answers what is asked next', async () => {
+    const { u } = await afterReset()
+    await u.sharing.startAgain()
+    await u.sharing.setRelay(RELAY)
+    expect(await names(u.dir)).toContain(MARK)
+    u.r.holds = null
+    expect(await u.sharing.enrol('a-token')).toMatchObject({ ok: true, status: { step: 'unreachable' } })
+    expect(await names(u.dir)).not.toContain(MARK)
   })
 
   it('does not say it started again of a computer that never did', async () => {
     const t = await setUp()
-    // Another file's, or another kind of, name beside the keys' is not theirs.
-    await writeFile(join(t.dir, 'sessions.json.unreadable-2026-12-27'), '')
-    await writeFile(join(t.dir, 'viewers.json.set-aside-2026-12-27'), '')
     expect(await t.sharing.status()).toEqual({ step: 'no-relay' })
     expect(await t.sharing.setRelay(RELAY)).toEqual({ ok: true, status: { step: 'not-enrolled', address: RELAY } })
   })
@@ -977,7 +1053,7 @@ describe('starting again, where the keys will never open (KV-357)', () => {
     const { t, held } = await shared()
     const u = await setUp({ dir: t.dir, os: cipher({ reachable: false }) })
     for (const store of [u.viewers, u.outbox, u.address]) {
-      await expect(store.setAside(new Date(NOW))).rejects.toThrow(/could not be read just now/)
+      await expect(store.setAside(join(u.dir, 'aside'))).rejects.toThrow(/could not be read just now/)
     }
     expect(await names(u.dir)).toEqual([...FILES].sort())
     expect(await readFile(u.paths.viewers, 'utf8')).toBe(held['viewers.json'])
@@ -1985,7 +2061,7 @@ describe('the recovery card (KV-340)', () => {
         const u = await setUp({ dir: dirname(t.paths.relay) })
         expect(await u.sharing.card()).toMatchObject({
           step: 'cannot-ask',
-          words: expect.stringMatching(/will not open here.*not known here/),
+          words: expect.stringMatching(/will not open (here|any more)\..*not known here/),
         })
         expect(await u.sharing.relayToSend()).toBeNull()
         expect(u.r.asks).toEqual([])

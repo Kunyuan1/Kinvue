@@ -1523,6 +1523,30 @@ describe('keys that will never open (KV-357)', () => {
     expect(document.activeElement?.textContent).toBe('Sharing check-ins')
   })
 
+  it('cannot be pressed again before where it stands is known, and is no longer said once a step is taken (review of #358)', async () => {
+    api.sharingStatus.mockResolvedValue(LOST)
+    shown()
+    await settle()
+    const next: SharingStatus = { step: 'no-relay', startedAgain: true }
+    let stands = (_: SharingStatus): void => undefined
+    api.sharingStatus.mockReturnValueOnce(new Promise((r) => (stands = r)))
+    api.startSharingAgain.mockResolvedValueOnce({ ok: true, status: next })
+    fireEvent.click(start()!)
+    await settle()
+    expect(start()).toHaveProperty('disabled', true)
+    stands(next)
+    await settle()
+    await settle()
+    screen.getByText(/The old files were set aside/)
+
+    api.setRelay.mockResolvedValueOnce({ ok: true, status: { step: 'not-enrolled', address: RELAY, startedAgain: true } })
+    fireEvent.change(screen.getByLabelText("The relay's address"), { target: { value: RELAY } })
+    fireEvent.click(screen.getByRole('button', { name: 'Keep this relay' }))
+    await settle()
+    screen.getByLabelText('Enrolment token')
+    expect(screen.queryByText(/The old files were set aside/)).toBeNull()
+  })
+
   it('says main’s words when it was not, and that main could not be reached, and offers it still', async () => {
     api.sharingStatus.mockResolvedValue(LOST)
     shown()

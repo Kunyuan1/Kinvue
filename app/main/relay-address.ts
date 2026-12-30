@@ -5,7 +5,7 @@ import { isObject } from '@kinvue/core/sync/protocol'
 import type { TrustCipher } from './cipher'
 import { oneAtATime } from './one-at-a-time'
 import { addressProblem } from './relay-client'
-import { setAsideFile } from './set-aside'
+import { setAsideBy } from './set-aside'
 
 /**
  * Where the household's relay is (KV-290): the one address the check-in device signs its
@@ -48,11 +48,11 @@ export interface RelayAddressStore {
    */
   set(typed: string): Promise<string>
   /**
-   * Moves the file beside where it is, whatever it holds, so that nothing is kept here (KV-357):
+   * Moves the file into `folder`, whatever it holds, so that nothing is kept here (KV-357):
    * only for starting sharing again, once the device's keys are lost and the person said so.
    * Throws while it is out of reach.
    */
-  setAside(now: Date): Promise<void>
+  setAside(folder: string): Promise<void>
 }
 
 const FILE_VERSION = 1
@@ -140,17 +140,10 @@ export function createRelayAddressStore(path: string, cipher: TrustCipher): Rela
     status,
     address: () => (typeof found === 'object' ? found.address : null),
 
-    setAside: (at) =>
-      exclusive(async () => {
-        if ((await load()) === 'locked') throw new Error(refusal('locked'))
-        try {
-          await setAsideFile(path, at)
-        } finally {
-          // Moved or not, what is on disk now decides.
-          found = 'unread'
-        }
-        await load()
-      }),
+    setAside: (folder) =>
+      exclusive(() =>
+        setAsideBy({ path, load, reset: () => (found = 'unread'), locked: refusal('locked') }, folder),
+      ),
 
     set: (typed) =>
       exclusive(async () => {

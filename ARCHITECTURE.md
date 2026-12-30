@@ -2450,8 +2450,8 @@ bug. It would look like a forgery, or teach people that a failed check is normal
   - **A file that will not open is kept and never replaced** — locked, or answered for
     and still unreadable, or not one this app wrote. New keys are a new device, which the
     relay does not know and every viewer must approve again; that is the person's to choose
-    (*Starting sharing again*, KV-357), not something a store does on its own. A locked one is read again each time it
-    is asked for, since reading replaces nothing; on macOS, where a dismissed Keychain
+    (*Starting sharing again*, KV-357), not something a store does on its own. A locked one is
+    read again each time it is asked for, since reading replaces nothing; on macOS, where a dismissed Keychain
     prompt fails like a foreign key, a file that will not open is read as locked too.
   - **Not reachable from the page**: no IPC handler gives them, and lint already keeps the
     renderer and the preload from importing anything in `app/main`. The relay client
@@ -2688,23 +2688,37 @@ answer carries a viewer's key.
   T14's case of a device still here and its keys gone. The screen offers it only for keys
   that are `lost`: the key store is here and answered, and the file is damaged or sealed under
   another key. Not while they are locked; not where no key is held, which another start may
-  hold; not for a file a newer version wrote. It is asked again of the file on disk once the
-  person has said yes.
-  - **All four files go, and none is deleted**: the list, the outbox, the relay's address, then
-    the keys, each moved beside itself as a history is (`moveAside`, KV-98). Each belongs to the
-    device those keys made it, and a list left behind would name viewers this computer can
-    neither send to nor end. The keys go last, so one stopped part way is still offered and
-    finishes what was left.
+  hold; not for a file a newer version wrote.
+  - **The keys are read again once the person has said yes, before anything moves** (review of
+    #358). Keys that open after all, as when a lost profile is put back, can still end each
+    share at the relay, and must not be left without the list of whose shares those are.
+  - **All four files go, and none is deleted**: the outbox, the relay's address, the list, then
+    the keys, moved as a history is (`moveAside`, KV-98). Each belongs to the device those keys
+    made it, and a list left behind would name viewers this computer can neither send to nor
+    end. The keys go last, so one stopped part way is still offered and finishes what was left.
+    The list goes just before them, so that one stopped earlier can still name whose phones
+    those are. And the outbox goes before the list, since the list changing has the outbox
+    filled for whoever is on it: for nobody, which would empty one still here (review of #358).
+  - **In one folder for each time**, `sharing-set-aside-<day>`, with `-2` for a second the same
+    day (review of #358), so that a key put back later is found with the list and the outbox it
+    goes with. One stopped part way that day is gone on with in the same folder, which has no
+    keys in it yet.
+  - **The address goes too**, though it is the household's and not the device's (review of #358).
+    Under a lost key it does not open either, so it could be kept only where the keys' file
+    alone is damaged. And new keys are made as an address is first kept (KV-280), so one already
+    there would need a second way to make them.
   - **It ends no share, and every word it is offered with says so.** Nothing here can sign that
     one ended, so phones keep what they hold, and what waits at the relay can still be
     collected. The recovery card is said first, on the screen, and can be used at this computer.
   - **The relay is not asked to make an exception.** It holds one check-in device, and lets
     another in only after a card's 72 hours (T17): a way round that for a computer that says its
     keys are gone would be a way in for anyone who says so. The screen says why there may be no
-    token, for as long as the set-aside keys are there and the relay does not know this
-    computer; it does not say that nobody else can see the check-ins.
-  - **Confirmed in main's dialog**, as clearing the list is (KV-342): it is the last this
-    computer knows of whose phones those are. It names them where only the keys are damaged.
+    token until the relay has this computer enrolled; it does not say that nobody else can see
+    the check-ins. A file of its own says that this is under way (`sharing-started-again`), and
+    goes once the relay has: the folder stays for good, and a relay that forgot this computer
+    long after would be put down to it (review of #358).
+  - **Confirmed in main's dialog**, as clearing the list is (KV-342): once the list has gone,
+    this computer cannot say whose phones those are. It names them where only the keys are damaged.
   - **Not covered:** macOS, where a lost key looks like a dismissed prompt and reads as `locked`;
     and a list or an address damaged on its own while the keys still open, which is said and
     left as it is. There the keys could still end each share at the relay, so setting them aside

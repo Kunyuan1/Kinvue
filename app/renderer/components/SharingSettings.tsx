@@ -100,8 +100,11 @@ export default function SharingSettings({
   const [access, setAccess] = useState<AccessNow | null>(null)
   const [pairing, setPairing] = useState<PairingShown>({ step: 'none' })
   const [failed, setFailed] = useState(false)
-  /** What clearing the list came to: said here, since asking again may draw another part of this. */
-  const [cleared, setCleared] = useState<string | null>(null)
+  /**
+   * What clearing the list, or starting sharing again, came to: said here, since asking again may
+   * draw another part of this. Gone with the next step taken (review of #358).
+   */
+  const [outcome, setOutcome] = useState<string | null>(null)
   const [starting, setStarting] = useState(false)
   const top = useRef<HTMLHeadingElement>(null)
   const { ask: askCard } = card
@@ -150,6 +153,7 @@ export default function SharingSettings({
   // access and any pairing held come with it, whichever field got there (review of #299).
   const kept = useCallback(
     (next: SharingStatus): void => {
+      setOutcome(null)
       if (next.step === 'ready') void load()
       else setStatus(next)
       // There may be a relay to ask of it now, where there was none.
@@ -158,7 +162,7 @@ export default function SharingSettings({
     [load, askCard],
   )
   const askAgain = (): void => {
-    setCleared(null)
+    setOutcome(null)
     void load()
     askCard()
   }
@@ -177,15 +181,15 @@ export default function SharingSettings({
   // people under “Who has access”, which is drawn only once this knows the relay is silent, or
   // says something else.
   const clear = async (): Promise<void> => {
-    setCleared(null)
+    setOutcome(null)
     let ok = false
     try {
       const result = await window.kinvue.clearEnded()
       ok = result.ok
-      setCleared(result.ok ? 'The list is cleared.' : result.words)
+      setOutcome(result.ok ? 'The list is cleared.' : result.words)
     } catch (e) {
       console.error('Could not ask to clear who had access.', e)
-      setCleared(UNREACHABLE)
+      setOutcome(UNREACHABLE)
     }
     onChanged()
     if (!ok) await load()
@@ -196,23 +200,24 @@ export default function SharingSettings({
   // Sharing started again, where this computer's keys will never open (KV-357).
   const startAgain = async (): Promise<void> => {
     setStarting(true)
-    setCleared(null)
+    setOutcome(null)
+    let words = UNREACHABLE
     try {
       const result = await window.kinvue.startSharingAgain()
-      setCleared(
-        result.ok
-          ? 'Sharing was started again here. The old files were set aside, not deleted.'
-          : result.words,
-      )
+      words = result.ok
+        ? 'Sharing was started again here. The old files were set aside, not deleted.'
+        : result.words
     } catch (e) {
       console.error('Could not ask to start sharing again.', e)
-      setCleared(UNREACHABLE)
     }
-    setStarting(false)
     // Asked whatever came of it: some of the files may have gone, and the card and the list too.
     onChanged()
     askCard()
     await load()
+    // Only now, with where it stands drawn (review of #358): before, the button was there to be
+    // pressed a second time, and the refusal took the place of what it had come to.
+    setOutcome(words)
+    setStarting(false)
     top.current?.focus()
   }
 
@@ -251,8 +256,8 @@ export default function SharingSettings({
             {(STATUS[status.step] as (s: SharingStatus) => string)(status)}
           </p>
           {/* Here whatever the step, so what arrives in it is said. */}
-          <p aria-live="polite" className={cleared === null ? 'sr-only' : 'mt-2'}>
-            {cleared}
+          <p aria-live="polite" className={outcome === null ? 'sr-only' : 'mt-2'}>
+            {outcome}
           </p>
           {status.step === 'not-offered' && status.why === 'not-yet' && (
             // Main's words say to try again in a minute (KV-290): the way to, here.

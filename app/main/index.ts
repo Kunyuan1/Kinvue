@@ -54,6 +54,7 @@ import { createOutboxStore } from "./outbox";
 import { createOutboxFiller, tellingOnChange } from "./outbox-fill";
 import { createOutboxSender, deletedThere, deliveryOf, onPhones } from "./outbox-send";
 import { createRelayAddressStore } from "./relay-address";
+import { createStartAgain } from "./set-aside";
 import { createAccessShownStore } from "./access-shown";
 import { type AskLimit, createAskLimit, OUTBOX_ASKS, PAGE_ASKS } from "./ask-limit";
 import { createRelayClient, createRelayTransport } from "./relay-client";
@@ -932,12 +933,8 @@ function registerIpc(
   // KV-357. Where this computer's sharing keys will never open: confirmed too.
   handle(
     "sharing:startAgain",
-    async (event): Promise<SetUpResult> => {
-      const result = await sharing.startAgain(confirmIn(event));
-      // A pass under way may have written to the outbox after it went: this one empties it.
-      outbox.changed();
-      return result;
-    },
+    // The list going tells the outbox itself (`tellingOnChange`), once its own file has gone.
+    (event): Promise<SetUpResult> => sharing.startAgain(confirmIn(event)),
   );
   handle("sharing:closeDisagreed", (): Promise<void> => sharing.closeDisagreed());
 
@@ -1158,6 +1155,7 @@ app.whenReady().then(async () => {
     viewers,
     relay: relayAddress,
     outbox,
+    again: createStartAgain(userData),
     shown: createAccessShownStore(join(userData, "access-shown.json"), cipher),
     people: () => store.people(),
     sessions: (personId) => store.list(personId),
