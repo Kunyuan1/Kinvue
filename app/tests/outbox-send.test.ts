@@ -20,6 +20,7 @@ import { type DeviceSealer, publicKeys, sealEnvelope } from '../main/envelope-se
 import { createOutboxStore, type OutboxStore } from '../main/outbox'
 import {
   ASK_AGAIN_MS,
+  ASK_TROUBLED_MS,
   batchesOf,
   createOutboxSender,
   deletedThere,
@@ -118,6 +119,8 @@ function relay() {
     boxes: new Map<string, Mailbox>(),
     /** Null: no answer to deliveries. A number: that status instead of the list. */
     deliveries: 'list' as 'list' | null | number | 'ended' | 'not-enrolled',
+    /** What it says is wrong there (KV-361). */
+    troubles: undefined as unknown,
     /** Null: no answer to a post, though it was taken (`lostAnswers`) or not. */
     postAnswer: 'ok' as 'ok' | null | number,
     lostAnswers: false,
@@ -154,7 +157,7 @@ function relay() {
         ackedThrough: box.ackedThrough,
         highestWaiting: box.waiting.size === 0 ? null : Math.max(...box.waiting.keys()),
       }))
-      return Promise.resolve({ status: 200, body: { viewers } })
+      return Promise.resolve({ status: 200, body: { viewers, ...(r.troubles === undefined ? {} : { troubles: r.troubles }) } })
     },
     putBack: ({ key }: Keys, ackedThrough: number): Promise<RelayAnswer | null> => {
       r.putsBack.push({ key, ackedThrough })
@@ -1032,7 +1035,8 @@ describe('a relay that has forgotten what it was told (KV-351)', () => {
     const s = steps(await outbox(), [ana], client)
     for (const answer of [null, 500]) {
       r.deliveries = answer
-      expect(await sendOnce(s)).toEqual({ kind: 'idle' })
+      // `silent`: asked now and then all the same, to learn whether it is still there (KV-361).
+      expect(await sendOnce(s)).toEqual({ kind: 'idle', silent: true })
     }
     // Nobody ever had access: the relay is not asked at all.
     r.deliveries = 'list'
@@ -1040,6 +1044,65 @@ describe('a relay that has forgotten what it was told (KV-351)', () => {
     const counted = { ...client, deliveries: () => ((asked += 1), client.deliveries()) }
     expect(await sendOnce(steps(await outbox(), [], counted))).toEqual({ kind: 'idle' })
     expect(asked).toBe(0)
+  })
+})
+
+describe('whether the relay is well, as each pass finds it (KV-361)', () => {
+  function told() {
+    const calls: unknown[] = []
+    const health = {
+      heard: (troubles: readonly unknown[]) => Promise.resolve(void calls.push(troubles)),
+      silent: () => Promise.resolve(void calls.push('silent')),
+      unused: () => Promise.resolve(void calls.push('unused')),
+    }
+    return { calls, health }
+  }
+
+  it('is what it said was wrong there, without what this computer does not know', async () => {
+    const { r, client } = relay()
+    r.hold(viewer(1).viewer.key)
+    const { calls, health } = told()
+    const s = { ...steps(await outbox(), [viewer(1)], client), health }
+    expect(await sendOnce(s)).not.toHaveProperty('troubled')
+    r.troubles = [{ kind: 'saving', since: 5 }, { kind: 'flooded', since: 5 }, { kind: 'retention', since: 1e300 }, { kind: 'backup', last: 'x' }, null]
+    expect(await sendOnce(s)).toHaveProperty('troubled', true)
+    r.troubles = 'all is lost'
+    expect(await sendOnce(s)).not.toHaveProperty('troubled')
+    expect(calls).toEqual([[], [{ kind: 'saving', since: 5 }], []])
+  })
+
+  it('is silent for no answer and for one no relay gives, with something waiting or not', async () => {
+    const { r, client } = relay()
+    const { calls, health } = told()
+    const box = await outbox()
+    const s = { ...steps(box, [viewer(1)], client), health }
+    r.deliveries = null
+    await sendOnce(s)
+    r.deliveries = 502
+    await sendOnce(s)
+    await box.give({ shareId: 'share-1', key: viewer(1).viewer.key }, items('a'))
+    expect((await sendOnce(s)).kind).toBe('unreachable')
+    expect(calls).toEqual(['silent', 'silent', 'silent'])
+  })
+
+  it('is nothing to anyone with nobody sent to, or once a card ended every share', async () => {
+    const { r, client } = relay()
+    const { calls, health } = told()
+    r.deliveries = null
+    const gone = { shareId: 's', viewer: viewer(2).viewer, ending: null } as unknown as Removed
+    const s = steps(await outbox(), [viewer(1, { confirmed: false })], client)
+    expect(await sendOnce({ ...s, health })).toEqual({ kind: 'idle' })
+    // Someone removed is still asked about, and the relay may be gone for good.
+    expect(await sendOnce({ ...s, viewers: listOf(() => [], [gone]), health })).toEqual({ kind: 'idle' })
+    r.deliveries = 'ended'
+    expect((await sendOnce({ ...steps(await outbox(), [viewer(1)], client), health })).kind).toBe('ended')
+    expect(calls).toEqual(['unused', 'unused', 'unused'])
+    // It answers for the one removed, with what is wrong there: that is nothing to anyone here.
+    r.deliveries = 'list'
+    r.troubles = [{ kind: 'backup', last: null }]
+    const sent = await sendOnce({ ...s, viewers: listOf(() => [], [gone]), health })
+    expect(sent).not.toHaveProperty('troubled')
+    expect(calls.slice(3)).toEqual(['unused', []])
   })
 })
 
@@ -1182,6 +1245,27 @@ describe('createOutboxSender: when it tries again (KV-304)', () => {
     await box.give({ shareId: ana.shareId, key: ana.viewer.key }, items('b'))
     await sender.send()
     expect(t.live().map((x) => x.ms)).toEqual([RETRY_FIRST_MS])
+  })
+
+  it('asks a silent relay again now and then with nothing waiting, and one in trouble each hour (KV-361)', async () => {
+    const { r, client } = relay()
+    r.hold(viewer(1).viewer.key)
+    const t = timers()
+    const sender = createOutboxSender(steps(await outbox(), [viewer(1)], client), t.later)
+    r.deliveries = null
+    await sender.send()
+    expect(t.live().map((x) => x.ms)).toEqual([RETRY_MOST_MS])
+    // Nothing waits for it, so the line under the check-in does not say that it is waited on.
+    expect(sender.now().unreachableSince).toBeNull()
+    await sender.send()
+    expect(t.live().map((x) => x.ms)).toEqual([RETRY_MOST_MS])
+    r.deliveries = 'list'
+    r.troubles = [{ kind: 'backup', last: null }]
+    await sender.send()
+    expect(t.live().map((x) => x.ms)).toEqual([ASK_TROUBLED_MS])
+    r.troubles = undefined
+    await sender.send()
+    expect(t.live()).toEqual([])
   })
 
   it('keeps one timer at a time, and shares a pass asked for while one is waiting to run', async () => {

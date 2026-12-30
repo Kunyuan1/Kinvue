@@ -56,6 +56,7 @@ import { createOutboxSender, deletedThere, deliveryOf, onPhones } from "./outbox
 import { createRelayAddressStore } from "./relay-address";
 import { createStartAgain } from "./set-aside";
 import { createAccessShownStore } from "./access-shown";
+import { createRelayHealth } from "./relay-health";
 import { type AskLimit, createAskLimit, OUTBOX_ASKS, PAGE_ASKS } from "./ask-limit";
 import { createRelayClient, createRelayTransport } from "./relay-client";
 import {
@@ -98,6 +99,7 @@ import type {
   SetUpResult,
   SharingStatus,
 } from "../shared/sharing";
+import type { RelayHealthNow } from "../shared/relay-health";
 
 /**
  * In development, `.env` holds the SmartSpectra key, and this loads it into
@@ -331,6 +333,7 @@ function registerIpc(
     delivery: (personId: string, checkInId: string) => Promise<CheckInDelivery>;
     onPhones: (personId: string, which: Removal) => Promise<OnPhones>;
     deleted: (personId: string) => Promise<DeletedThere>;
+    health: () => Promise<RelayHealthNow>;
   },
 ): void {
   // Which key a capture uses: the stored key in a packaged build, `.env`'s in
@@ -937,6 +940,8 @@ function registerIpc(
     (event): Promise<SetUpResult> => sharing.startAgain(confirmIn(event)),
   );
   handle("sharing:closeDisagreed", (): Promise<void> => sharing.closeDisagreed());
+  // KV-361. From what the outbox's passes found: asks the relay nothing.
+  handle("sharing:relayHealth", (): Promise<RelayHealthNow> => outbox.health());
 
   // KV-304. Whether a check-in reached each viewer it is sent to, for the line under it on
   // the dashboard: names and states, from the list and the outbox, asking the relay nothing.
@@ -1100,7 +1105,16 @@ app.whenReady().then(async () => {
   });
   // One queue for both (review of #305): a fill, which takes out deleted check-ins, never
   // runs while a pass is sealing or posting.
+  // KV-361. Whether the relay answers, and what it says is wrong there, for the dashboard.
+  const health = createRelayHealth(join(userData, "relay-silent.json"), {
+    now: () => Date.now(),
+    changed: () => {
+      for (const window of BrowserWindow.getAllWindows()) window.webContents.send("sharing:health");
+    },
+    failed: (err) => console.error("Since when the relay has not answered could not be kept.", err),
+  });
   const sender = createOutboxSender({
+    health,
     fill: (ended) => filler.fill(ended),
     viewers: listed,
     outbox,
@@ -1166,7 +1180,13 @@ app.whenReady().then(async () => {
   // KV-357. Before anything reads sharing's files: one ended in the middle of starting again has
   // some of them set aside. Nearly always this reads one folder's names, and never throws.
   await sharing.undoUnfinished();
-  registerIpc(store, protection, keys, sharing, { changed, delivery, onPhones: reached, deleted });
+  registerIpc(store, protection, keys, sharing, {
+    changed,
+    delivery,
+    onPhones: reached,
+    deleted,
+    health: () => health.now(),
+  });
   createWindow();
   started = true;
   // What a check-in saved before a crash, the outbox's key landing since, or the relay

@@ -25,6 +25,7 @@ import type {
   SetUpResult,
   SharingStatus,
 } from '../shared/sharing'
+import type { RelayHealthNow } from '../shared/relay-health'
 
 /**
  * The entire surface the renderer gets. Everything is a named call — no generic
@@ -285,6 +286,15 @@ const api = {
     const listener = (): void => fn()
     ipcRenderer.on('sharing:noted', listener)
     return () => ipcRenderer.off('sharing:noted', listener)
+  },
+
+  /** Whether the relay answers, and what it last said was wrong there (KV-361). Asks it nothing. */
+  relayHealth: (): Promise<RelayHealthNow> => ipcRenderer.invoke('sharing:relayHealth'),
+  /** Fired when `relayHealth` may give something else (KV-361). Returns an unsubscribe function. */
+  onRelayHealth: (fn: () => void): (() => void) => {
+    const listener = (): void => fn()
+    ipcRenderer.on('sharing:health', listener)
+    return () => ipcRenderer.off('sharing:health', listener)
   },
 
   /**

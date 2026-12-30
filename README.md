@@ -200,6 +200,9 @@ app/                     the desktop app (its package is still named `kinvue`, b
     access-shown.ts      when each person was last shown who can see their check-ins,
                          and when next, sealed like the history; no Electron
                          (KV-313, #40)
+    relay-health.ts      whether the relay answers, since when not, across restarts, and
+                         what it says is wrong there, for the dashboard; no Electron
+                         (KV-361, #46)
     fetched.ts           when each viewer's phone fetched check-ins, from the relay's
                          answer, each viewer known or not known apart; no Electron
                          (KV-311, #40)
@@ -335,6 +338,8 @@ app/                     the desktop app (its package is still named `kinvue`, b
                          the button (KV-342, #45)
       RelayNoted.tsx     at the top: that the relay had forgotten something, with where
                          to read what it means (KV-352)
+      RelayHealth.tsx    at the top: that the relay has not answered for a day, or says
+                         something is wrong there, or nothing (KV-361)
       SinceLast.tsx      at the top: that it has been longer than usual since their last
                          check-in, or nothing (KV-346)
       DeliveryLine.tsx   under the latest check-in: whether each viewer's phone has
@@ -420,7 +425,12 @@ relay/                   `@kinvue/relay`: the household's relay (KV-39), on Node
                          check-ins to it (#41).
   main.ts                `npm run relay`: its configuration, its lock, the device's
                          one-time token at start, its log on standard output, and
-                         the backup commands
+                         the backup and status commands
+  troubles.ts            what is wrong at it that the check-in device is told: no backup
+                         for two days, a file it cannot write, old data it cannot
+                         delete (KV-361)
+  status.ts              `node main.js status`: whether one runs and answers, can write,
+                         and is backed up, for whoever runs it (KV-361)
   backup.ts              encrypted backups of its file, made beside a running relay and
                          opened only with a key kept elsewhere; the newest one restored,
                          never over a file that is there (KV-359)
@@ -719,11 +729,11 @@ KINVUE_RELAY_DATA=/var/lib/kinvue/relay.json node main.js start
   an error shaped like a key or sealed bytes is left out, whoever wrote it there. An
   hourly retention run that fails says so each time, since until it works envelopes and
   fetch times are kept past their time, and the first run to work again says that. These
-  lines are what #46's monitoring has to watch, so they are kept to the relay's own
+  lines are what whoever runs it has to watch, so they are kept to the relay's own
   failures: a request it refused, or one cut off before it was whole — a phone leaving
   Wi-Fi mid-upload — says nothing here. A pipe closed behind either stream loses its lines
   and does not stop the relay.
-- **Running it for real is #46's**: monitoring, a breach plan, and an owner. The
+- **Running it for real is #46's**: how long its log is kept, a breach plan, and an owner. The
   household runs it for itself, and ideally not on a viewer's machine (KV-35). The threat
   model was revisited against the relay as built (KV-233), and its rows T17 to T21 say
   what that puts on #46: the token's file on Windows, where a mode protects nothing;
@@ -732,6 +742,33 @@ KINVUE_RELAY_DATA=/var/lib/kinvue/relay.json node main.js start
   `KINVUE_RELAY_TRUSTED_PROXY`, without which a stranger's failures close pairing to
   everyone, and having the proxy write `X-Forwarded-For` itself, without which a stranger
   chooses the address they are counted as (KV-268; `ARCHITECTURE.md`, *Threat model*).
+
+#### Knowing when the relay stops (KV-361)
+
+**The dashboard at the check-in computer says so**, near the top, while anyone is shared with:
+
+- the relay has not answered for about a day. Check-ins are kept there and sent once it does;
+- no backup has been made for two days, or ever;
+- the relay cannot write its file, or cannot delete what it should no longer keep.
+
+It goes by itself once the trouble does, within the hour if Kinvue is open. **Nobody is told until
+someone opens Kinvue there**, and nothing is emailed or sent to a phone. If you run the relay from
+somewhere else, use the command below for an alert of your own.
+
+```bash
+node main.js status
+```
+
+It is run as the relay's own user, with the variables the relay is started with, and says whether
+one is running and answers, whether its file can be read and written, when it was last backed up,
+and whether its certificate, if it has one of its own, runs out within a week. It exits with 1 if
+anything is wrong, so a timer can run it and tell you. It looks at the relay from the same
+machine, so it cannot say whether the check-in computer reaches it. Nor does it see that deleting
+old data failed for a reason of its own: that goes to the relay's standard error and to the
+dashboard.
+
+**Backups made another way**, such as copies of the whole server, are not known to the relay. The
+dashboard goes on saying there are none until `backup`, below, is used.
 
 #### Backing the relay up (KV-359)
 
@@ -762,7 +799,9 @@ It is safe beside a running relay. Each backup is encrypted and has its date in 
 is made, the command removes those older than a week, but always leaves the newest three. Give
 each relay a folder of its own. It exits with an error, and removes nothing, if it could not make
 one; and with an error, with the backup made, if one in the folder is dated later, which means
-that the clock is or was wrong. So have the timer tell somebody.
+that the clock is or was wrong. So have the timer tell somebody. It also notes when it was made in
+`<data>.backup`, beside the relay's file, which is how the relay and `status` know; if it cannot,
+it says so and exits with an error, with the backup made.
 
 - **Keep copies off the server**, on another machine or disk. A backup on the disk that fails is
   no backup. Copy the folder after each backup.
@@ -823,6 +862,8 @@ ends of the protocol read it, or in `relay/server.ts` for what only the relay en
 | `MAX_CONNECTIONS` | `relay/server.ts` | 64 open at once |
 | `KEEP_BACKUPS_MS` · `KEEP_AT_LEAST` | `relay/backup.ts` | 7 days — how long the relay's own backups are kept, once newer ones are made · 3 — how many of the newest are kept whatever their age (KV-359) |
 | `EXPIRE_EVERY_MS` | `relay/server.ts` | 1 hour — how often retention runs |
+| `BACKUP_LATE_MS` · `CERTIFICATE_SOON_MS` | `relay/troubles.ts`, `relay/status.ts` | 2 days — without a backup before the household is told · 7 days — what a certificate has left when `status` says so (KV-361) |
+| `SILENT_SAID_AFTER_MS` · `ASK_TROUBLED_MS` | `app/main/relay-health.ts`, `app/main/outbox-send.ts` | 20 h — how long the relay goes unanswered before the dashboard says so, so that the next day's check-in finds it said · 1 h — between asking a relay that said something is wrong, with nothing else to ask it (KV-361) |
 | `RETRY_FIRST_MS` · `RETRY_MOST_MS` · `ASK_AGAIN_MS` | `app/main/outbox-send.ts` | The check-in device's side (KV-304): 30 s, doubling to 15 min, between tries while the relay does not answer · 5 min between asking what each phone has, while one has not collected something |
 
 ---
