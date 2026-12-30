@@ -317,6 +317,8 @@ app/                     the desktop app (its package is still named `kinvue`, b
                          (KV-340, #45)
       UseCard.tsx        the way to use one, under Sharing and on the first screen: only
                          the button (KV-342, #45)
+      SinceLast.tsx      at the top: that it has been longer than usual since their last
+                         check-in, or nothing (KV-346)
       DeliveryLine.tsx   under the latest check-in: whether each viewer's phone has
                          it, from what this computer keeps (KV-304, #41)
       DeletedThereLines.tsx  under the controls that delete: whose phones have deleted
@@ -355,6 +357,8 @@ core/                    `@kinvue/core`. Plain TypeScript, no dependencies: no E
     protect.ts           a passphrase-protected export: scrypt, AES-256-GCM (KV-175)
     checkin.ts           holds a capture until its answers arrive, then scores and stores it
     time.ts              which local day a check-in belongs to, where it was taken
+    gap.ts               whether it has been longer than usual since the last check-in,
+                         by this person's own gaps (KV-346); nothing that scores reads it
   baseline/index.ts      per-person trailing baseline + MIN_BASELINE_SESSIONS
   scoring/
     rules.ts             every rule, each independently testable
@@ -775,6 +779,9 @@ Tuned constants live in code, not env, because changing one changes what the app
 | `MIN_BASELINE_SESSIONS` | `core/baseline` | `3` — below this the verdict is withheld |
 | `BASELINE_WINDOW_SESSIONS` | `core/baseline` | `14` — trailing *usable* sessions in the baseline, however old: no age bound yet (KV-99; the horizon is KV-22) |
 | `USUAL_SPAN_NOTE_AFTER_DAYS` | `core/scoring` | `28` days — past this, the dashboard's header says how far back a person's usual reaches, and a card whose usual's newest check-in is older than this says so (KV-154). A presentation choice: it changes whether the line appears, never what is compared or withheld |
+| `USUAL_GAPS` | `core/session/gap.ts` | `14` — how many of a person's latest gaps between check-in days say what is usual for them (KV-346) |
+| `MIN_USUAL_GAPS` | `core/session/gap.ts` | `6` — below this many gaps, a week of check-in days, nothing is said of how long it has been |
+| `ONE_UNUSUAL_IN` | `core/session/gap.ts` | `10` — one gap in this many may be longer than what is called usual, so one long gap does not hide the next |
 | `HRV_DROP_FIRES_AT` | `core/scoring/rules.ts` | `0.25` — fractional drop from baseline HRV |
 | `DEMO_DAY_CEILING` | `core/seed/persona.ts` | `0.5` — a seeded demo day whose rules reach this is drawn again (KV-101) |
 | `PENDING_CAPTURE_TTL_MS` | `core/session/checkin.ts` | `15 min` — past this, a reading cannot be submitted with answers given now |

@@ -57,6 +57,12 @@ export interface SessionStore {
    */
   deleted(personId: string): Promise<string[]>
   /**
+   * When a check-in of `personId`'s was last deleted here, or null if none was (KV-346). When it
+   * was *taken* is not kept, so this is all there is to say that there may have been one since
+   * the last in `list`.
+   */
+  lastDeletedAt(personId: string): Promise<string | null>
+  /**
    * Append one session. Sessions are never edited in place.
    *
    * **Idempotent** (KV-30): a record already stored, arriving again, is one
@@ -1092,6 +1098,16 @@ export function createJsonSessionStore(
     async deleted(personId) {
       const { removed } = await reading()
       return (removed ?? []).filter((t) => t.personId === personId).map((t) => t.id)
+    },
+    async lastDeletedAt(personId) {
+      const { removed } = await reading()
+      return (removed ?? [])
+        .filter((t) => t.personId === personId)
+        .reduce<string | null>(
+          (latest, { removedAt }) =>
+            latest === null || Date.parse(removedAt) > Date.parse(latest) ? removedAt : latest,
+          null,
+        )
     },
     /**
      * Read-modify-write, one at a time within this process (`exclusive`).

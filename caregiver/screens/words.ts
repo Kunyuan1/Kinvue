@@ -1,4 +1,5 @@
 import { presentAsSent } from '@kinvue/core/scoring'
+import { daysSince, type LongGap, longerThanUsual, usualGapWords } from '@kinvue/core/session/gap'
 import { IN_YOUR_ZONE, knownZone, localDateOf, zoneUnreadable } from '@kinvue/core/session/time'
 import { asRecord, type SharedRecord } from '@kinvue/core/share'
 import type { Aside, Trouble } from '../check-ins'
@@ -244,6 +245,49 @@ export function notToday(latest: Taken, now: number): string | null {
 }
 
 /**
+ * That there may be check-ins this phone does not have: it could not ask, was told no, or holds
+ * something it could not use. What it has is then no sign of what there is.
+ */
+const mayBeNewer = ({ held, answer, failed }: Pick<ShareState, 'held' | 'answer' | 'failed'>): boolean =>
+  failed !== null ||
+  (held !== null &&
+    !held.ended &&
+    (held.trouble !== null || held.aside.some(({ kind }) => kind !== 'differs'))) ||
+  (answer !== null && answer.was.kind !== 'received')
+
+/**
+ * The gap since their last check-in, when it is longer than usual for them (KV-346), or null.
+ *
+ * Only as of an answer from the relay with nothing wrong in it, and as of when it came: a day
+ * gone by since is one this phone has not asked about. And not when the last to come was since
+ * deleted, since they did check in.
+ */
+export function gapSince(
+  state: Pick<ShareState, 'held' | 'answer' | 'failed'>,
+): LongGap<SharedRecord> | null {
+  const { held, answer } = state
+  if (held === null || held.ended || answer === null || mayBeNewer(state)) return null
+  return held.deleted.latest ? null : longerThanUsual(held.checkIns, answer.at)
+}
+
+/**
+ * The gap in full. Whether to say it was decided as of the relay's answer; how long ago it was
+ * is counted from `now`, beside a date read as from today, since the answer can be days old
+ * when the app is come back to (review of #348).
+ *
+ * What it cannot know is said with it: a check-in nobody took and one that was not sent look the
+ * same from here. Not that a computer switched off is the only reason for the second: one can be
+ * deleted before it is ever sent, which this phone is not told and does not hint at.
+ */
+export const gapWords = (gap: LongGap<SharedRecord>, now: number): string[] => [
+  `No check-in has reached this phone since ${dayWords(gap.last, now)}, ` +
+    `${String(Math.max(gap.days, daysSince(gap.last, now) ?? 0))} days ago. ` +
+    `That is longer than usual for them. ${usualGapWords(gap)}`,
+  'There may have been none, or there may be one that was not sent, as when their check-in ' +
+    'computer is off or offline: this phone cannot tell which.',
+]
+
+/**
  * The day a check-in was taken, where it was; with its year when that is not this one, and
  * marked as the chart marks it when it is this phone's for want of a zone it can read (KV-166).
  */
@@ -287,8 +331,8 @@ export function byDay<T extends Taken>(all: readonly T[]): Day<T>[] {
 
 /**
  * That none is shown between a day and the one before it, or null when they adjoin or a date is
- * not known. A count and nothing more: some people check in twice a week, and whether one was
- * *missed*, and what that means, is #44's.
+ * not known. A count and nothing more: some people check in twice a week. That a gap is longer
+ * than usual is said while it lasts (`gapWords`), and not of one that is over.
  */
 export function betweenWords<T extends Taken>(day: Day<T>, before: Day<T> | undefined): string | null {
   if (before === undefined) return null
@@ -326,22 +370,21 @@ export function atAGlance(
 }
 
 function dayAtAGlance(
-  { held, answer, failed }: Pick<ShareState, 'held' | 'answer' | 'failed'>,
+  state: Pick<ShareState, 'held' | 'answer' | 'failed'>,
   now: number,
 ): string {
+  const { held, failed } = state
   if (held === null || held.ended) return failed === null ? 'Being read' : 'Could not be read'
   const day = latestDay(held.checkIns)
   const latest = day[0]
-  const unsure =
-    failed !== null ||
-    held.trouble !== null ||
-    held.aside.some(({ kind }) => kind !== 'differs') ||
-    (answer !== null && answer.was.kind !== 'received')
-  const maybe = unsure ? '. There may be newer' : ''
+  const maybe = mayBeNewer(state) ? '. There may be newer' : ''
   if (latest === undefined) {
     return `${held.deleted.count > 0 ? 'No check-in to show' : 'No check-in yet'}${maybe}`
   }
-  if (notToday(latest, now) !== null) return `Last check-in ${dayWords(latest, now)}${maybe}`
+  if (notToday(latest, now) !== null) {
+    const long = gapSince(state) === null ? '' : ', longer ago than usual. None since has reached this phone'
+    return `Last check-in ${dayWords(latest, now)}${long}${maybe}`
+  }
   return `${day.reverse().map(labelOf).join(', then ')}${maybe}`
 }
 

@@ -8,7 +8,7 @@ import type { ShareStates } from './share-states'
 import { BUTTON } from './sizes'
 import StopFollowing from './StopFollowing'
 import { useShare } from './useShare'
-import { deletedWords, latestDay, noneWords, notToday, pairedWords, SOMEONE } from './words'
+import { deletedWords, gapSince, gapWords, latestDay, noneWords, notToday, pairedWords, SOMEONE } from './words'
 
 /** The heading of a followed person's section, which their line at the top goes to. */
 export const headingOf = (share: string): string => `followed-${share}`
@@ -47,6 +47,7 @@ export default function Followed({
   const latest = cards?.[0]
   const deleted = held === null || held.ended ? { count: 0, latest: false } : held.deleted
   const older = latest === undefined ? null : notToday(latest, now())
+  const gap = older === null ? null : gapSince(on)
 
   return (
     <section aria-labelledby={`${heading} ${heading}-paired`}>
@@ -73,7 +74,9 @@ export default function Followed({
       ) : null}
 
       <WhatIsWrong on={on} now={now} about={heading}>
-        {older !== null && <p>{older}</p>}
+        {gap === null
+          ? older !== null && <p>{older}</p>
+          : gapWords(gap, now()).map((words) => <p key={words}>{words}</p>)}
         {/* Here only while what is drawn is not the last that came: the history says it always. */}
         {latest !== undefined && deleted.latest && <p>{deletedWords(deleted.count)}</p>}
         {cards?.length === 0 && !on.saidEnded && (

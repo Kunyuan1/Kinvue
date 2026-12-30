@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { REQUEST_WINDOW_MS } from '@kinvue/core/sync/protocol'
+import type { SharedRecord } from '@kinvue/core/share'
 import type { Aside, Trouble } from '../check-ins'
 import { NewerKeptError } from '../keeping'
 import type { Received } from '../receive'
@@ -13,6 +14,8 @@ import {
   called,
   calledOffWords,
   dayWords,
+  gapSince,
+  gapWords,
   inUseWords,
   latestDay,
   notToday,
@@ -116,6 +119,64 @@ describe('the latest day, where the person is', () => {
 
   it('says nothing of a check-in dated after today: that clock is wrong, not the day', () => {
     expect(notToday(at('2026-12-28T03:00:00.000Z', TOKYO), Date.parse('2026-12-26T03:00:00Z'))).toBeNull()
+  })
+})
+
+describe('whether to say it has been longer than usual (KV-346)', () => {
+  const DAY = 86_400_000
+  const LAST = Date.parse('2026-12-20T12:00:00Z')
+  const checkIns = Array.from(
+    { length: 8 },
+    (_, i) => ({ capturedAt: new Date(LAST - (7 - i) * DAY).toISOString(), timeZone: 'UTC' }) as SharedRecord,
+  )
+  const held = { ended: false, trouble: null, checkIns, aside: [], deleted: { count: 0, latest: false } } as const
+  const received: Received = { kind: 'received', added: 0, trouble: null, ack: 'owed' }
+  const sure = { held: { ...held, aside: [] }, answer: { was: received, at: LAST + 3 * DAY }, failed: null }
+
+  it('is as of when the relay answered, never of a day this phone has not asked about', () => {
+    expect(gapSince(sure)).toMatchObject({ days: 3, usual: 1, within: 7, of: 7 })
+    expect(gapSince({ ...sure, answer: { was: received, at: LAST + DAY } })).toBeNull()
+    expect(gapSince({ ...sure, answer: null })).toBeNull()
+  })
+
+  it('is not while there may be check-ins this phone does not have', () => {
+    for (const was of ANSWERS) expect(gapSince({ ...sure, answer: { was, at: LAST + 3 * DAY } })).toBeNull()
+    expect(gapSince({ ...sure, failed: 'busy' })).toBeNull()
+    for (const what of TROUBLES) {
+      expect(gapSince({ ...sure, held: { ...sure.held, trouble: { stream: 9, what } } })).toBeNull()
+    }
+    const aside = (kind: Aside['kind']) => ({ ...sure, held: { ...sure.held, aside: [{ stream: 9, why: 'its own', kind }] } })
+    expect(gapSince(aside('newer'))).toBeNull()
+    expect(gapSince(aside('unreadable'))).toBeNull()
+    // A second copy is of one this phone does have.
+    expect(gapSince(aside('differs'))).not.toBeNull()
+  })
+
+  it('is not when the last to come was deleted since: they did check in', () => {
+    const deleted = (latest: boolean) => ({ ...sure, held: { ...sure.held, deleted: { count: 1, latest } } })
+    expect(gapSince(deleted(true))).toBeNull()
+    expect(gapSince(deleted(false))).not.toBeNull()
+  })
+
+  it('names no cause, blames nobody, and raises no alarm', () => {
+    const gap = gapSince(sure)
+    if (gap === null) throw new Error('no gap')
+    const words = gapWords(gap, LAST + 3 * DAY).join(' ')
+    expect(words).not.toMatch(/miss|skip|forg|\blate\b|should|overdue|worr|urgent|emergency|check on/i)
+    expect(words).toContain('There may have been none, or')
+    // One deleted before it was sent is neither of the causes it could name, so a computer that
+    // is off is an example and not the only other; and that one was deleted is not hinted at.
+    expect(words).toContain('or there may be one that was not sent, as when')
+    expect(words).not.toMatch(/delet|remov/i)
+  })
+
+  it('counts the days from now, though it was decided when the relay answered', () => {
+    const gap = gapSince(sure)
+    if (gap === null) throw new Error('no gap')
+    const [first] = gapWords(gap, LAST + 5 * DAY)
+    expect(first).toContain(`since ${dayWords(gap.last, LAST + 5 * DAY)}, 5 days ago`)
+    // A clock set back since does not take back days that had gone by.
+    expect(gapWords(gap, LAST - DAY)[0]).toContain('3 days ago')
   })
 })
 
