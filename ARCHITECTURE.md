@@ -2930,9 +2930,8 @@ asked it to.
   opening sharing once the relay was back finished it, and the phone was then answered
   `410`; and a removal with the relay up took the viewer off at once. The review's changes
   were checked in tests, not in the built app.
-- **Not here:** a removed viewer the relay lists again after it is restored from an older
-  backup (T21's reconciliation): once taken off the list, the device no longer knows them.
-  The same holds for someone taken off without the relay, which the dialog says.
+- **Since KV-351** (*A relay that has forgotten*, below) someone taken off the list is
+  remembered by their key, so one the relay lists again, or never ended, is ended again.
 
 **The outbox's streams (KV-302, #41).** Built 2026-12-13, the first half of #41: what
 each viewer is to be sent, kept on the check-in device. Filled by the app since its
@@ -2978,8 +2977,8 @@ and acknowledges.
 - **Kept until acknowledged, not forever.** The relay is the authority on what a viewer
   acknowledged (KV-39), so an entry it has acknowledged goes, and what stays is its
   number and link. What that gives up: a relay restored from an older backup that says a
-  viewer acknowledged less than they did (T21) cannot be sent those entries again — #46's
-  procedure, the newest backup only, is what covers it.
+  viewer acknowledged less than they did (T21) cannot be sent those entries again. It does not
+  need to be: the phone has them, and the relay is told so (KV-351).
 - **Why the app did not fill it until sending** (review of #303). Filled with nothing to
   empty it, every shared check-in would stay in `outbox.json` for as long as the share
   lasts — one the person deletes included, where before a deletion took every local copy.
@@ -3049,12 +3048,13 @@ client is sharing's (`relayToSend`), handed to the sender alone and never past I
   before, as one restored from an older backup would be, or ahead of what this device
   gave, are each logged and not posted to; the rest are sent. The relay's acknowledgement
   is believed only forward. The reason is kept with the sender for each viewer until a
-  pass finds otherwise, and the dashboard says it (review of #305). Nothing here mends a
-  relay restored from an older backup: the line says it needs its newest one (#46), and
-  re-enrolling a viewer it lost is #45's reconciliation.
+  pass finds otherwise, and the dashboard says it (review of #305). One it does not hold, or
+  says less of than before, is told again first (KV-351, below), so the line is for one the
+  relay would not take back.
 - **Retries:** a relay that does not answer is tried again after 30 seconds, doubling to
   fifteen minutes; while anything waits uncollected, it is asked again every five minutes;
-  with nothing waiting, nothing is asked. One timer at a time; a pass asked for during one
+  with nothing waiting, nothing is asked again by itself: a pass a check-in or the app's start
+  sets off asks once, to see that the relay agrees who has access (KV-351). One timer at a time; a pass asked for during one
   runs after it. A failure of the outbox itself is reported and backed off, never taken
   for the relay being unreachable. So is a store that is kept but cannot be read just now
   — the list, the outbox, the relay's address or the device's keys still locked after a
@@ -3073,8 +3073,6 @@ client is sharing's (`relayToSend`), handed to the sender alone and never past I
     every check-in, and it is posted to until its mailbox is full, which the line then
     says. *Who has access* says when it last fetched anything, before it gets that far
     (KV-311). Any ceiling is a ticket of its own.
-  - **A relay restored from an older backup** cannot be sent entries this device already
-    let go (T21); #46's procedure, the newest backup only, covers it.
 - **Seen in the built app** on a scratch profile against a local relay, with a stand-in
   phone that holds its own keys: approving Ana through main's dialog, which named 25
   November, sent her fifteen envelopes at once, each opened with her key, linked from
@@ -3163,6 +3161,43 @@ would use it has an iPhone, and one would need a Mac to build on, an Apple devel
 $99 a year, and the shell's own parts written again: storage, the viewer's keys, the app lock. So
 it is put off, not ruled out: the client and its screens know nothing of Capacitor, which a test
 keeps to the shell (`caregiver/tests/shell.test.ts`).
+
+**A relay that has forgotten (KV-351, #45).** Built 2026-12-29. A relay restored from an older
+backup serves a past (T21), and until now the check-in device noticed only what it could not
+post. It is the authority on who has access, so it now tells the relay again, in
+`app/main/relay-agrees.ts`, from the deliveries each of the outbox's passes reads.
+
+- **Someone removed is remembered, by key and nothing else.** `viewers.json` (version 4) keeps
+  the signing key of everyone taken off the list: no name, no person, no date. Kept for good,
+  since a backup can be of any age. Listed by the relay again, they are ended again with the
+  device's signature, so what waited for them goes and their phone deletes its copy (KV-317).
+  The same now ends someone taken off without the relay, should it answer later.
+- **Only someone this device removed.** A viewer the relay lists and this device has never
+  heard of is left alone and not sent to: it may be the device's list that is the older one.
+- **Someone approved is put back without pairing again**: `POST /v1/viewers/:key`, the
+  device's alone, with the receiving key the person approved and how far their phone had got.
+  The code was compared for these keys already. It gives the device nothing it did not have,
+  as it is what confirms a pairing; the relay refuses a key whose share it has as ended, and
+  anyone at all while a recovery card is in use. Their phone, which was told it is not known,
+  carries on at its next contact.
+- **A phone the relay says has less than before is put forward** by the same call, never back.
+  The relay's earlier word is good: only the phone could sign that acknowledgement, and only
+  what came after it is still here to send.
+- **Asked at a check-in, a change to the list, or the app's start**, even with nothing to send,
+  and only when somebody has or had access. That costs the relay's owner one more time at
+  which this computer was on (T4). For this alone an unanswered ask is not repeated.
+- **Who was on the list, and off it, is read before the relay is asked**, so a removal or an
+  approval made while it answers is not taken for something forgotten. Someone removed while
+  they are being put back is ended straight after.
+- **The Sharing screen says that it happened**, with the day, until it is closed, and to make a
+  new recovery card if the relay was restored: a card made, replaced or cancelled since the
+  backup is not checked (KV-352). It names nobody, and cannot tell a restore from a removal
+  the relay never answered, so it says it may be either.
+- **Not mended:** someone approved and removed since the same backup is unknown to the relay, so
+  their phone is told neither; when each phone fetched, since the backup, is gone (T1, T4); and
+  what the relay served before the device next asked.
+- **The relay has to be brought up to date with the app.** An older one has no such route, and
+  the dashboard goes on saying that the viewer is not known.
 
 **The receiving half, with no screens (KV-315).** Built 2026-12-27, the first part of #42, as
 the workspace `caregiver/`. It is everything the phone does that a mistake in would lose a
@@ -3485,9 +3520,9 @@ only carries it.
   phone is told nothing, as before. With the device's keys gone, nothing can be signed or ended
   by it (T14): the recovery card does both, and a phone takes its signature because the device
   signed for the card (KV-332, below).
-- **A relay restored from an older backup** (T21) still forgets an ending, and the phone is
-  not told of it until #45's reconciliation ends it again. What is new is that it cannot make a
-  phone delete by mistake.
+- **A relay restored from an older backup** (T21) forgets an ending, and the phone is not told
+  of it until the device ends it again at its next pass (KV-351, below). What is new here is
+  that it cannot make a phone delete by mistake.
 - **A pairing not yet finished still takes the relay's word** that it is over. It holds no
   check-ins to lose, and a relay that wants no pairing made need only not answer.
 - **The relay has to be brought up to date with the app.** An older one takes the removal and
@@ -4907,7 +4942,7 @@ to check a card against. Integrity is protected as deliberately as confidentiali
 | T18 | **A pairing joined by someone else first**, so a stranger's phone becomes a viewer | Anyone who learns the pairing's id inside its 10 minutes — overheard, or read off a screen | The id is 50 random bits and a pairing takes one viewer, so it cannot be guessed in time (and failures count, T19); learning it is another matter. Whoever joins first is handed the device's keys and shows a code, and the viewer who was meant to join is refused (409, "someone joined it already"), which is not counted against their address (T19, #269): only someone who already holds the id can reach it, so it counts no guessing, and the one it would lock out is that viewer, trying again. A viewer who joined and lost the answer is answered again when they ask with the same keys, so the refusal only ever means someone else joined (review of #270). An id that ended — closed, replaced by a new pairing, confirmed or expired — is answered 404 "that pairing has closed" for 10 minutes after, and not counted (review of #279): the viewer polls its join until the device's value is there (KV-276), so a pairing the household abandons would otherwise cost that viewer's address a strike every time, and behind a proxy without `KINVUE_RELAY_TRUSTED_PROXY` ten abandoned pairings would close pairing to everyone (T19). The relay remembers only the id, which a guesser cannot know without having seen it, and no keys. After the 10 minutes the id is "no such pairing", counted as a guess is. What catches it is the confirmation at the device: the person confirms only when its code matches the one on the intended viewer's screen, read aloud or side by side (KV-33, T3). So #40's confirmation has to be that comparison, not a button beside a code, and the caregiver app has to say that a join refused that way means "do not confirm", and never retry a 404 by itself. The reveal (KV-276) is open to a key nobody enrolled, as the join is, but only the key that joined is taken there; an unknown pairing at it is counted as a guess, and nothing else is, since only the viewer holding the id reaches the rest. The commitment does not stop a stranger who joined first — they commit and reveal like anyone — so the defence is still the two screens. **On the device** (KV-290), a viewer is kept only once the person approves while a code is shown, and the keys kept are the ones that code was derived from, so what the person compares is what is kept. **The device's half of the comparison is built** (KV-296): main's dialog shows the code from its own pairing and asks for yes only if the phone shows exactly it, with "The codes differ" a button of its own, and anything but yes closes the pairing. **The caregiver's half is built beneath its screen** (KV-315): the phone keeps a share only once its caregiver has said the codes match as well as the person, a join refused because someone else joined closes with words that say not to approve it, and a 404 is never asked again by itself. The screen that offers the comparison is #42's. | #40, #42, #269, #276, #283, #290, #296, #315 | The relay's half built (#39, #269), the device's keeping (KV-283), the viewer kept only from the code compared (KV-290), and the device's comparison (KV-296); and the phone's refusal and both answers it needs (KV-315); **Gap → #42**: the caregiver app's screen; the defence is the two screens |
 | T19 | **The open routes' lockout, used to keep the household out** | Anyone who can reach the relay | 10 failed attempts from one address inside 10 minutes close enrolment and pairing to that address until the window passes (#218). Fail-closed on purpose — refusing someone in is safe — and check-ins are never affected: bad signatures are counted only at the open routes (`relay/server.ts`). Behind a reverse proxy every connection comes from the proxy, so unless the relay is told the proxy's address, a stranger's failures close them all to everyone, and can be repeated; a limit at the proxy changes nothing. Told it (`KINVUE_RELAY_TRUSTED_PROXY`, #268), the relay counts a request from that address by the last address in its `X-Forwarded-For`, and reads that header from no other connection. That address is the stranger's real one only if the proxy writes it. A proxy that passes the client's own header through unchanged — nginx's default, without `proxy_set_header X-Forwarded-For $remote_addr;` — lets a stranger pick the address they are counted as: never locked out, and able to name the household's to lock it out instead. That fails open, and the relay cannot tell; the PROXY protocol, which would refuse a connection that brings no address rather than read one the client wrote, is not built. On loopback, the proxy's address is every account on the server (T17's adversary), and any of them can connect directly and forward what it likes. A proxy that forwards no address the relay can read is counted as itself, shared, and the relay says so once. An IPv6 address is counted by its /64, and past 10000 addresses the rest are counted as one, so a stranger with many addresses neither escapes the limit nor grows the relay's memory without end; their tries stay far too few to guess the pairing id's 50 bits (T18) or the token's 128. What is left is #46's: setting it, having the proxy write the header, and, where other accounts share the server, a socket only the proxy can open. | #39, #46, #268 | Built (#39, #268), fail-closed; per address behind a proxy once #46 sets it, and open if the proxy passes the client's header through |
 | T20 | **The relay's file read on the server, or from a backup of it**, and its log | Other accounts on the server; its host; whoever holds a backup or the log | The file holds no private key and nothing the relay can open: public keys, sealed envelopes, token hashes. What it does hold is T4's metadata — when each envelope arrived, who is paired with the device, when each viewer fetched and when each was ended — and T4 is about the operator, not these. Retention bounds the arrivals and the fetches: at most 14 days of arrivals and 30 of fetches. It bounds nothing else: a viewer's keys and when they were enrolled stay for as long as they are one, and an ended viewer's key and when they were ended stay for the relay's lifetime, with the device's signature that they were (KV-317), or a recovery card's and when it was used, and the key of each device whose shares one ended (KV-332), and the keys of cards replaced or cancelled, with the device's signature for each (KV-336), so that a viewer coming back after any gap is told (KV-31) — so the file, and any backup of it, says who was ever cut off, and when. The file, its lock and the token are the relay's own user's (`0o600`, KV-226; POSIX only). A backup is a copy outside that mode, so it is encrypted (#46). The log carries no key, body or address, but each line is a request, and whatever keeps the log stamps it, so it shows when check-ins arrived as the file does, for as long as the log is kept (#46). | #39, #46 | Built (#39) on POSIX; backups and the log's retention for #46; Windows a limit |
-| T21 | **The relay's file restored from a backup taken before a change**, so the relay serves a past it has forgotten | Whoever restores it, by mistake or not | A viewer ended since the backup is enrolled again rather than ended: they are not told sharing ended, so their app keeps its copy (T12); the envelopes that waited for them at the backup, which ending them erased, can be fetched; and their fetch times, erased with them, return (T4). Nothing new reaches them, because the device no longer seals to them. A recovery card replaced or cancelled since is good again at the relay, and its replacement unknown (KV-332); a phone already told it is void still refuses it (KV-336). A viewer paired since is unknown, and the device's envelopes for them are refused (422, "not a viewer here"). A post is taken whole or not at all, and that refusal does not say which viewer, so a post carrying that viewer's envelopes beside others' delivers nothing to anyone. Written down once: **the check-in device reconciles** — a viewer the relay still lists that the device ended is ended again, from the deliveries it already reads, which list every enrolled viewer — and its outbox posts each viewer's envelopes apart, so a viewer the relay no longer knows stops only their own, and reports that viewer rather than retrying forever (#41); #46's restore procedure says the relay is restored only from its newest backup, and why. | #41, #45, #46 | **Gap → #45**: the reconciliation; #46 for the procedure. The outbox's part is built (KV-304): each viewer posted apart, and a relay behind or ahead of what it said, or that no longer knows a viewer, said on the dashboard for that viewer, with the newest backup named (review of #305) |
+| T21 | **The relay's file restored from a backup taken before a change**, so the relay serves a past it has forgotten | Whoever restores it, by mistake or not | A viewer ended since the backup is enrolled again rather than ended: they are not told sharing ended, so their app keeps its copy (T12); the envelopes that waited for them at the backup, which ending them erased, can be fetched; and their fetch times, erased with them, return (T4). Nothing new reaches them, because the device no longer seals to them. A recovery card replaced or cancelled since is good again at the relay, and its replacement unknown (KV-332); a phone already told it is void still refuses it (KV-336). A viewer paired since is unknown, and the device's envelopes for them are refused (422, "not a viewer here"). A post is taken whole or not at all, and that refusal does not say which viewer, so a post carrying that viewer's envelopes beside others' delivers nothing to anyone. **The check-in device reconciles** (KV-351), from the deliveries it already reads, which list every enrolled viewer: one it removed that the relay still lists is ended again, by the key it remembers, so what waited for them goes and their phone is told; one it approved that the relay does not know is put back, without pairing again; and one the relay says has less than before is put forward. Until it next asks, at a check-in or the app's start, the past is served as above. Its outbox posts each viewer's envelopes apart, so a viewer the relay no longer knows stops only their own, and reports that viewer rather than retrying forever (#41); #46's restore procedure says the relay is restored only from its newest backup, and why. | #41, #45, #46 | Viewers are reconciled (KV-351), and the Sharing screen says that it happened and to make a new recovery card. **Gap → #45**: the card itself, which the device does not yet check (KV-352); #46 for the procedure. Not mended: someone both approved and removed since the backup is unknown to the relay, so their phone is not told that sharing ended (T12). The outbox's part is built (KV-304): each viewer posted apart, and a relay behind or ahead of what it said, or that no longer knows a viewer, said on the dashboard for that viewer, with the newest backup named (review of #305) |
 | T22 | **The check-in device pointed at another relay**, so its pairings, and from then on what it sends, go somewhere the household did not choose | Someone at the device before anyone has access (T2's); anyone or anything running as the person's account (T7's); code in the page (T8) | The address is kept sealed with the operating system's own key and read only when it is (KV-290), so an address written into the file by hand, or a file brought from elsewhere, is refused and said, never followed. It changes only while nobody has access and no pairing is open, so viewers already paired are not moved from under, and it is reached only over `https://`, or `http://` to this computer by number (KV-282). A relay chosen by someone else reads nothing: every envelope is sealed to a viewer the person approved, and the code at pairing catches a key it substitutes (T3). It gets T4's metadata, as its operator, and can offer a viewer of its operator's choosing, which still takes the person's approval at the device — or the page's (T8). **Not covered:** the person's own account, which can seal an address as the app does (T7); at the device, choosing the relay is part of the authority T2 is about. | #40, #282, #290, #296 | Built (KV-282, KV-290); keeping a relay confirmed in main's dialog, which shows main's own reading of the address (KV-296); the same account a limit (T7) |
 
 These are the ones most likely to be argued with. **T10 is live now**, not a Phase 5 risk:

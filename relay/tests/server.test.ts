@@ -14,6 +14,7 @@ import {
   REFUSED,
   REQUEST_WINDOW_MS,
   ROUTES,
+  type ViewerStanding,
 } from '@kinvue/core/sync/protocol'
 import {
   createRelayServer,
@@ -724,6 +725,64 @@ describe('ending a viewer’s sharing', () => {
   it('answers a key that was never a viewer as not one', async () => {
     const res = await call(base, device, { method: 'DELETE', path: ROUTES.viewers + stranger.key })
     expect(res.status).toBe(404)
+  })
+})
+
+describe('putting back a viewer the relay forgot (KV-351)', () => {
+  const putBack = (who: Identity, body: unknown, by: Identity = device) =>
+    call(base, by, { method: 'POST', path: ROUTES.viewers + who.key, body })
+  const standing = async (who: Identity) => {
+    const said = await call(base, device, { method: 'GET', path: ROUTES.deliveries })
+    return (said.json as { viewers: ViewerStanding[] }).viewers.find((v) => v.viewer === who.key)
+  }
+  const ackAs = (who: Identity, through: number) =>
+    call(base, who, { method: 'POST', path: ROUTES.ack, body: { through } })
+
+  it('lets them in again from where they had got to, and takes what comes after', async () => {
+    expect((await putBack(stranger, { receiveKey: receiveKey(), ackedThrough: 3 })).status).toBe(204)
+    expect(await standing(stranger)).toMatchObject({ ackedThrough: 3, highestWaiting: null })
+    const four = { viewer: stranger.key, stream: 4, sealed: sealed('four') }
+    expect((await post([{ ...four, stream: 3 }, four])).json).toMatchObject({ added: 1, acknowledged: 1 })
+    expect((await ackAs(stranger, 4)).status).toBe(204)
+  })
+
+  it('puts one it holds forward, letting go of what they have, and never back', async () => {
+    const theirs = receiveKey()
+    await putBack(stranger, { receiveKey: theirs, ackedThrough: 0 })
+    await post([1, 2, 3].map((stream) => ({ viewer: stranger.key, stream, sealed: sealed(String(stream)) })))
+    expect((await putBack(stranger, { receiveKey: theirs, ackedThrough: 2 })).status).toBe(204)
+    expect((await fetchAs(stranger)).json).toMatchObject({ envelopes: [{ stream: 3 }] })
+    expect((await putBack(stranger, { receiveKey: theirs, ackedThrough: 1 })).status).toBe(204)
+    expect(await standing(stranger)).toMatchObject({ ackedThrough: 2, highestWaiting: 3 })
+  })
+
+  it('brings back nobody whose sharing ended here, nor under another key or somebody else’s', async () => {
+    const used = { status: 409, json: { error: REFUSED.keyInUse } }
+    await call(base, device, { method: 'DELETE', path: ROUTES.viewers + ann.key })
+    expect(await putBack(ann, { receiveKey: receiveKey(), ackedThrough: 0 })).toEqual(used)
+    expect(await fetchAs(ann)).toEqual({ status: 410, json: ENDED })
+    expect(await putBack(bill, { receiveKey: receiveKey(), ackedThrough: 0 })).toEqual(used)
+    expect(await putBack(stranger, { receiveKey: device.key, ackedThrough: 0 })).toEqual(used)
+    expect(await standing(stranger)).toBeUndefined()
+  })
+
+  it('is the check-in device’s alone, and only what it says it is', async () => {
+    const body = { receiveKey: receiveKey(), ackedThrough: 0 }
+    expect((await putBack(stranger, body, bill)).status).toBe(403)
+    expect((await putBack(stranger, body, stranger)).status).toBe(401)
+    expect((await putBack(stranger, { ...body, ackedThrough: -1 })).status).toBe(400)
+    expect((await call(base, device, { method: 'POST', path: `${ROUTES.viewers}x`, body })).status).toBe(400)
+  })
+
+  it('lets nobody in while a recovery card is in use, which has not signed for them', async () => {
+    const card = identity()
+    await store.setCard(device.key, { card: card.key, vouch: 'v', replaces: null }, clock)
+    const held = (await store.deliveries(clock)).viewers.map((v) => [v.viewer, 'e'])
+    await store.useCard(card.key, { at: clock, signature: 's', endings: Object.fromEntries(held) }, clock)
+    expect(await putBack(stranger, { receiveKey: receiveKey(), ackedThrough: 0 })).toEqual({
+      status: 409,
+      json: { error: REFUSED.cardInUse },
+    })
   })
 })
 

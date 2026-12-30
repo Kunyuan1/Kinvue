@@ -127,6 +127,7 @@ function relay() {
     confirmPairing: () => Promise.reject(new Error('the stand-in pairing does this')),
     closePairing: () => Promise.reject(new Error('the stand-in pairing does this')),
     postEnvelopes: () => Promise.reject(new Error('sharing does not post')),
+    putBack: () => Promise.reject(new Error('the outbox does this')),
     setCard: (key, replaces) => {
       r.asks.push(`${asker} setCard`)
       r.cardsSent.push({ key, replaces })
@@ -1121,6 +1122,21 @@ describe('calls that wait on the relay (review of #291)', () => {
     const [a, b] = await both
     expect(b).toEqual(a)
     expect(t.r.deliveriesAsked - before).toBe(1)
+  })
+
+  it('says when the relay was found to disagree, until that is closed, with a slow relay too (KV-351)', async () => {
+    const t = await enrolled()
+    await t.viewers.disagreed.note()
+    const at = t.viewers.disagreed.at()
+    expect(at).not.toBeNull()
+    expect(await t.sharing.access()).toMatchObject({ disagreed: at })
+    let answer = (): void => undefined
+    t.r.slow = new Promise((resolve) => (answer = resolve))
+    const waiting = t.sharing.status()
+    await t.sharing.closeDisagreed()
+    expect(await t.sharing.access()).toEqual({ known: true, over: false, viewers: [], offers: [] })
+    answer()
+    await waiting
   })
 
   it('says who has access, and the pairing, without waiting behind a call to the relay', async () => {

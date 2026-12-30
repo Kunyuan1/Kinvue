@@ -7,6 +7,7 @@ import {
   checkJoin,
   checkPairingValue,
   checkPostEnvelopes,
+  checkPutBack,
   DELIVERY_RETENTION_MS,
   ENDED,
   ENROL_TOKEN_TTL_MS,
@@ -242,6 +243,27 @@ describe('letting someone in (KV-39)', () => {
     expect(checkPairingValue({ value: 'a'.repeat(64) })).toContain('value')
     expect(checkPairingValue({})).toContain('value')
     expect(checkPairingValue(null)).not.toBeNull()
+  })
+})
+
+describe('checkPutBack', () => {
+  const receiveKey = 'A'.repeat(43)
+
+  it.each([0, 1, 41])('passes a viewer who has %j', (ackedThrough) => {
+    expect(checkPutBack({ receiveKey, ackedThrough })).toBeNull()
+  })
+
+  it.each([
+    [{ receiveKey }],
+    [{ receiveKey, ackedThrough: -1 }],
+    [{ receiveKey, ackedThrough: 1.5 }],
+    [{ receiveKey, ackedThrough: '1' }],
+    [{ receiveKey: 'x', ackedThrough: 0 }],
+    [{ ackedThrough: 0 }],
+    [null],
+    [[]],
+  ])('refuses %j', (body) => {
+    expect(checkPutBack(body)).not.toBeNull()
   })
 })
 

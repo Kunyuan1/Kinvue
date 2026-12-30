@@ -203,6 +203,8 @@ export interface Sharing {
    * could otherwise have the list of who holds their check-ins gone.
    */
   clearEnded(confirm: Confirm): Promise<ForgetResult>
+  /** Closes the note that the relay disagreed with this computer (KV-351). */
+  closeDisagreed(): Promise<void>
   /**
    * Where the recovery card stands, asked of the relay (KV-340). Not queued, as `fetched` is
    * not; asked again while it is being asked, it is the same answer.
@@ -998,9 +1000,11 @@ export function createSharing(options: SharingOptions): Sharing {
         const v = await viewers.load()
         const list = viewers.list()
         if (list === null) return { known: false, words: viewersWords(v) }
+        const disagreed = viewers.disagreed.at()
         return {
           known: true,
           over: sharingOver,
+          ...(disagreed === null ? {} : { disagreed }),
           viewers: list.map(({ shareId: id, personId, name, painNote, approvedAt, ending }) => ({
             shareId: id,
             personId,
@@ -1205,6 +1209,9 @@ export function createSharing(options: SharingOptions): Sharing {
           return { ok: true }
         }),
       ),
+
+    // Not queued behind a slow relay: it changes only the note.
+    closeDisagreed: () => viewers.disagreed.clear(),
 
     card: () => {
       if (askingCard !== null) return askingCard

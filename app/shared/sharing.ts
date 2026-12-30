@@ -74,11 +74,26 @@ export interface OfferShown {
  * it cannot, which would say nobody has access when nobody can say who does (KV-286).
  * `offers` holds one for each person someone is listed for (KV-313). `over` is that the relay
  * last said a recovery card ended every share (KV-342): who had access, then, until the list is
- * cleared.
+ * cleared. `disagreed`, when it is there, is when the relay was found not to agree with this
+ * computer, and was told again (KV-351): the note `disagreedWords` gives, until it is closed.
  */
 export type AccessNow =
-  | { known: true; over: boolean; viewers: ViewerShown[]; offers: OfferShown[] }
+  | { known: true; over: boolean; viewers: ViewerShown[]; offers: OfferShown[]; disagreed?: string }
   | { known: false; words: string }
+
+/**
+ * That the relay disagreed with this computer at `at`, and what is left for whoever looks after
+ * sharing to do (KV-351). It names nobody: who was removed is not kept by name.
+ */
+export const disagreedWords = (at: string): string[] => [
+  `On ${dayOf({ capturedAt: at })} the relay did not agree with this computer about who has ` +
+    'access, or about what a phone had collected. This computer told it again, and the list ' +
+    'here is the one that counts.',
+  'That happens when a relay is restored from an older backup, which should always be its ' +
+    'newest, or when it could not be reached as someone was removed.',
+  'If the relay was restored, it may not know the recovery card you have. Make a new one ' +
+    'below to be sure, and throw the old one away.',
+]
 
 /** When one viewer's phone fetched check-ins, as the relay recorded it (KV-311). */
 export interface FetchedShown {
@@ -332,7 +347,7 @@ function whenSaid(at: number, now: number): string {
 function stuckWords(name: string, why: StuckWhy | undefined): string {
   switch (why) {
     case 'not-held':
-      return `Not sent to ${name}: the relay no longer knows their phone. If the relay was restored from a backup, it needs its newest one.`
+      return `Not sent to ${name}: the relay does not know their phone, and did not take it back. If the relay was restored from a backup, it needs its newest one. If that does not help, remove ${name} and pair their phone again.`
     case 'behind':
       return `Not sent to ${name}: the relay says their phone has less than it said before, as a relay restored from an older backup would. It needs its newest one.`
     case 'ahead':

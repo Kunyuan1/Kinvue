@@ -370,6 +370,7 @@ describe('the client', () => {
       'openPairing',
       'pairing',
       'postEnvelopes',
+      'putBack',
       'setCard',
     ])
   })
@@ -396,6 +397,13 @@ describe('the pairing calls (KV-283)', () => {
     ],
     ['confirmPairing', (c: RelayClient) => c.confirmPairing(ID), 'POST', `${ROUTES.pairings}/${ID}/confirm`, undefined],
     ['closePairing', (c: RelayClient) => c.closePairing(ID), 'DELETE', `${ROUTES.pairings}/${ID}`, undefined],
+    [
+      'putBack',
+      (c: RelayClient) => c.putBack({ key: 'A'.repeat(43), receiveKey: 'B'.repeat(42) + 'A' }, 7),
+      'POST',
+      ROUTES.viewers + 'A'.repeat(43),
+      JSON.stringify({ receiveKey: 'B'.repeat(42) + 'A', ackedThrough: 7 }),
+    ],
     ['deliveries', (c: RelayClient) => c.deliveries(), 'GET', ROUTES.deliveries, undefined],
   ] as const)('%s asks its route, and gives the answer as it came', async (_, ask, method, path, body) => {
     const { fetch, sent } = standIn(json(200, { said: 'this' }))

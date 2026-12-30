@@ -1,4 +1,4 @@
-import { afterEach, beforeAll, describe, expect, it } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -9,6 +9,7 @@ import {
   ENVELOPE_RETENTION_MS,
   MAX_ENVELOPES_PER_POST,
   MAX_POST_BYTES_AT_MIN_UPLINK,
+  type Keys,
   type Posted,
   REFUSED,
 } from '@kinvue/core/sync/protocol'
@@ -119,6 +120,13 @@ function relay() {
     /** Null: no answer to a post, though it was taken (`lostAnswers`) or not. */
     postAnswer: 'ok' as 'ok' | null | number,
     lostAnswers: false,
+    /** How a viewer put back is answered (KV-351): refused unless a test says it takes them. */
+    putBack: 409 as 204 | null | number,
+    /** Who was put back, how far, and whose share was ended, in order. */
+    putsBack: [] as { key: string; ackedThrough: number }[],
+    ends: [] as string[],
+    /** Run as each is asked, before it is answered. */
+    onAsk: (): void => undefined,
     posts: [] as Envelope[][],
     tally: [] as Posted[],
     hold(key: string) {
@@ -144,6 +152,23 @@ function relay() {
       }))
       return Promise.resolve({ status: 200, body: { viewers } })
     },
+    putBack: ({ key }: Keys, ackedThrough: number): Promise<RelayAnswer | null> => {
+      r.putsBack.push({ key, ackedThrough })
+      r.onAsk()
+      if (r.putBack === null) return Promise.resolve(null)
+      if (r.putBack === 204) {
+        const box = r.boxes.get(key) ?? { ackedThrough: 0, waiting: new Map<number, string>() }
+        r.boxes.set(key, box)
+        r.ack(key, Math.max(box.ackedThrough, ackedThrough))
+      }
+      return Promise.resolve({ status: r.putBack, body: null })
+    },
+    endViewer: (key: string): Promise<RelayAnswer | null> => {
+      r.ends.push(key)
+      r.onAsk()
+      r.boxes.delete(key)
+      return Promise.resolve({ status: 204, body: null })
+    },
     postEnvelopes: (envelopes: readonly Envelope[]): Promise<RelayAnswer | null> => {
       r.posts.push([...envelopes])
       if (typeof r.postAnswer === 'number') return Promise.resolve({ status: r.postAnswer, body: null })
@@ -166,6 +191,25 @@ function relay() {
   return { r, client }
 }
 
+/** The list, with nobody taken off it unless given, and what was noted of the relay. */
+function listOf(list: () => ApprovedViewer[] | null, removed: string[] = []) {
+  const noted = { times: 0 }
+  return {
+    noted,
+    load: () => Promise.resolve('ready' as const),
+    list,
+    removed: () => removed,
+    disagreed: {
+      at: () => null,
+      note: () => {
+        noted.times += 1
+        return Promise.resolve()
+      },
+      clear: () => Promise.resolve(),
+    },
+  }
+}
+
 function steps(
   box: OutboxStore,
   list: ApprovedViewer[] | null,
@@ -175,7 +219,7 @@ function steps(
   const s = {
     failures: [] as string[],
     clock,
-    viewers: { load: () => Promise.resolve('ready' as const), list: () => list },
+    viewers: listOf(() => list),
     outbox: box,
     relay: () => Promise.resolve(client),
     sealer: (): DeviceSealer | null => sealer,
@@ -250,7 +294,7 @@ describe('sendOnce: what is posted (KV-304)', () => {
     expect(box.streams()![0]!.entries.map((e) => e.stream)).toEqual([3])
     r.ack(ana.viewer.key, 3)
     expect(await sendOnce(s)).toEqual({ kind: 'sent', posted: 0, waiting: 0, stuck: [] })
-    expect(await sendOnce(s)).toEqual({ kind: 'idle' })
+    expect(await sendOnce(s)).toEqual({ kind: 'sent', posted: 0, waiting: 0, stuck: [] })
     expect(r.posts).toHaveLength(1)
   })
 
@@ -500,7 +544,7 @@ describe('sendOnce: what is posted (KV-304)', () => {
     }
     // Nor to a list entry whose keys are not the stream's.
     const other = viewer(1, { viewer: viewer(2).viewer })
-    expect(await sendOnce(steps(box, [other], client))).toEqual({ kind: 'idle' })
+    expect(await sendOnce(steps(box, [other], client))).toMatchObject({ kind: 'sent', posted: 0, waiting: 0 })
     expect(r.posts).toHaveLength(0)
   })
 
@@ -517,7 +561,7 @@ describe('sendOnce: what is posted (KV-304)', () => {
     expect(await sendOnce(keyless)).toEqual({ kind: 'skipped', why: 'keys', later: false })
     // Kept but not readable yet: said as such, to be tried again soon (review of #305).
     const lockedList = steps(box, null, client)
-    lockedList.viewers = { load: () => Promise.resolve('locked' as const), list: () => null }
+    lockedList.viewers = { ...listOf(() => null), load: () => Promise.resolve('locked' as const) }
     expect(await sendOnce(lockedList)).toEqual({ kind: 'skipped', why: 'list', later: true })
     const lockedRelay = steps(box, [ana], client)
     lockedRelay.relay = () => Promise.resolve('later' as const)
@@ -590,6 +634,131 @@ describe('sendOnce: what is posted (KV-304)', () => {
     expect(await sendOnce(s)).toEqual({ kind: 'unreachable' })
     expect(s.failures).toEqual(["The relay's answer about deliveries was not read (status 502)."])
     expect(r.posts).toHaveLength(0)
+  })
+})
+
+describe('a relay that has forgotten what it was told (KV-351)', () => {
+  const given = async (v: ApprovedViewer, ...ids: string[]) => {
+    const box = await outbox()
+    await box.give({ shareId: v.shareId, key: v.viewer.key }, items(...ids))
+    return box
+  }
+  // Made as each runs: the phones' keys are, before all of them.
+  let ana: ApprovedViewer
+  let ben: ApprovedViewer
+  beforeEach(() => {
+    ana = viewer(1)
+    ben = viewer(2)
+  })
+
+  it('ends again whoever was removed here and is listed there, and nobody else, with nothing to send', async () => {
+    const { r, client } = relay()
+    const stranger = 'A'.repeat(43)
+    for (const key of [ana.viewer.key, ben.viewer.key, stranger]) r.hold(key)
+    const list = listOf(() => [ben], [ana.viewer.key])
+    const s = { ...steps(await outbox(), [ben], client), viewers: list }
+    expect(await sendOnce(s)).toEqual({ kind: 'sent', posted: 0, waiting: 0, stuck: [] })
+    expect(r.ends).toEqual([ana.viewer.key])
+    expect(list.noted.times).toBe(1)
+    // Agreed now: asked again, nothing more is said.
+    await sendOnce(s)
+    expect(r.ends).toHaveLength(1)
+    expect(list.noted.times).toBe(1)
+    expect(r.putsBack).toEqual([])
+  })
+
+  it('puts back whoever was approved here and is not held, from where they had got to, and sends the rest', async () => {
+    const box = await given(ana, 'a', 'b', 'c')
+    const { r, client } = relay()
+    r.hold(ana.viewer.key)
+    const s = steps(box, [ana, ben], client)
+    r.hold(ben.viewer.key)
+    await sendOnce(s)
+    r.ack(ana.viewer.key, 2)
+    await sendOnce(s)
+    r.boxes.clear()
+    r.putBack = 204
+    expect(await sendOnce(s)).toEqual({ kind: 'sent', posted: 1, waiting: 1, stuck: [] })
+    // Ben too, with nothing waiting for them: their phone would otherwise be told it is unknown.
+    expect(r.putsBack).toEqual([
+      { key: ana.viewer.key, ackedThrough: 2 },
+      { key: ben.viewer.key, ackedThrough: 0 },
+    ])
+    expect(r.posts.at(-1)!.map((e) => e.stream)).toEqual([3])
+    expect(s.failures).toEqual([])
+  })
+
+  it('puts a phone forward to where it had got to, and posts what the relay no longer has', async () => {
+    const box = await given(ana, 'a', 'b', 'c', 'd')
+    const { r, client } = relay()
+    r.hold(ana.viewer.key)
+    const s = steps(box, [ana], client)
+    await sendOnce(s)
+    r.ack(ana.viewer.key, 3)
+    await sendOnce(s)
+    // As it was with one acknowledged and three waiting nowhere past the second.
+    const mailbox = r.boxes.get(ana.viewer.key)!
+    mailbox.ackedThrough = 1
+    mailbox.waiting = new Map([[2, 'old']])
+    r.putBack = 204
+    expect(await sendOnce(s)).toEqual({ kind: 'sent', posted: 1, waiting: 1, stuck: [] })
+    expect(r.putsBack).toEqual([{ key: ana.viewer.key, ackedThrough: 3 }])
+    expect([...mailbox.waiting.keys()]).toEqual([4])
+  })
+
+  it('does not take someone the relay lost, and refuses, for put back: they are said as not held', async () => {
+    const box = await given(ana, 'a')
+    const { r, client } = relay()
+    for (const answer of [409, 500, null]) {
+      r.putBack = answer
+      const s = steps(box, [ana], client)
+      expect(await sendOnce(s)).toMatchObject({ posted: 0, stuck: [{ shareId: ana.shareId, why: 'not-held' }] })
+      expect((s.viewers as ReturnType<typeof listOf>).noted.times).toBe(0)
+    }
+  })
+
+  it('puts back nobody removed while the relay was asked, and ends one removed as they were', async () => {
+    const { r, client } = relay()
+    r.putBack = 204
+    let list = [ana]
+    const s = { ...steps(await outbox(), null, client), viewers: listOf(() => list) }
+    const slow = { ...client, deliveries: () => ((list = []), client.deliveries()) }
+    await sendOnce({ ...s, relay: () => Promise.resolve(slow) })
+    expect(r.putsBack).toEqual([])
+
+    list = [ana]
+    r.onAsk = () => (list = [])
+    await sendOnce(s)
+    expect(r.putsBack).toHaveLength(1)
+    expect(r.ends).toEqual([ana.viewer.key])
+    expect(r.boxes.size).toBe(0)
+    expect(s.viewers.noted.times).toBe(0)
+  })
+
+  it('does not take a removal made while the relay answered for something it had forgotten', async () => {
+    const { r, client } = relay()
+    r.hold(ana.viewer.key)
+    const removed: string[] = []
+    const s = { ...steps(await outbox(), null, client), viewers: { ...listOf(() => [ana]), removed: () => [...removed] } }
+    const slow = { ...client, deliveries: () => (removed.push(ana.viewer.key), client.deliveries()) }
+    await sendOnce({ ...s, relay: () => Promise.resolve(slow) })
+    expect(r.ends).toEqual([])
+    expect(s.viewers.noted.times).toBe(0)
+  })
+
+  it('is not tried again and again for that alone, by a relay that does not answer', async () => {
+    const { r, client } = relay()
+    const s = steps(await outbox(), [ana], client)
+    for (const answer of [null, 500]) {
+      r.deliveries = answer
+      expect(await sendOnce(s)).toEqual({ kind: 'idle' })
+    }
+    // Nobody ever had access: the relay is not asked at all.
+    r.deliveries = 'list'
+    let asked = 0
+    const counted = { ...client, deliveries: () => ((asked += 1), client.deliveries()) }
+    expect(await sendOnce(steps(await outbox(), [], counted))).toEqual({ kind: 'idle' })
+    expect(asked).toBe(0)
   })
 })
 

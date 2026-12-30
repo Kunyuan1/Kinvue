@@ -230,8 +230,9 @@ export function confirmationDialog(asked: Confirmation): ConfirmationDialog {
         `The relay${at} has not ended ${asked.viewer}'s share since you removed them on ` +
           `${asked.since}. Nothing is sent to ${asked.viewer} either way.\n\n` +
           `If that relay still runs, ${asked.viewer}'s phone can still collect what was ` +
-          'waiting for them there, and is not told that sharing has ended. Once they are off ' +
-          'this list, this computer cannot ask that relay to end it again.\n\n' +
+          'waiting for them there, and is not told that sharing has ended. Should it answer ' +
+          'again while it is the relay kept here, this computer has it end their share then, ' +
+          'but this list no longer shows whether it has.\n\n' +
           'Do this only if the relay is gone for good, or to move to a new one.',
         [
           ['No, keep asking the relay', 'no'],

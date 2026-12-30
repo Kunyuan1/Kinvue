@@ -9,6 +9,7 @@ import {
   type AccessNow,
   type ApproveResult,
   dayOf,
+  disagreedWords,
   type KeptViewer,
   offerLine,
   type PairingCloses,
@@ -411,6 +412,29 @@ function Access({
       <h3 ref={heading} tabIndex={-1} className="font-semibold">
         Who has access
       </h3>
+      {access.disagreed !== undefined && (
+        <div role="group" aria-label="The relay and this computer" className="mt-2">
+          {disagreedWords(access.disagreed).map((line) => (
+            <p key={line} className="mt-2 text-(--color-elevated)">
+              {line}
+            </p>
+          ))}
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() =>
+              void run(async () => {
+                await window.kinvue.closeDisagreed()
+                return 'Closed.'
+              })
+            }
+            aria-label="Close what is said of the relay"
+            className={`mt-2 ${BUTTON}`}
+          >
+            Close
+          </button>
+        </div>
+      )}
       {access.viewers.length === 0 ? (
         <p className="mt-2 text-(--color-muted)">Nobody yet.</p>
       ) : (

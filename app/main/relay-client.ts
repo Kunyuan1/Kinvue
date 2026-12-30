@@ -14,6 +14,7 @@ import {
   type Keys,
   MINUTE_MS,
   type PostEnvelopes,
+  type PutBack,
   REFUSED,
   REQUEST_WINDOW_MS,
   ROUTES,
@@ -157,6 +158,12 @@ export interface RelayClient {
    * phone: without it the phone does not delete what it holds (KV-317).
    */
   endViewer(key: string): Promise<RelayAnswer | null>
+  /**
+   * POST /v1/viewers/:key: a viewer the person approved, held at the relay again with
+   * everything up to `ackedThrough` acknowledged, after it was restored from an older backup
+   * (KV-351). 204 held; 409 their share ended there, or nobody may be let in now.
+   */
+  putBack(viewer: Keys, ackedThrough: number): Promise<RelayAnswer | null>
   /**
    * POST /v1/envelopes: envelopes into viewers' mailboxes (KV-304), all taken or none. 200
    * with what was done (`Posted`); 422 a viewer the relay does not hold; 507 a mailbox full.
@@ -488,6 +495,10 @@ export function createRelayClient(transport: RelayTransport): RelayClient {
     endViewer: async (key) => {
       const path = viewerPath(key)
       return await transport.request('DELETE', `${path}?ending=${await transport.signEnding(key)}`)
+    },
+    putBack: async ({ key, receiveKey }, ackedThrough) => {
+      const body: PutBack = { receiveKey, ackedThrough }
+      return await transport.request('POST', viewerPath(key), body)
     },
     postEnvelopes: (envelopes) => {
       const body: PostEnvelopes = { envelopes: [...envelopes] }

@@ -48,6 +48,10 @@ import { oneAtATime } from './one-at-a-time'
  *   their share, or does not hold them. So a relay that does not answer never leaves a
  *   viewer shown as gone while it may still deliver to them, and the screen settles them
  *   against the relay's viewers as it does pending ones.
+ * - **Whoever was taken off it is remembered, by key and nothing else** (KV-351). A relay
+ *   restored from an older backup lists them again, and one that never answered a removal may
+ *   list them still: `relay-agrees.ts` ends them again on this. Kept for good, since a backup
+ *   can be of any age, and it is no name: a key means nothing away from the relay and that phone.
  * - **Read whole or not at all**, as the history is (KV-181): one entry that is not a
  *   viewer, or two with the same keys or share id, and the file is not one this app wrote.
  *
@@ -175,6 +179,18 @@ export interface ViewerStore {
    * while the list cannot be told: what the screen settles against the relay (#40).
    */
   pending(): ApprovedViewer[] | null
+  /** The signing keys of whoever was taken off the list (KV-351), or null while it cannot be told. */
+  removed(): string[] | null
+  /**
+   * When the relay was first found to disagree with this device and was told again
+   * (`relay-agrees.ts`), until the person closes the note that says so. Kept, since it is
+   * found with no screen open, and what it asks of them, a new recovery card, is theirs to do.
+   */
+  readonly disagreed: {
+    at(): string | null
+    note(): Promise<void>
+    clear(): Promise<void>
+  }
   /**
    * Keeps a viewer the person approved, not yet confirmed, written before it is held: done
    * before the confirmation is sent. A name that does not hold, or keys already a share's,
@@ -211,7 +227,7 @@ export interface ViewerStore {
   end(shareId: string): Promise<ApprovedViewer>
   /**
    * Takes a viewer being removed off the list, once the relay has ended their share or does
-   * not hold them, and does nothing for a share id not kept, so it can be asked twice.
+   * not hold them, and remembers their key (`removed`). It does nothing for a share id not kept, so it can be asked twice.
    * Throws, writing nothing, for a viewer not being removed: nobody leaves the list
    * without the relay having been asked first.
    */
@@ -229,12 +245,13 @@ export interface ViewerStore {
  * with nobody being removed. 3 (KV-302) adds `from`; a viewer in a file from before reads
  * as sent check-ins from their approval onward, since the date they were shown was not
  * kept: less than the person agreed to, never more, and nothing had been sent to anyone
- * before it. An older file is written as version 3 at its next change. A build from before
+ * before it. 4 (KV-351) adds `removed` and `disagreed`; an older file remembers nobody
+ * removed. An older file is written as version 4 at its next change. A build from before
  * reads a newer file as not its own, and keeps it, rather than send to a viewer being
  * removed or from a day nobody chose.
  */
-const FILE_VERSION = 3
-const FILE_VERSIONS_READ: readonly unknown[] = [1, 2, 3]
+const FILE_VERSION = 4
+const FILE_VERSIONS_READ: readonly unknown[] = [1, 2, 3, 4]
 
 /**
  * What `toShared` and `shareSet` take for `approved`: grants read from one place. A
@@ -302,8 +319,24 @@ function overlaps(viewers: readonly ApprovedViewer[]): boolean {
   return ids.size !== viewers.length || keys.size !== viewers.length * 2
 }
 
-/** The viewers in what a list file's seal opened to, or null when it is not a list. */
-function viewersIn(opened: string, version: unknown): ApprovedViewer[] | null {
+/** What the file keeps: who is on the list, and the keys of whoever was taken off it. */
+interface Kept {
+  viewers: ApprovedViewer[]
+  removed: string[]
+  disagreed: string | null
+}
+
+const NOTHING: Kept = { viewers: [], removed: [], disagreed: null }
+
+/** `kept` without `gone`, their keys remembered. */
+const without = (kept: Kept, gone: readonly ApprovedViewer[]): Kept => ({
+  ...kept,
+  viewers: kept.viewers.filter((v) => !gone.includes(v)),
+  removed: [...new Set([...kept.removed, ...gone.map((v) => v.viewer.key)])],
+})
+
+/** What a list file's seal opened to, or null when it is not a list. */
+function keptIn(opened: string, version: unknown): Kept | null {
   let parsed: unknown
   try {
     parsed = JSON.parse(opened)
@@ -317,7 +350,13 @@ function viewersIn(opened: string, version: unknown): ApprovedViewer[] | null {
     if (viewer === null) return null
     viewers.push(viewer)
   }
-  return overlaps(viewers) ? null : viewers
+  // From version 4 always written. Nobody is both on the list and off it.
+  const removed: unknown = version === FILE_VERSION ? parsed.removed : []
+  if (!Array.isArray(removed) || !removed.every(isKey)) return null
+  if (viewers.some((v) => removed.includes(v.viewer.key))) return null
+  const disagreed: unknown = version === FILE_VERSION ? parsed.disagreed : null
+  if (disagreed !== null && !isTime(disagreed)) return null
+  return overlaps(viewers) ? null : { viewers, removed, disagreed }
 }
 
 const copyOf = (v: ApprovedViewer): ApprovedViewer => ({ ...v, viewer: { ...v.viewer } })
@@ -340,6 +379,11 @@ function refusal(status: Exclude<ViewersStatus, 'ready'>): string {
       )
   }
 }
+
+/** A phone whose sharing was ended here, back with the keys it had: no app of ours asks so. */
+const REMOVED_BEFORE =
+  'Sharing with that phone was ended here before, and it has come back with the same keys, so ' +
+  'it was not added. Start again on the phone, which makes new ones.'
 
 /** The key store refused to seal: nothing was written. */
 const NOT_SEALED = 'The key store could not be reached, so nobody was added.'
@@ -369,7 +413,7 @@ export function createViewerStore(
   { isPerson, now = () => new Date() }: ViewerStoreOptions,
 ): ViewerStore {
   /** What the file held when last read: not read yet, nothing, kept unread, or the list. */
-  let found: 'unread' | 'nothing' | 'locked' | 'unreadable' | ApprovedViewer[] = 'unread'
+  let found: 'unread' | 'nothing' | 'locked' | 'unreadable' | Kept = 'unread'
   let reading: Promise<ViewersStatus> | null = null
   // Each add checks the list it writes over: one at a time.
   const exclusive = oneAtATime()
@@ -419,7 +463,7 @@ export function createViewerStore(
       // locked there, and asked again, since nothing here replaces it.
       return cipher.lockedLooksLikeForeign ? 'locked' : 'unreadable'
     }
-    return viewersIn(opened, file.version) ?? 'unreadable'
+    return keptIn(opened, file.version) ?? 'unreadable'
   }
 
   const load = (): Promise<ViewersStatus> => {
@@ -433,24 +477,24 @@ export function createViewerStore(
     return reading
   }
 
-  const held = (): ApprovedViewer[] | null =>
-    typeof found === 'object' ? found : found === 'nothing' ? [] : null
+  const held = (): Kept | null =>
+    typeof found === 'object' ? found : found === 'nothing' ? NOTHING : null
 
-  /** The list as it stands, once it can be changed; throws, in words, while it cannot. */
-  const changeable = async (): Promise<ApprovedViewer[]> => {
+  /** What is kept as it stands, once it can be changed; throws, in words, while it cannot. */
+  const changeable = async (): Promise<Kept> => {
     await load()
     const standing = status()
     if (standing !== 'ready') throw new Error(refusal(standing))
-    return held() ?? []
+    return held() ?? NOTHING
   }
 
   /** `after` sealed and written whole, then held: on any failure, nothing held changes. */
-  const write = async (after: ApprovedViewer[]): Promise<void> => {
+  const write = async (after: Kept): Promise<void> => {
     // Asked before sealing, so a key store out of reach is said in words.
     if (!cipher.available()) throw new Error(NOT_SEALED)
     let sealed: string
     try {
-      sealed = cipher.seal(JSON.stringify({ viewers: after }))
+      sealed = cipher.seal(JSON.stringify(after))
     } catch {
       throw new Error(NOT_SEALED)
     }
@@ -474,7 +518,7 @@ export function createViewerStore(
 
   const where = (confirmed: boolean) => (): ApprovedViewer[] | null =>
     held()
-      ?.filter((v) => v.confirmed === confirmed)
+      ?.viewers.filter((v) => v.confirmed === confirmed)
       .map(copyOf) ?? null
 
   return {
@@ -482,10 +526,25 @@ export function createViewerStore(
     status,
     list: where(true),
     pending: where(false),
+    removed: () => held()?.removed.slice() ?? null,
+    disagreed: {
+      at: () => held()?.disagreed ?? null,
+      note: () =>
+        exclusive(async () => {
+          const kept = await changeable()
+          if (kept.disagreed === null) await write({ ...kept, disagreed: now().toISOString() })
+        }),
+      clear: () =>
+        exclusive(async () => {
+          const kept = await changeable()
+          if (kept.disagreed !== null) await write({ ...kept, disagreed: null })
+        }),
+    },
 
     add: (approval, askFirst) =>
       exclusive(async () => {
-        const before = await changeable()
+        const kept = await changeable()
+        const before = kept.viewers
         const { personId, viewer, painNote } = approval
         if (!isPersonId(personId)) throw new Error('That is not a person whose check-ins can be shared.')
         if (!isKeys(viewer)) throw new Error("That is not a viewer's keys.")
@@ -502,6 +561,9 @@ export function createViewerStore(
         if (keys.has(viewer.key) || keys.has(viewer.receiveKey)) {
           return { ok: false, problem: 'keys-held' }
         }
+        // The signature that their sharing ended names the key, and their phone deletes on it
+        // whenever it is shown one, so a key is never approved twice (KV-317, KV-351).
+        if (kept.removed.includes(viewer.key)) throw new Error(REMOVED_BEFORE)
         // Told apart among this person's viewers, as people are among themselves (KV-18).
         const named = checkName(approval.name, before.filter((v) => v.personId === personId))
         if (!named.ok) return named
@@ -523,55 +585,58 @@ export function createViewerStore(
           confirmed: false,
           ending: null,
         }
-        await write([...before, added])
+        await write({ ...kept, viewers: [...before, added] })
         return { ok: true, viewer: copyOf(added) }
       }),
 
     confirm: (shareId) =>
       exclusive(async () => {
-        const before = await changeable()
+        const kept = await changeable()
+        const before = kept.viewers
         const at = before.findIndex((v) => v.shareId === shareId && !v.confirmed)
         const was = before[at]
         if (was === undefined) throw new Error('That viewer is not waiting to be confirmed here.')
         const made: ApprovedViewer = { ...was, confirmed: true }
-        await write(before.map((v, i) => (i === at ? made : v)))
+        await write({ ...kept, viewers: before.map((v, i) => (i === at ? made : v)) })
         return copyOf(made)
       }),
 
     drop: (shareId) =>
       exclusive(async () => {
-        const before = await changeable()
-        const was = before.find((v) => v.shareId === shareId)
+        const kept = await changeable()
+        const was = kept.viewers.find((v) => v.shareId === shareId)
         if (was === undefined) return
         // Ending a confirmed share is revocation: at the relay as well as here (#45).
         if (was.confirmed) throw new Error('That viewer is confirmed: ending their access is not done here.')
-        await write(before.filter((v) => v !== was))
+        await write({ ...kept, viewers: kept.viewers.filter((v) => v !== was) })
       }),
 
     end: (shareId) =>
       exclusive(async () => {
-        const before = await changeable()
+        const kept = await changeable()
+        const before = kept.viewers
         const at = before.findIndex((v) => v.shareId === shareId && v.confirmed)
         const was = before[at]
         if (was === undefined) throw new Error('That is not someone on the list of who has access.')
         if (was.ending !== null) return copyOf(was)
         const made: ApprovedViewer = { ...was, ending: now().toISOString() }
-        await write(before.map((v, i) => (i === at ? made : v)))
+        await write({ ...kept, viewers: before.map((v, i) => (i === at ? made : v)) })
         return copyOf(made)
       }),
 
     forget: (shareId) =>
       exclusive(async () => {
-        const before = await changeable()
-        const was = before.find((v) => v.shareId === shareId)
+        const kept = await changeable()
+        const was = kept.viewers.find((v) => v.shareId === shareId)
         if (was === undefined) return
         if (was.ending === null) throw new Error('That viewer is not being removed: the relay is asked first.')
-        await write(before.filter((v) => v !== was))
+        await write(without(kept, [was]))
       }),
 
     clear: () =>
       exclusive(async () => {
-        if ((await changeable()).length > 0) await write([])
+        const kept = await changeable()
+        if (kept.viewers.length > 0) await write(without(kept, kept.viewers))
       }),
   }
 }

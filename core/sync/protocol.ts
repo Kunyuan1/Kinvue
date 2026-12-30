@@ -82,6 +82,10 @@ export const ROUTES = {
    * `?ending=`, the device's signature over `endingBytes`, for the viewer's phone to check
    * (KV-317). In the query and not a body, which a proxy may drop from a DELETE. The share
    * ends without one too, or with one that does not hold, which is answered 422.
+   *
+   * POST by the check-in device, followed by the same: a viewer it approved is held here again
+   * (`PutBack`), once the relay was restored from a backup that did not know them, or that
+   * knew less of what they had acknowledged (KV-351).
    */
   viewers: '/v1/viewers/',
   /** POST by the check-in device, once, with the household's one-time token (KV-39). */
@@ -325,6 +329,15 @@ export interface Mailbox {
 /** POST /v1/ack: the viewer holds everything up to and including `through`. */
 export interface Ack {
   through: number
+}
+
+/**
+ * POST /v1/viewers/:viewer: the viewer's receiving key, and the last stream the relay told the
+ * check-in device they had acknowledged, or 0. The relay takes it as theirs only forward.
+ */
+export interface PutBack {
+  receiveKey: string
+  ackedThrough: number
 }
 
 /** One viewer, as GET /v1/deliveries gives them to the check-in device. */
@@ -636,6 +649,17 @@ export function checkJoin(value: unknown): string | null {
 export function checkPairingValue(value: unknown): string | null {
   if (!isObject(value)) return 'value: not an object'
   if (!isPairingValue(value.value)) return 'value: not 32 bytes in base64url'
+  return null
+}
+
+/** Why `value` is not a `PutBack`, or null when it is. */
+export function checkPutBack(value: unknown): string | null {
+  if (!isObject(value)) return 'viewer: not an object'
+  if (!isKey(value.receiveKey)) return 'receiveKey: not 32 bytes in base64url'
+  const { ackedThrough } = value
+  if (ackedThrough !== 0 && !isStream(ackedThrough)) {
+    return 'ackedThrough: not a whole number from 0'
+  }
   return null
 }
 

@@ -20,6 +20,7 @@ import {
   type OutboxStore,
   type Stream,
 } from './outbox'
+import { agreeing } from './relay-agrees'
 import { endedByCard, type RelayAnswer, type RelayClient } from './relay-client'
 
 /**
@@ -30,9 +31,12 @@ import { endedByCard, type RelayAnswer, type RelayClient } from './relay-client'
  *
  * - **The relay is the authority on what was acknowledged** (KV-39): each pass reads
  *   `GET /v1/deliveries` first, and the outbox lets go of what it says each viewer holds.
- *   A relay that says less than it said before (restored from an older backup, T21), or
- *   more than was ever given, is not posted to for that viewer: the first could never be
- *   delivered contiguously again, the second is not this device's stream. Each is said.
+ *   A relay that says less than it said before, or does not hold a viewer, was restored from
+ *   an older backup (T21): it is told again first (`relay-agrees.ts`, KV-351), and is not
+ *   posted to for a viewer it still says it of. One that says more than was ever given is not
+ *   posted to for them either: that is not this device's stream. Each is said.
+ * - **Asked with nothing to post too**, while anyone has or had access, so someone removed is
+ *   not left with it until the next check-in. Not tried again for that alone.
  * - **Each viewer's entries are posted apart**, so a viewer the relay no longer holds, or
  *   whose mailbox is full, stops only their own (T21). A post is all taken or none.
  * - **Sealed once, posted as the same bytes** (`outbox.ts`): the seal is kept before the
@@ -60,7 +64,7 @@ export interface SendSteps {
    * the relay last said a recovery card ended every share, when nothing new is given.
    */
   fill?(ended: boolean): Promise<unknown>
-  viewers: Pick<ViewerStore, 'load' | 'list'>
+  viewers: Pick<ViewerStore, 'load' | 'list' | 'removed' | 'disagreed'>
   outbox: OutboxStore
   /**
    * The relay to post to; `later` while what it needs is there but cannot be read just now
@@ -195,13 +199,16 @@ export async function sendOnce(steps: SendSteps, ended = false): Promise<Sent> {
   const standing = await steps.outbox.load()
   if (standing !== 'ready') return { kind: 'skipped', why: 'outbox', later: notYet(standing) }
   const sentTo = list.filter((v) => v.confirmed && v.ending === null)
+  const removed = steps.viewers.removed() ?? []
   const streamOf = (v: ApprovedViewer): Stream | undefined =>
     steps.outbox.streams()?.find((s) => s.shareId === v.shareId && s.viewer === v.viewer.key)
   const toSend = sentTo.flatMap((v) => {
     const stream = streamOf(v)
     return stream !== undefined && stream.entries.length > 0 ? [{ v, before: stream }] : []
   })
-  if (toSend.length === 0 && !(ended && sentTo.length > 0)) return { kind: 'idle' }
+  /** Nothing waits, so the relay is asked only whether it agrees who has access. */
+  const only = toSend.length === 0 && !(ended && sentTo.length > 0)
+  if (only && sentTo.length === 0 && removed.length === 0) return { kind: 'idle' }
 
   const client = await steps.relay()
   if (client === null || client === 'later') return { kind: 'skipped', why: 'relay', later: client === 'later' }
@@ -209,13 +216,23 @@ export async function sendOnce(steps: SendSteps, ended = false): Promise<Sent> {
   if (sealer === null || sealer === 'later') return { kind: 'skipped', why: 'keys', later: sealer === 'later' }
 
   const answer = await client.deliveries()
-  if (answer === null) return { kind: 'unreachable' }
+  // For that alone it is not tried again and again: the relay may be gone for good.
+  if (answer === null) return { kind: only ? 'idle' : 'unreachable' }
   if (endedByCard(answer)) return { kind: 'ended', shareIds: sentTo.map((v) => v.shareId) }
-  const standings = standingsIn(answer)
-  if (standings === null) {
+  const read = standingsIn(answer)
+  if (read === null) {
     steps.failed(new Error(`The relay's answer about deliveries was not read (status ${String(answer.status)}).`))
-    return { kind: 'unreachable' }
+    return { kind: only ? 'idle' : 'unreachable' }
   }
+  const standings = await agreeing({
+    client,
+    viewers: steps.viewers,
+    sentTo,
+    removed,
+    standings: read,
+    had: (v) => streamOf(v)?.acknowledged ?? 0,
+    failed: (err) => steps.failed(err),
+  })
 
   let posted = 0
   const stuck: { shareId: string; why: StuckWhy }[] = []

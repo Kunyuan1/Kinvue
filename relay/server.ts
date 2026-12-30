@@ -29,6 +29,7 @@ import {
   checkJoin,
   checkPairingValue,
   checkPostEnvelopes,
+  checkPutBack,
   ENDED,
   HEADERS,
   isBodyHash,
@@ -53,6 +54,7 @@ import {
   type Joined,
   type Mailbox,
   type PostEnvelopes,
+  type PutBack,
   type Reveal,
   type Posted,
 } from '@kinvue/core/sync/protocol'
@@ -997,6 +999,19 @@ export function createRelayServer({
       if (result === 'not-device') throw await noLongerDevice(key)
       if (result === 'not-used') throw new Refusal(409, REFUSED.cardNotUsed)
       if (result === 'changed') throw new Refusal(409, REFUSED.cardOther)
+      send(res, 204)
+      return
+    }
+    if (path.startsWith(ROUTES.viewers) && req.method === 'POST') {
+      only(role, 'device')
+      const viewer = path.slice(ROUTES.viewers.length)
+      if (!isKey(viewer)) throw new Refusal(400, 'not a key')
+      const value = parseJson(body)
+      const problem = checkPutBack(value)
+      if (problem !== null) throw new Refusal(400, problem)
+      const { receiveKey, ackedThrough } = value as PutBack
+      const result = await store.putBack({ key: viewer, receiveKey }, ackedThrough, at).catch(notLetIn)
+      if (result === 'key-in-use') throw new Refusal(409, REFUSED.keyInUse)
       send(res, 204)
       return
     }

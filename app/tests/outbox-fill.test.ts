@@ -392,6 +392,8 @@ describe('tellingOnChange: the outbox hears of every change to who is sent to', 
     end: vi.fn(() => Promise.resolve(viewer(1))),
     forget: vi.fn(() => Promise.reject(new Error('not being removed'))),
     clear: vi.fn(() => Promise.resolve()),
+    removed: vi.fn(() => []),
+    disagreed: { at: () => null, note: vi.fn(() => Promise.resolve()), clear: vi.fn(() => Promise.resolve()) },
   })
 
   it('after a confirmation or a removal, once made, and not for a change refused', async () => {
@@ -412,7 +414,7 @@ describe('tellingOnChange: the outbox hears of every change to who is sent to', 
     // they get, or not. A method added later — a pain-note toggle, say — is in neither list,
     // and fails here until someone decides whether the outbox must hear of it.
     const CHANGES = ['confirm', 'end', 'forget', 'clear']
-    const NOT = ['load', 'status', 'list', 'pending', 'add', 'drop']
+    const NOT = ['load', 'status', 'list', 'pending', 'add', 'drop', 'removed', 'disagreed']
     const dir = await mkdtemp(join(tmpdir(), 'kinvue-outbox-fill-'))
     dirs.push(dir)
     const real = createViewerStore(join(dir, 'viewers.json'), ours, { isPerson: () => Promise.resolve(true) })

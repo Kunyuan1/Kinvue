@@ -186,8 +186,8 @@ describe('keeping a viewer', () => {
     expect(text).not.toContain(PERSON)
     const file = JSON.parse(text) as { version: unknown; sealed: string }
     expect(Object.keys(file).sort()).toEqual(['sealed', 'version'])
-    expect(file.version).toBe(3)
-    expect(JSON.parse(cipher('ours').open(file.sealed))).toEqual({ viewers: store.list() })
+    expect(file.version).toBe(4)
+    expect(JSON.parse(cipher('ours').open(file.sealed))).toEqual({ viewers: store.list(), removed: [], disagreed: null })
   })
 
   it('reads the same list back after a restart, oldest first', async () => {
@@ -377,9 +377,74 @@ describe('removing a viewer: kept as being removed until the relay has ended it 
     const again = createViewerStore(path, cipher('ours'), { isPerson })
     await again.load()
     expect(again.list()?.map((v) => v.name)).toEqual(['Ben'])
-    // Someone removed can be approved again (KV-31). That their phone comes with a new key is
-    // the relay's to hold it to (KV-317).
-    expect((await again.add(approval(), YES)).ok).toBe(true)
+    // Someone removed can be approved again (KV-31), by the same name. Their phone comes with new
+    // keys: its signature that sharing ended names the old one (KV-317, KV-351).
+    await expect(again.add(approval(), YES)).rejects.toThrow('come back with the same keys')
+    expect((await again.add(approval({ viewer: phone(3) }), YES)).ok).toBe(true)
+  })
+
+  it('remembers whoever was taken off it by key and nothing else, after a restart too (KV-351)', async () => {
+    const path = await listPath()
+    const store = createViewerStore(path, cipher('ours'), { isPerson, now: () => AT })
+    expect(store.removed()).toBeNull()
+    await store.load()
+    expect(store.removed()).toEqual([])
+    const ana = await admit(store, approval())
+    const ben = await admit(store, approval({ viewer: phone(2), name: 'Ben' }))
+    await admit(store, approval({ viewer: phone(3), name: 'Cleo' }))
+    await store.end(ana.shareId)
+    // Not while the relay has yet to end it: they are on the list, as being removed.
+    expect(store.removed()).toEqual([])
+    await store.forget(ana.shareId)
+    expect(store.removed()).toEqual([ana.viewer.key])
+    await store.clear()
+    const again = createViewerStore(path, cipher('ours'), { isPerson })
+    await again.load()
+    expect(again.removed()).toEqual([ana.viewer.key, ben.viewer.key, phone(3).key])
+    const sealed = (JSON.parse(await readFile(path, 'utf8')) as { sealed: string }).sealed
+    const text = Buffer.from(sealed, 'base64').toString()
+    expect(text).toContain(ana.viewer.key)
+    expect(text).not.toMatch(/Ana|Ben|Cleo/)
+    // One never confirmed was never let in, so there is nothing to end again.
+    const added = await again.add(approval({ viewer: phone(4), name: 'Dee' }), YES)
+    if (!added.ok) throw new Error('not added')
+    await again.drop(added.viewer.shareId)
+    expect(again.removed()).toHaveLength(3)
+  })
+
+  it('keeps when the relay was first found to disagree, until it is closed (KV-351)', async () => {
+    const path = await listPath()
+    let at = AT
+    const store = createViewerStore(path, cipher('ours'), { isPerson, now: () => at })
+    await store.load()
+    expect(store.disagreed.at()).toBeNull()
+    await store.disagreed.clear()
+    await expect(readFile(path, 'utf8')).rejects.toThrow('ENOENT')
+    await store.disagreed.note()
+    at = new Date(AT.getTime() + 86_400_000)
+    await store.disagreed.note()
+    await admit(store, approval())
+    const again = createViewerStore(path, cipher('ours'), { isPerson })
+    await again.load()
+    expect(again.disagreed.at()).toBe(AT.toISOString())
+    await again.disagreed.clear()
+    expect(again.disagreed.at()).toBeNull()
+    expect(again.list()).toHaveLength(1)
+  })
+
+  it.each<[string, object]>([
+    ['a key removed that is not one', { removed: ['ana'], disagreed: null }],
+    ['someone both on the list and off it', { removed: [kept().viewer.key], disagreed: null }],
+    ['nobody said to be removed', { disagreed: null }],
+    ['a time that is not one', { removed: [], disagreed: 'soon' }],
+  ])('refuses a version 4 list with %s, and keeps the file (KV-351)', async (_what, more) => {
+    const path = await listPath()
+    const text = sealedFile({ viewers: [kept()], ...more }, 4)
+    await writeFile(path, text)
+    const store = createViewerStore(path, cipher('ours'), { isPerson })
+    expect(await store.load()).toBe('unreadable')
+    expect(store.removed()).toBeNull()
+    expect(await readFile(path, 'utf8')).toBe(text)
   })
 
   it('clears the list, whoever is on it and however far, and only one that opens (KV-342)', async () => {
@@ -412,7 +477,7 @@ describe('removing a viewer: kept as being removed until the relay has ended it 
     expect(await readFile(path, 'utf8')).toBe('not json')
   })
 
-  it('reads a version 1 list with nobody being removed, and writes it as version 3 at its next change', async () => {
+  it('reads a version 1 list with nobody being removed, and writes it as version 4 at its next change', async () => {
     const path = await listPath()
     const old = { ...kept() } as Partial<ApprovedViewer>
     delete old.ending
@@ -422,7 +487,7 @@ describe('removing a viewer: kept as being removed until the relay has ended it 
     expect(store.list()).toEqual([kept()])
     await store.end(kept().shareId)
     const file = JSON.parse(await readFile(path, 'utf8')) as { version: unknown }
-    expect(file.version).toBe(3)
+    expect(file.version).toBe(4)
   })
 })
 
