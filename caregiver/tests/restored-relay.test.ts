@@ -504,13 +504,13 @@ describe('a relay restored by its own commands', () => {
     expect(await receive(ana)).toMatchObject({ kind: 'received' })
   })
 
-  it('from while one since called off was in use, with days left: nothing asked, and called off again', async () => {
+  it('from while one since called off was in use, with days left: said to be in use still, and called off again', async () => {
     const ana = await approved('Ana')
     const paper = await card()
     await paper.use()
     await run('backup')
     await callOff()
-    await restore()
+    await restore('--card-still-in-use')
     await pass()
     home.clock.at += CARD_WAIT_MS
     expect(await receive(ana)).toMatchObject({ kind: 'received' })

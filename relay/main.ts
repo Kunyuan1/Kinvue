@@ -1,6 +1,6 @@
 import { link, mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { uptime } from 'node:os'
-import { dirname, isAbsolute } from 'node:path'
+import { dirname, isAbsolute, join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { type Readable, Writable } from 'node:stream'
 import { BlockList, isIP } from 'node:net'
@@ -14,6 +14,7 @@ import {
   dated,
   makeBackup,
   makeBackupKey,
+  MARKER,
   openBackup,
   type RestoreChoices,
   writeRestored,
@@ -447,8 +448,9 @@ export async function startRelay(
 
 const USAGE = `Usage: node main.js start
          Runs the relay. In a checkout: npm run relay
-       node main.js backup-key
+       node main.js backup-key [--from-restore-key]
          Makes the key backups are encrypted with, and prints the half to keep elsewhere, once.
+         --from-restore-key asks for one there is, on a server that replaces another.
        node main.js backup
          Backs the relay's file up, running or not, and removes old backups.
        node main.js restore [--check] [--not-newest]
@@ -495,8 +497,9 @@ export async function runCommand(
   now: () => number = Date.now,
 ): Promise<number> {
   const choices = command === 'restore' ? restoreChoicesFrom(args) : null
+  const fromKept = command === 'backup-key' && args.length === 1 && args[0] === '--from-restore-key'
   const known = command === 'restore' ? choices !== null : command === 'backup' || command === 'backup-key'
-  if (!known || (choices === null && args.length > 0)) {
+  if (!known || (choices === null && args.length > 0 && !fromKept)) {
     tell(USAGE.trimEnd())
     return 2
   }
@@ -508,13 +511,23 @@ export async function runCommand(
     const backups = backupConfigFrom(env)
     if (typeof backups === 'string') return wrong(backups)
     if (command === 'backup-key') {
-      const key = await makeBackupKey(backups)
-      print(key)
-      tell(
-        'This is the restore key, and this is the only time it is shown. Keep it somewhere other ' +
-          'than this server, such as a password manager or on paper: without it no backup opens. ' +
-          `This server's half is in ${backups.keyFile}, and cannot open one.`,
-      )
+      const { restoreKey, sameDisk } = await makeBackupKey(backups, fromKept ? askKey : null)
+      if (restoreKey !== null) {
+        print(restoreKey)
+        tell(
+          'This is the restore key, and this is the only time it is shown. Keep it somewhere other ' +
+            'than this server, such as a password manager or on paper: without it no backup opens.',
+        )
+      }
+      tell(`This server's half is in ${backups.keyFile}, and cannot open a backup.`)
+      if (sameDisk) {
+        const marker = join(backups.dir, MARKER)
+        tell(
+          `Backups in ${backups.dir} go on the same disk as that file, and are lost with it unless ` +
+            'they are copied elsewhere. If that folder is meant to be on another disk, the disk is ' +
+            `not mounted: delete ${marker}, mount it, and make an empty file of that name there.`,
+        )
+      }
       return 0
     }
     const config = configFrom(env)

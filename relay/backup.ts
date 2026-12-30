@@ -8,7 +8,7 @@ import {
   hkdfSync,
   type KeyObject,
 } from 'node:crypto'
-import { readdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { cardEndsAt } from '@kinvue/core/sync/card'
 import { isKey, isObject } from '@kinvue/core/sync/protocol'
@@ -93,11 +93,11 @@ const markOf = (secret: Buffer): string =>
 export function newBackupKey(): { restoreKey: string; key: BackupKey } {
   const { privateKey } = generateKeyPairSync('x25519')
   const secret = privateKey.export({ type: 'pkcs8', format: 'der' }).subarray(PRIVATE_DER.length)
-  return {
-    restoreKey: RESTORE + text64(secret),
-    key: { to: rawPublic(privateKey), mark: markOf(secret) },
-  }
+  return { restoreKey: RESTORE + text64(secret), key: serverHalf(secret) }
 }
+
+/** What the server keeps of a restore key: always the same, so it can be made again from it. */
+const serverHalf = (secret: Buffer): BackupKey => ({ to: rawPublic(privateOf(secret)), mark: markOf(secret) })
 
 /** The AES key and nonce of one backup, and what is authenticated with it. No two share a key. */
 function keyFor(shared: Buffer, mark: string, head: Omit<Backup, 'sealed'>) {
@@ -134,12 +134,13 @@ function backupIn(text: string): Backup | null {
   return whole ? (parsed as unknown as Backup) : null
 }
 
-/** A restore key as typed or pasted, or null when it has not the shape of one. */
-export function restoreKeyOf(typed: string): Buffer | null {
+/** A restore key as typed or pasted. Throws for what has not the shape of one. */
+function restoreKeyOf(typed: string): Buffer {
   const text = typed.trim()
   const raw = text.startsWith(RESTORE) ? text.slice(RESTORE.length) : ''
   // `isKey`: 32 bytes in the one spelling base64url has for them.
-  return isKey(raw) ? bytes64(raw) : null
+  if (isKey(raw)) return bytes64(raw)
+  throw new BackupError(`That is not a restore key: it starts with ${RESTORE} and has 43 characters after it.`)
 }
 
 /** What `backup` holds, or null when `secret` does not open it. */
@@ -184,18 +185,37 @@ export function backupConfigFrom(env: Record<string, string | undefined>): Backu
 
 const codeOf = (err: unknown): string | undefined => (err as NodeJS.ErrnoException).code
 
+/** What `makeBackupKey` made. */
+export interface MadeKey {
+  /** The new restore key, for the only time, or null when it was made from one there was. */
+  restoreKey: string | null
+  /** Whether the backups go on the disk the server's half is on. */
+  sameDisk: boolean
+}
+
 /**
- * Makes the server's half at `keyFile`, and returns the restore key, for the only time. And puts
- * `MARKER` in the folder backups go in, while whoever runs this is there to see that it is the one.
+ * Makes the server's half at `keyFile`: of a new restore key or, on a server that takes the place
+ * of one that is gone, of the one `askKey` gives (second review of #360), so that a household has
+ * one to keep and not one more for each server. And puts `MARKER` in the folder backups go in,
+ * while whoever runs this is there to see that it is the one.
+ *
+ * Written at its own name and only where there is nothing (`wx`), not by `writeOnce`: two of these
+ * at once would share its temporary file, and one could print a key that is not the one kept.
  */
-export async function makeBackupKey({ dir, keyFile }: BackupConfig): Promise<string> {
-  if (await isThere(keyFile)) {
-    throw new BackupError(
+export async function makeBackupKey(
+  { dir, keyFile }: BackupConfig,
+  askKey: (() => Promise<string>) | null,
+): Promise<MadeKey> {
+  const there = (): BackupError =>
+    new BackupError(
       `There is a backup key at ${keyFile} already, and it was left as it is. To make another, ` +
         'move that file away first, and keep the restore key that goes with it: backups made ' +
         'until now open only with that one.',
     )
-  }
+  // Before the marker, which would say that this folder is the one, with its disk perhaps not mounted.
+  if (await isThere(keyFile)) throw there()
+  const { restoreKey, key } =
+    askKey === null ? newBackupKey() : { restoreKey: null, key: serverHalf(restoreKeyOf(await askKey())) }
   const noFolder = (folder: string) => (err: unknown) => {
     if (codeOf(err) !== 'ENOENT') throw err
     throw new BackupError(`There is no folder at ${folder}, so no key was made. Is its disk mounted?`)
@@ -205,10 +225,14 @@ export async function makeBackupKey({ dir, keyFile }: BackupConfig): Promise<str
     'Backups of the Kinvue relay go in this folder. While this file is not here none are made, in ' +
       'case the disk they go on is not mounted.\n',
   ).catch(noFolder(dir))
-  const { restoreKey, key } = newBackupKey()
   const text = `${JSON.stringify({ format: KEY_FORMAT, ...key })}\n`
-  await writeOnce(keyFile, text, RELAY_FILE_MODE).catch(noFolder(dirname(keyFile)))
-  return restoreKey
+  await writeFile(keyFile, text, { flag: 'wx', mode: RELAY_FILE_MODE, flush: true }).catch(async (err: unknown) => {
+    if (codeOf(err) === 'EEXIST') throw there()
+    // What a full disk left of it, which the next run would take for a key.
+    await rm(keyFile, { force: true }).catch(() => undefined)
+    return noFolder(dirname(keyFile))(err)
+  })
+  return { restoreKey, sameDisk: (await stat(dir)).dev === (await stat(keyFile)).dev }
 }
 
 async function backupKeyAt(keyFile: string): Promise<BackupKey> {
@@ -217,7 +241,7 @@ async function backupKeyAt(keyFile: string): Promise<BackupKey> {
     text = await readFile(keyFile, 'utf8')
   } catch (err) {
     if (codeOf(err) !== 'ENOENT') throw err
-    throw new BackupError(`There is no backup key at ${keyFile}. Make one first: node main.js backup-key`)
+    throw new BackupError(`There is no backup key at ${keyFile}. Make one first: node main.js backup-key, or with --from-restore-key if you have one from before.`)
   }
   let parsed: unknown = null
   try {
@@ -351,15 +375,6 @@ export interface RestoreChoices {
   card: 'called-off' | 'in-use' | null
 }
 
-/** How far ahead of this machine's clock a backup may be dated: two clocks that nearly agree. */
-const CLOCK_SKEW_MS = 60 * 60 * 1000
-
-/**
- * With this much of a card's 72 hours left, the check-in device is left to call it off again: it
- * does as it starts and at each check-in, and most days have one.
- */
-export const TIME_TO_CALL_OFF_MS = DAY_MS
-
 /** How long before `now`, in the largest unit that says something. */
 function ago(at: number, now: number): string {
   const past = now - at
@@ -385,9 +400,10 @@ export const dated = (at: number): string => new Date(at).toISOString().replace(
  * - **Never a recovery card's use without asking.** From a backup made while one was in use, the
  *   relay goes on to end every share, at its first look at the file once the 72 hours are over,
  *   before the check-in device can call it off again (KV-352). The relay cannot tell a card
- *   called off since from one that was not; whoever restores it can ask the household. With
- *   `TIME_TO_CALL_OFF_MS` left it is not asked, only said (review of #360): the device puts it
- *   right by itself, and a guess that it was called off would undo a use that was meant.
+ *   called off since from one that was not; whoever restores it can ask the household. Asked with
+ *   time left too (second review of #360): the device would call it off again by itself, but only
+ *   if it is opened in time, and nobody there knows of the restore. So that nobody has to guess,
+ *   the answer that is safe until then is given.
  * - **The key is asked for last** (review of #360): it is somewhere else, and is not to be fetched
  *   for something that could have been refused without it.
  */
@@ -407,9 +423,6 @@ export async function openBackup(
   }
   const candidates = await candidatesIn(dir, choices.file)
   const secret = restoreKeyOf(await askKey())
-  if (secret === null) {
-    throw new BackupError(`That is not a restore key: it starts with ${RESTORE} and has 43 characters after it.`)
-  }
   const { path, madeAt, text } = await theOneToRestore(candidates, choices.notNewest, secret, tell, now)
   tell(`${path} was made on ${dated(madeAt)}, ${ago(madeAt, now)}.`)
   const { viewers, enrolled, cardUsedAt } = relayFileSummary(text)
@@ -419,18 +432,25 @@ export async function openBackup(
   )
   if (cardUsedAt !== null) {
     const ends = cardEndsAt(cardUsedAt)
+    const over = ends <= now
     tell(
       `When it was made, a recovery card was in use, from ${dated(cardUsedAt)}. ` +
-        (ends <= now
+        (over
           ? 'Its 72 hours are over, so a relay started on this ends sharing for everyone.'
-          : `Sharing ends for everyone on ${dated(ends)}. If the card was called off since, opening ` +
-            'Kinvue at the check-in computer before then calls it off again.'),
+          : `A relay started on this ends sharing for everyone on ${dated(ends)}, even if the card ` +
+            'was called off since, unless Kinvue is opened at the check-in computer before then.'),
     )
-    if (choices.card === null && dataFile !== null && ends - now < TIME_TO_CALL_OFF_MS) {
+    // Only looked at: nothing to answer, and nothing to say was done.
+    if (dataFile === null) return text
+    if (choices.card === null) {
       throw new BackupError(
         'Nothing was restored. Ask at the check-in computer, or whoever has the card, whether it ' +
           'was called off since. If it was, add --card-was-called-off: sharing goes on. If it was ' +
-          'not, or that computer is gone, add --card-still-in-use: sharing ends as the card said.',
+          'not, or that computer is gone, add --card-still-in-use: sharing ends as the card said.' +
+          (over
+            ? ''
+            : ' If you cannot find out, add --card-still-in-use, and open Kinvue at that computer ' +
+              `before ${dated(ends)}: it calls the card off again if it was.`),
       )
     }
     if (choices.card === 'called-off') {
@@ -514,7 +534,10 @@ async function theOneToRestore(
   now: number,
 ): Promise<{ path: string; madeAt: number; text: string }> {
   const to = rawPublic(privateOf(secret))
-  const ahead = (madeAt: number): boolean => madeAt > now + CLOCK_SKEW_MS
+  // By no allowance, as `makeBackup` has none (second review of #360): with an hour's, a clock set
+  // back by less had the one from before it taken as the newest. Another machine a little behind
+  // stops only at a backup made minutes ago, and says to look at the clock.
+  const ahead = (madeAt: number): boolean => madeAt > now
   const AHEAD = "which this machine's clock says is still to come. One of the two clocks was wrong."
   const read = async (path: string): Promise<{ text: string } | { wrong: string }> => {
     const backup = backupIn(await readFile(path, 'utf8'))

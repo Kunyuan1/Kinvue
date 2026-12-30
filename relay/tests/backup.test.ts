@@ -1,4 +1,5 @@
 import { sign } from 'node:crypto'
+import { existsSync } from 'node:fs'
 import { mkdir, mkdtemp, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
@@ -6,7 +7,7 @@ import { PassThrough } from 'node:stream'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { CARD_WAIT_MS, cardBytes, cardEndingBytes, cardUseBytes, cardVoidBytes } from '@kinvue/core/sync/card'
 import { ROUTES } from '@kinvue/core/sync/protocol'
-import { KEEP_BACKUPS_MS, MARKER, newBackupKey, sealBackup, TIME_TO_CALL_OFF_MS } from '../backup'
+import { KEEP_BACKUPS_MS, MARKER, newBackupKey, sealBackup } from '../backup'
 import { keyFrom, restoreChoicesFrom, type Running, runCommand, startRelay } from '../main'
 import { createRelayStore } from '../store'
 import { call, type Identity, identity, receiveKey, sealed } from './helpers'
@@ -89,6 +90,70 @@ describe('the backup key', () => {
     for (const half of [to, mark]) {
       typed = `kinvue-restore-${half}`
       await expect(run('restore', '--check')).rejects.toThrow(/no backup there both opens/)
+    }
+  })
+
+  // Second review of #360: after each server lost there was one more to keep.
+  it('is made again on another server from the restore key, and backups go on under the one', async () => {
+    await enrolled()
+    const before = await backUp()
+    const kept = await readFile(env.KINVUE_RELAY_BACKUP_KEY!, 'utf8')
+    await rm(env.KINVUE_RELAY_BACKUP_KEY!)
+    const key = typed
+    typed = 'kinvue-restore-no'
+    await expect(run('backup-key', '--from-restore-key')).rejects.toThrow(/not a restore key/)
+    typed = key
+    expect(await run('backup-key', '--from-restore-key')).toBe(0)
+    expect(await readFile(env.KINVUE_RELAY_BACKUP_KEY!, 'utf8')).toBe(kept)
+    // Not shown again, on either stream: nothing was printed since the key and the backup.
+    expect(printed).toEqual([key, before])
+    expect(told.join('\n')).not.toContain(key)
+    clock += 1
+    await backUp()
+    await rm(data)
+    expect(await run('restore', '--not-newest', before)).toBe(0)
+    await rm(data)
+    expect(await run('restore')).toBe(0)
+    // And one there is not replaced, nor the key asked for.
+    asked = 0
+    await expect(run('backup-key', '--from-restore-key')).rejects.toThrow(/already/)
+    expect(asked).toBe(0)
+  })
+
+  // Second review of #360: they shared a temporary file, and one could print a key that was not kept.
+  it('made twice at once is made once, and the one printed is the one kept', async () => {
+    await enrolled()
+    for (let n = 0; n < 10; n++) {
+      await rm(env.KINVUE_RELAY_BACKUP_KEY!)
+      printed = []
+      const ends = await Promise.allSettled([run('backup-key'), run('backup-key'), run('backup-key')])
+      expect(ends.filter(({ status }) => status === 'fulfilled')).toHaveLength(1)
+      for (const end of ends) if (end.status === 'rejected') expect(String(end.reason)).toMatch(/already/)
+      expect(printed).toHaveLength(1)
+      typed = printed[0]!
+      clock += 1
+      await backUp()
+      expect(await run('restore', '--check')).toBe(0)
+    }
+  })
+
+  // Second review of #360: made with the disk not mounted, the marker is on the wrong one.
+  it('says when the backups go on the disk it is on itself, and what to do if they should not', async () => {
+    await rm(env.KINVUE_RELAY_BACKUP_KEY!)
+    expect(await run('backup-key')).toBe(0)
+    expect(told.at(-1)).toMatch(/same disk.*not mounted: delete .*kinvue-relay-backups\.txt/)
+  })
+
+  // Another file system, which a test on Windows has none of.
+  it.skipIf(!existsSync('/dev/shm'))('and not when they go on another', async () => {
+    const other = await mkdtemp('/dev/shm/kinvue-relay-backup-')
+    try {
+      await rm(env.KINVUE_RELAY_BACKUP_KEY!)
+      env.KINVUE_RELAY_BACKUP_DIR = other
+      expect(await run('backup-key')).toBe(0)
+      expect(told.join('\n')).not.toMatch(/same disk/)
+    } finally {
+      await rm(other, { recursive: true, force: true })
     }
   })
 
@@ -404,9 +469,27 @@ describe('restoring one', () => {
     await rm(data)
     await rm(right)
     await expect(run('restore', '--not-newest')).rejects.toThrow(/clock is wrong, set it/)
-    // Two clocks that nearly agree are no reason.
-    clock = Date.parse('2027-01-29T18:10:31.123Z')
+    clock = Date.parse('2027-01-29T19:10:31.122Z')
+    await expect(run('restore')).rejects.toThrow(/clock is wrong, set it/)
+    clock += 1
     expect(await run('restore')).toBe(0)
+  })
+
+  // Second review of #360: `backup` failed, and a restore took the one from before without a word.
+  it('stops as `backup` does where the clock was set back by minutes', async () => {
+    const { store } = await enrolled()
+    const before = await backUp()
+    clock -= 20 * 60_000
+    await store.enrolViewer(identity().key, receiveKey(), clock)
+    expect(await run('backup')).toBe(1)
+    const after = printed.at(-1)!
+    const newest = await readFile(data, 'utf8')
+    await rm(data)
+    clock += 60_000
+    await expect(run('restore')).rejects.toThrow(`${after}, from`)
+    expect(told.join('\n')).toContain(`${before} is dated`)
+    expect(await run('restore', '--not-newest')).toBe(0)
+    expect(await readFile(data, 'utf8')).toBe(newest)
   })
 
   it('refuses one whose date was changed, or that this server’s key did not make', async () => {
@@ -507,24 +590,27 @@ describe('one made while a recovery card was in use', () => {
     clock += after
   }
 
+  // Second review of #360: with a day left it was not asked, and nobody there knew to open Kinvue.
   it.each([
-    [CARD_WAIT_MS, /ends sharing for everyone/],
-    [CARD_WAIT_MS - TIME_TO_CALL_OFF_MS + 1, /Sharing ends for everyone on 2027-01-02 19:10 UTC\. If the card was called off/],
-  ])('is not restored until it is said whether the card was called off (%i ms on)', async (after, words) => {
+    [CARD_WAIT_MS, /are over, so a relay started on this ends sharing for everyone/, false],
+    [CARD_WAIT_MS - 1, /ends sharing for everyone on 2027-01-02 19:10 UTC, even if/, true],
+    [1, /ends sharing for everyone on 2027-01-02 19:10 UTC, even if/, true],
+  ])('is not restored until it is said whether the card was called off (%i ms on)', async (after, words, timeLeft) => {
     await inUse(after)
-    await expect(run('restore')).rejects.toThrow(/--card-was-called-off.*--card-still-in-use/)
+    const refused = await run('restore').catch((err: unknown) => String(err))
+    expect(refused).toMatch(/--card-was-called-off.*--card-still-in-use/)
+    // What to answer when nobody knows, while there is an answer that is safe.
+    if (timeLeft) expect(refused).toMatch(/cannot find out.*before 2027-01-02 19:10 UTC/)
+    else expect(refused).not.toMatch(/cannot find out/)
     expect(told.join('\n')).toMatch(words)
     expect(await readdir(dir)).not.toContain('relay.json')
-    // Looking at it asks nothing.
-    expect(await run('restore', '--check')).toBe(0)
-  })
-
-  // Review of #360: a question there invites a guess, and the check-in device can put it right.
-  it('is restored as it was with a day of its 72 hours left, and says until when', async () => {
-    await inUse(CARD_WAIT_MS - TIME_TO_CALL_OFF_MS)
-    expect(await run('restore')).toBe(0)
-    expect(told.join('\n')).toMatch(/2027-01-02 19:10 UTC\. If the card was called off since, opening Kinvue/)
-    expect(await createRelayStore(data).cardStanding(clock)).toMatchObject({ use: { at: expect.any(Number) } })
+    // Looking at it asks nothing, and says nothing was done, whatever is answered.
+    for (const answer of [[], ['--card-was-called-off']]) {
+      told = []
+      expect(await run('restore', '--check', ...answer)).toBe(0)
+      expect(told.join('\n')).not.toMatch(/Restored/)
+      expect(told.at(-1)).toMatch(/Nothing was restored/)
+    }
   })
 
   it('called off since: sharing goes on, and the card is there to be taken away', async () => {
@@ -601,7 +687,7 @@ describe('the restore key, typed at a terminal', () => {
 
 describe('the commands', () => {
   it('say how they are used when they are not', async () => {
-    for (const args of [[], ['stop'], ['backup', 'x'], ['backup-key', '--force'], ['restore', '--force'], ['restore', '-check'], ['restore', 'a', 'b']]) {
+    for (const args of [[], ['stop'], ['backup', 'x'], ['backup-key', '--force'], ['backup', '--from-restore-key'], ['restore', '--force'], ['restore', '-check'], ['restore', 'a', 'b']]) {
       told = []
       expect(await run(...args), args.join(' ')).toBe(2)
       expect(told.join('\n')).toMatch(/^Usage: node main\.js start/)
