@@ -210,15 +210,22 @@ export async function sendOnce(steps: SendSteps, ended = false, unfinished = fal
   const sentTo = list.filter((v) => v.confirmed && v.ending === null)
   const removed = steps.viewers.removed() ?? []
   const cards = steps.viewers.cards.now()
+  // What could not be written of them, tried again: known only here until it is (review of #354).
+  void steps.viewers.cards.settle().catch((err: unknown) => steps.failed(err))
   const streamOf = (v: ApprovedViewer): Stream | undefined =>
     steps.outbox.streams()?.find((s) => s.shareId === v.shareId && s.viewer === v.viewer.key)
   const toSend = sentTo.flatMap((v) => {
     const stream = streamOf(v)
     return stream !== undefined && stream.entries.length > 0 ? [{ v, before: stream }] : []
   })
+  /** One called off that the relay may not have heard of: asked until it has (review of #354). */
+  const unheard = cards?.void.some((v) => !v.told) === true
   /** Nothing waits, so the relay is asked only whether it agrees who has access. */
-  const only = toSend.length === 0 && !unfinished && !(ended && sentTo.length > 0)
-  if (only && sentTo.length === 0 && removed.length === 0) return { kind: 'idle' }
+  const only = toSend.length === 0 && !unfinished && !unheard && !(ended && sentTo.length > 0)
+  // A card is checked with nobody listed too (review of #354): a void one in use there lets nobody
+  // be paired, and then ends this computer's enrolment.
+  const anyCard = cards !== null && (cards.current !== null || cards.void.length > 0)
+  if (only && sentTo.length === 0 && removed.length === 0 && !anyCard) return { kind: 'idle' }
 
   const client = await steps.relay()
   if (client === null || client === 'later') return { kind: 'skipped', why: 'relay', later: client === 'later' }

@@ -150,6 +150,10 @@ export interface CardsKept {
   /**
    * Those good for nothing more: replaced, called off, or used up. `told` is whether the relay was
    * known to have heard: one it has again after that has forgotten it.
+   *
+   * Kept for good, with no limit (review of #354). The relay's own list of void cards has one, but
+   * the card in a backup can be older than any number of them, and one dropped here would be a
+   * card this device knows nothing of, and so left alone. Each is a key, and made by hand.
    */
   void: { key: string; told: boolean }[]
 }
@@ -234,10 +238,17 @@ export interface ViewerStore {
     note(card: Omit<RelayNote, 'at'>): Promise<void>
     clear(): Promise<void>
   }
-  /** What is kept of the recovery cards made here (KV-352), and what changes it. */
+  /**
+   * What is kept of the recovery cards made here (KV-352), and what changes it. A change is held
+   * at once, before it is written and whether or not it can be (review of #354): the relay has
+   * done it by then, and going by the card before would give a restored relay the wrong one back.
+   * One that could not be written rejects, and goes with the next write of the list.
+   */
   readonly cards: {
     /** Copies, or null while it cannot be told. */
     now(): CardsKept | null
+    /** Writes what could not be written before; nothing when nothing waits. */
+    settle(): Promise<void>
     /** One made for the relay at `address`, in the place of `replaces` and of any before it. */
     made(card: { key: string; address: string; replaces: string | null }): Promise<void>
     /** One good for nothing more, and whether the relay was `told`. */
@@ -585,14 +596,22 @@ export function createViewerStore(
     return reading
   }
 
-  const held = (): Kept | null =>
-    typeof found === 'object' ? found : found === 'nothing' ? NOTHING : null
+  /** What was done with a card and is not in the file yet, oldest first (review of #354). */
+  let owed: readonly ((kept: Kept) => Kept)[] = []
+  /** Those of them in what `changeable` last gave, and so in what is written from it. */
+  let carried: typeof owed = []
+
+  const held = (): Kept | null => {
+    const read = typeof found === 'object' ? found : found === 'nothing' ? NOTHING : null
+    return read === null ? null : owed.reduce((kept, change) => change(kept), read)
+  }
 
   /** What is kept as it stands, once it can be changed; throws, in words, while it cannot. */
   const changeable = async (): Promise<Kept> => {
     await load()
     const standing = status()
     if (standing !== 'ready') throw new Error(refusal(standing))
+    carried = owed
     return held() ?? NOTHING
   }
 
@@ -622,6 +641,21 @@ export function createViewerStore(
       throw err
     }
     found = after
+    // One made since, as behind an approval's dialog, waits for its own write.
+    owed = owed.filter((change) => !carried.includes(change))
+  }
+
+  /** Writes what is owed of the cards, unless a write before it did. */
+  const settle = (): Promise<void> =>
+    exclusive(async () => {
+      if (owed.length > 0) await write(await changeable())
+    })
+
+  /** A change to what is kept of the cards: held now, and written in its turn. */
+  const cardChange = async (change: (kept: Kept) => Kept): Promise<void> => {
+    const kept = held()
+    if (kept === null || change(kept) !== kept) owed = [...owed, change]
+    await settle()
   }
 
   const where = (confirmed: boolean) => (): ApprovedViewer[] | null =>
@@ -671,34 +705,36 @@ export function createViewerStore(
         const cards = held()?.cards
         return cards === undefined ? null : structuredClone(cards)
       },
+      settle,
       made: ({ key, address, replaces }) =>
-        exclusive(async () => {
-          const kept = await changeable()
+        cardChange((kept) => {
           const before = kept.cards.current?.key
           const gone = [replaces, before].filter((k): k is string => k != null && k !== key)
           const { disagreed } = kept
-          await write({
+          return {
             ...kept,
             cards: { ...voiding(kept.cards, gone, true), current: { key, address, usedAt: null } },
             // The one the note was about is gone, used or not.
             disagreed: disagreed === null ? null : { ...disagreed, card: 'works', useLost: false },
-          })
+          }
         }),
-      voided: (key, told) =>
-        exclusive(async () => {
-          const kept = await changeable()
-          const was = kept.cards.void.find((v) => v.key === key)
+      voided: async (key, told) => {
+        const was = held()?.cards.void.find((v) => v.key === key)
+        await cardChange((kept) => {
+          const now = kept.cards.void.find((v) => v.key === key)
           // Once told, it was told.
-          if (was !== undefined && (was.told || !told)) return
-          await write({ ...kept, cards: voiding(kept.cards, [key], told) })
-          if (was !== undefined) noted()
-        }),
+          return now !== undefined && (now.told || !told)
+            ? kept
+            : { ...kept, cards: voiding(kept.cards, [key], told) }
+        })
+        if (was?.told === false && told) noted()
+      },
       used: (key, at) =>
-        exclusive(async () => {
-          const kept = await changeable()
+        cardChange((kept) => {
           const { current } = kept.cards
-          if (current === null || current.key !== key || current.usedAt === at) return
-          await write({ ...kept, cards: { ...kept.cards, current: { ...current, usedAt: at } } })
+          return current === null || current.key !== key || current.usedAt === at
+            ? kept
+            : { ...kept, cards: { ...kept.cards, current: { ...current, usedAt: at } } }
         }),
     },
 

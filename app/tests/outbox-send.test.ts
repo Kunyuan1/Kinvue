@@ -1,4 +1,4 @@
-import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -15,7 +15,7 @@ import {
 } from '@kinvue/core/sync/protocol'
 import { DEVICE } from '@kinvue/core/sync/vectors'
 import type { TrustCipher } from '../main/cipher'
-import type { ApprovedViewer, Removed } from '../main/device-viewers'
+import type { ApprovedViewer, CardsKept, Removed } from '../main/device-viewers'
 import { type DeviceSealer, publicKeys, sealEnvelope } from '../main/envelope-seal'
 import { createOutboxStore, type OutboxStore } from '../main/outbox'
 import {
@@ -221,6 +221,7 @@ function listOf(
     // No card known: `card-agrees.test.ts` has what is done with one (KV-352).
     cards: {
       now: () => null,
+      settle: () => Promise.resolve(),
       made: () => Promise.resolve(),
       voided: () => Promise.resolve(),
       used: () => Promise.resolve(),
@@ -859,6 +860,68 @@ describe('a relay that has forgotten what it was told (KV-351)', () => {
     r.deliveries = 'ended'
     const viewers = listOf(() => [], [{ key: ana.viewer.key, ended: true }])
     expect(await sendOnce({ ...steps(await outbox(), [], client), viewers })).toEqual({ kind: 'idle' })
+  })
+
+  // Review of #354: a household with a card and nobody paired yet, or one who was only cancelled.
+  describe('the recovery card, with nobody listed and nothing to send (KV-352)', () => {
+    const CARD = Buffer.alloc(32, 9).toString('base64url')
+    const kept = (told: boolean | null): CardsKept =>
+      told === null
+        ? { current: { key: CARD, address: 'https://relay.example', usedAt: null }, void: [] }
+        : { current: null, void: [{ key: CARD, told }] }
+    const having = async (cards: CardsKept) => {
+      const { r, client } = relay()
+      const asked = { cards: 0, settled: 0 }
+      const list = listOf(() => [])
+      const s = {
+        ...steps(await outbox(), [], {
+          ...client,
+          card: () => {
+            asked.cards += 1
+            return Promise.resolve({ status: 200, body: { card: null, use: null, viewers: [] } })
+          },
+          setCard: () => Promise.resolve({ status: 204, body: null }),
+        }),
+        viewers: {
+          ...list,
+          cards: {
+            ...list.cards,
+            now: () => cards,
+            settle: () => {
+              asked.settled += 1
+              return Promise.reject(new Error('disk full'))
+            },
+          },
+        },
+      }
+      return { r, s, asked }
+    }
+
+    it('is checked, whether good, called off, or not known to have been heard', async () => {
+      for (const told of [null, true, false]) {
+        const { s, asked } = await having(kept(told))
+        expect(await sendOnce(s)).toMatchObject({ kind: 'sent', posted: 0 })
+        expect(asked.cards).toBe(1)
+      }
+      const { s, asked } = await having({ current: null, void: [] })
+      expect(await sendOnce(s)).toEqual({ kind: 'idle' })
+      expect(asked.cards).toBe(0)
+    })
+
+    it('is asked of a silent relay again only for one it may not have heard is void', async () => {
+      for (const [told, kind] of [[null, 'idle'], [true, 'idle'], [false, 'unreachable']] as const) {
+        const { r, s } = await having(kept(told))
+        r.deliveries = null
+        expect(await sendOnce(s)).toEqual({ kind })
+      }
+    })
+
+    it('has what could not be written of it tried again, which stops nothing', async () => {
+      const { s, asked } = await having(kept(true))
+      expect(await sendOnce(s)).toMatchObject({ kind: 'sent' })
+      expect(asked.settled).toBe(1)
+      await vi.waitFor(() => expect(s.failures).toEqual(['disk full']))
+    })
   })
 
   it('says of a phone put forward only what the relay still has after it (review of #353)', async () => {

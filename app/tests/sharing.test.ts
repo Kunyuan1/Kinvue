@@ -2098,6 +2098,7 @@ describe('the recovery card (KV-340)', () => {
           void: [{ key: CARD, told: true }],
         }),
       )
+      await t.viewers.cards.settle()
       expect(await readFile(t.paths.viewers, 'utf8')).not.toContain(t.window.shown[0]?.code)
     })
 
@@ -2114,7 +2115,8 @@ describe('the recovery card (KV-340)', () => {
       for (const [cancels, voids] of [
         [{ outcome: 'cancelled' }, [{ key: CARD, told: true }]],
         [{ outcome: 'unreachable' }, [{ key: CARD, told: false }]],
-        [{ outcome: 'not-used' }, []],
+        // Called off by an ask whose answer was lost, or by a pass while the dialog was open.
+        [{ outcome: 'not-used' }, [{ key: CARD, told: true }]],
         [{ outcome: 'changed' }, []],
         [{ outcome: 'unproven' }, []],
         [{ outcome: 'refused', status: 409 }, []],
@@ -2149,6 +2151,19 @@ describe('the recovery card (KV-340)', () => {
       expect(t.window.shown).toHaveLength(1)
     })
 
+    it('is not waited for as one is called off, and is known at once (review of #354)', async () => {
+      const t = await enrolled()
+      let say: ((no: false) => void) | null = null
+      const approval = { personId: PERSON, viewer: phone(1), name: 'Ana', painNote: false }
+      const adding = t.viewers.add(approval, () => new Promise<false>((resolve) => (say = resolve)))
+      await vi.waitFor(() => expect(say).not.toBeNull())
+      t.r.card = standing(CARD, USE)
+      expect(await t.sharing.cancelCard()).toMatchObject({ ok: true })
+      expect(cards(t)?.void).toEqual([{ key: CARD, told: true }])
+      say!(false)
+      await adding
+    })
+
     it('is used up before enrolling again, so the card that ended sharing is not given back', async () => {
       const t = await enrolled()
       await t.sharing.makeCard()
@@ -2163,6 +2178,18 @@ describe('the recovery card (KV-340)', () => {
       expect(cards(t)).toEqual({ current: null, void: [{ key, told: true }] })
     })
 
+    it('says nothing of how sharing ended with one card ever made', async () => {
+      const t = await enrolled()
+      const added = await t.viewers.add({ personId: PERSON, viewer: phone(1), name: 'Ana', painNote: false }, YES)
+      if (!added.ok) throw new Error('not added')
+      await t.viewers.confirm(added.viewer.shareId)
+      t.r.over = true
+      await t.sharing.status()
+      expect(await t.sharing.access()).not.toHaveProperty('noGoodCard')
+      await t.viewers.cards.made({ key: CARD, address: RELAY, replaces: null })
+      expect(await t.sharing.access()).not.toHaveProperty('noGoodCard')
+    })
+
     it('says that no card known here was good, once sharing is over, of someone still listed', async () => {
       const t = await enrolled()
       const approval = { personId: PERSON, viewer: phone(1), name: 'Ana', painNote: false }
@@ -2172,10 +2199,16 @@ describe('the recovery card (KV-340)', () => {
       await t.viewers.cards.made({ key: CARD, address: RELAY, replaces: keyOf(201) })
       t.r.over = true
       await t.sharing.status()
+      // A good one, and no use of it seen: it may have been, with this computer off (review of #354).
+      expect(await t.sharing.access()).toMatchObject({ over: true, noGoodCard: 'not-seen' })
       // The card in the person's hand: they, or whoever has it, used it.
+      await t.viewers.cards.used(CARD, USE.at)
       expect(await t.sharing.access()).not.toHaveProperty('noGoodCard')
+      // Called off here, and the relay may never have heard (review of #354).
+      await t.viewers.cards.voided(CARD, false)
+      expect(await t.sharing.access()).toMatchObject({ noGoodCard: 'unheard' })
       await t.viewers.cards.voided(CARD, true)
-      expect(await t.sharing.access()).toMatchObject({ over: true, noGoodCard: true })
+      expect(await t.sharing.access()).toMatchObject({ over: true, noGoodCard: 'heard' })
       await t.viewers.clear()
       expect(await t.sharing.access()).not.toHaveProperty('noGoodCard')
     })

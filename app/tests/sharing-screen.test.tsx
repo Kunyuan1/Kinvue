@@ -1308,16 +1308,23 @@ describe('once a recovery card has ended every share (KV-342)', () => {
     api.sharingAccess.mockResolvedValue(listed('Ana', 'Ben'))
   })
 
-  it('says when no card known here was good, and only then (KV-352)', async () => {
-    const SAID = /no recovery card was still good/
+  it('says what is known of the card when no good one was seen used, and only then (KV-352)', async () => {
+    const SAID = {
+      heard: /no recovery card was still good.*older backup/,
+      unheard: /was cancelled here, but the relay did not answer.*did not hear in time/,
+      'not-seen': /did not see the recovery card made last being used.*may have been.*Or the relay was restored/,
+    }
     shown()
     await settle()
-    expect(screen.queryByText(SAID)).toBeNull()
-    cleanup()
-    api.sharingAccess.mockResolvedValue({ ...listed('Ana'), noGoodCard: true } as AccessNow)
-    shown()
-    await settle()
-    screen.getByText(SAID)
+    for (const said of Object.values(SAID)) expect(screen.queryByText(said)).toBeNull()
+    for (const [noGoodCard, said] of Object.entries(SAID)) {
+      cleanup()
+      api.sharingAccess.mockResolvedValue({ ...listed('Ana'), noGoodCard } as AccessNow)
+      shown()
+      await settle()
+      screen.getByText(said)
+      if (noGoodCard === 'unheard') expect(screen.queryByText(/older backup/)).toBeNull()
+    }
   })
 
   it('says who had access, not has, and offers no enrolment until the list is cleared', async () => {

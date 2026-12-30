@@ -76,7 +76,7 @@ export interface OfferShown {
  * last said a recovery card ended every share (KV-342): who had access, then, until the list is
  * cleared. `disagreed`, when it is there, is what the relay was last found to have forgotten, and
  * was told again (KV-351): the note `disagreedWords` gives, until it is closed. `noGoodCard` is
- * that sharing is over and this computer knows of no card that was still good (KV-352).
+ * that sharing is over, and not by a use of a good card that this computer saw (KV-352).
  */
 export type AccessNow =
   | {
@@ -85,7 +85,7 @@ export type AccessNow =
       viewers: ViewerShown[]
       offers: OfferShown[]
       disagreed?: RelayNote
-      noGoodCard?: true
+      noGoodCard?: NoGoodCard
     }
   | { known: false; words: string }
 
@@ -138,13 +138,29 @@ export const DISAGREED_POINTER =
   'means is under Sharing check-ins, below.'
 
 /**
- * Said once sharing is over and this computer knows of no card that was still good (KV-352): it
- * was not someone using the card in the person's hand.
+ * What this computer knows of a card that ended sharing, when it saw no good one used (KV-352):
+ * there was none, and the relay had `heard` so; or it may be `unheard` that one was called off
+ * (review of #354); or one is good and this computer saw no use of it, with others void before it.
  */
-export const NO_GOOD_CARD =
-  'As far as this computer knows, no recovery card was still good. The relay was most likely ' +
-  'restored from an older backup, from before a card was called off, and ended sharing by that ' +
-  'one. Whoever runs the relay can look into it. To share again, everyone is paired again.'
+export type NoGoodCard = 'heard' | 'unheard' | 'not-seen'
+
+const PAIRED_AGAIN = 'To share again, everyone is paired again.'
+
+/** Said of it once sharing is over. Each says only what this computer can tell. */
+export const NO_GOOD_CARD: Record<NoGoodCard, string> = {
+  heard:
+    'As far as this computer knows, no recovery card was still good. The relay was most likely ' +
+    'restored from an older backup, from before a card was called off, and ended sharing by that ' +
+    `one. Whoever runs the relay can look into it. ${PAIRED_AGAIN}`,
+  unheard:
+    'A recovery card was cancelled here, but the relay did not answer. It most likely did not ' +
+    `hear in time, and ended sharing by that card. ${PAIRED_AGAIN}`,
+  'not-seen':
+    'This computer did not see the recovery card made last being used. It may have been, while ' +
+    'this computer was off or could not reach the relay. Or the relay was restored from an older ' +
+    'backup, and ended sharing by a card that was no longer good: whoever runs it can look into ' +
+    `that. ${PAIRED_AGAIN}`,
+}
 
 /** When one viewer's phone fetched check-ins, as the relay recorded it (KV-311). */
 export interface FetchedShown {

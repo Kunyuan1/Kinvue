@@ -295,6 +295,39 @@ describe('the recovery card, and a relay restored from a backup (KV-352)', () =>
     expect(failures).toEqual([])
   })
 
+  // Review of #354: with nobody paired the pass ended before the card, which let nobody in.
+  it('from while one since called off was in use, with nobody paired yet: somebody can be', async () => {
+    const paper = await card()
+    await paper.use()
+    const backup = await home.backUp()
+    await callOff()
+    await home.restore(backup)
+    await expect(approved('Ana')).rejects.toThrow()
+    await pass()
+    expect(await noteOf()).toEqual({ card: null, calledOff: true, useLost: false })
+    const ana = await approved('Ana')
+    home.clock.at += CARD_WAIT_MS
+    expect(await receive(ana)).toMatchObject({ kind: 'received' })
+    expect(failures).toEqual([])
+  })
+
+  // Review of #354: the cancel landed, its answer did not, and the relay was restored later.
+  it('from while one was in use whose cancel got no answer: said, once it was seen to have landed', async () => {
+    await approved('Ana')
+    const paper = await card()
+    await paper.use()
+    const backup = await home.backUp()
+    const standing = cardStandingOf(await home.client.card())!
+    expect(await home.client.cancelCard(standing)).toEqual({ outcome: 'cancelled' })
+    await list.cards.voided(standing.card!, false)
+    await pass()
+    await vi.waitFor(() => expect(list.cards.now()?.void).toEqual([{ key: standing.card, told: true }]))
+    expect(list.disagreed.now()).toBeNull()
+    await home.restore(backup)
+    await pass()
+    expect(await noteOf()).toEqual({ card: null, calledOff: true, useLost: false })
+  })
+
   it('from before it was used: said, and it can be used again', async () => {
     await approved('Ana')
     const paper = await card()

@@ -3223,8 +3223,15 @@ is put back: the relay lets nobody in while a card is in use.
 
 - **What is kept is public keys, never a code**, in `viewers.json` (version 5): the card made last,
   with the relay it was made for and when it was used, and every card made void here, with whether
-  the relay was known to have heard. It is written once the relay has taken the card, and neither
-  making nor showing one waits for it or fails by it.
+  the relay was known to have heard. It is held once the relay has answered, and neither making,
+  showing nor cancelling one waits for it to be written or fails by it. One that could not be
+  written is gone by all the same, and tried again with each pass and each write of the list
+  (review of #354): by the card before it, a restored relay would be given back the one thrown
+  away. Closed before any of those worked, the app knows only the card before.
+- **Void cards are kept with no limit** (review of #354). The relay keeps 100, but the card in a
+  backup can be older than any number of them, and one forgotten here would be left alone.
+- **It is checked with nobody listed too** (review of #354): a void card in use at the relay lets
+  nobody be paired, and once its 72 hours are over ends the device's enrolment.
 - **A card this device made void is taken away again**, in use or not: `DELETE /v1/card`, the
   device's alone, with its signature that the card is void, which each phone is then handed.
   Cancelling (`DELETE /v1/card/use`) is only for a card in use, which one replaced need not be.
@@ -3236,8 +3243,9 @@ is put back: the relay lets nobody in while a card is in use.
   before: it is one made before this was kept, or it may be the device's record that is older.
 - **A use the relay forgot is said, and not put back.** Only the card signs a use, so whoever has it
   uses it again. The device knows of one by the card's own signature, not by the relay's account.
-- **A cancel with no answer is asked for again** at once and then less often, with no note: the
-  relay may only never have heard.
+- **A cancel with no answer is asked for again** at once and then less often, the relay silent or
+  not, with no note: it may only never have heard. Once the relay is seen without that card it
+  counts as heard, so one a backup brings back later is said (review of #354).
 - **Said under Sharing, and pointed to at the top of the dashboard**, since the note is far down
   the page and is found with nobody looking: main tells an open page to read it.
 - **What it cannot stop: a backup from while a card since called off was in use, restored after
@@ -3246,9 +3254,12 @@ is put back: the relay lets nobody in while a card is in use.
   told that the card is void keeps its check-ins (KV-336); one never told deletes them. The
   relay cannot tell this from a card whose time came while it was off, which has to end sharing,
   so it is for #46's procedure: only the newest backup. The Sharing screen says that no card
-  known here was still good, and that this is most likely why.
+  known here was still good, and that this is most likely why. With a cancel the relay was never
+  known to have heard, it says that instead; and with a good card nobody was seen to use, that
+  it may have been used while this computer was off, or be this (review of #354).
 - **Nor does it know of a card made before this**, or made at another computer.
-- **Seen by the relay's owner:** one more request in a pass, once there has been a card.
+- **Seen by the relay's owner:** one more request in a pass, once there has been a card, and a
+  pass at the app's start with nobody listed.
 
 **The receiving half, with no screens (KV-315).** Built 2026-12-27, the first part of #42, as
 the workspace `caregiver/`. It is everything the phone does that a mistake in would lose a

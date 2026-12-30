@@ -541,8 +541,8 @@ function HadAccess({
   return (
     <div className="mt-4">
       <h3 className="font-semibold">Who had access</h3>
-      {access.noGoodCard === true && (
-        <p className="mt-2 text-(--color-elevated)">{NO_GOOD_CARD}</p>
+      {access.noGoodCard !== undefined && (
+        <p className="mt-2 text-(--color-elevated)">{NO_GOOD_CARD[access.noGoodCard]}</p>
       )}
       {access.viewers.length === 0 ? (
         <p className="mt-2 text-(--color-muted)">Nobody is on the list now.</p>

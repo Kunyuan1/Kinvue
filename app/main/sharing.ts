@@ -10,6 +10,7 @@ import type {
   FetchedNow,
   ForgetResult,
   KeptViewer,
+  NoGoodCard,
   OfferShown,
   PairingResult,
   PairingShown,
@@ -26,7 +27,13 @@ import {
   type PairingState,
   viewersAtRelay,
 } from './device-pairing'
-import { APPROVAL_PROBLEM, type ApprovedViewer, type ViewerStore, type ViewersStatus } from './device-viewers'
+import {
+  APPROVAL_PROBLEM,
+  type ApprovedViewer,
+  type CardsKept,
+  type ViewersStatus,
+  type ViewerStore,
+} from './device-viewers'
 import type { DeviceSigner } from './envelope-seal'
 import type { OpenedPlace } from './card-place'
 import { noteUse } from './card-agrees'
@@ -397,6 +404,13 @@ const CARD_CANCEL: Record<CancelledCard['outcome'], string> = {
     'The relay did not answer, so this may not be cancelled yet, and sharing may still end. Try ' +
     'again.',
   refused: 'The relay refused, so nothing was cancelled and sharing still ends.',
+}
+
+/** What can be said, with sharing over, of a card that was not good; null when one was seen used. */
+function noGoodCardOf({ current, void: gone }: CardsKept): NoGoodCard | null {
+  if (gone.length === 0) return null
+  if (current !== null) return current.usedAt === null ? 'not-seen' : null
+  return gone.some((v) => !v.told) ? 'unheard' : 'heard'
 }
 
 /** The relay's answer about the card, as the page is told it: never the card's key. */
@@ -824,7 +838,8 @@ export function createSharing(options: SharingOptions): Sharing {
 
   /**
    * What is kept of the cards, for a relay restored from a backup (KV-352). Never what a card made
-   * or cancelled waits on or fails by: without it, that relay is only not told which is good.
+   * or cancelled waits on or fails by: it is held at once, and one that could not be written is
+   * written later (review of #354).
    */
   const noted = (keeping: Promise<void>): void => {
     keeping.catch((err: unknown) => {
@@ -1021,13 +1036,12 @@ export function createSharing(options: SharingOptions): Sharing {
         const disagreed = viewers.disagreed.now()
         const cards = viewers.cards.now()
         // Of someone still listed: the list cleared, the card that ended them is void here too.
-        const noGoodCard =
-          sharingOver && list.length > 0 && cards?.current === null && cards.void.length > 0
+        const noGoodCard = sharingOver && list.length > 0 && cards !== null ? noGoodCardOf(cards) : null
         return {
           known: true,
           over: sharingOver,
           ...(disagreed === null ? {} : { disagreed }),
-          ...(noGoodCard ? { noGoodCard } : {}),
+          ...(noGoodCard === null ? {} : { noGoodCard }),
           viewers: list.map(({ shareId: id, personId, name, painNote, approvedAt, ending }) => ({
             shareId: id,
             personId,
@@ -1332,11 +1346,12 @@ export function createSharing(options: SharingOptions): Sharing {
           const came = await client.cancelCard(standing)
           cardTurned()
           // Not known to have been heard, it is what the person asked for all the same: the
-          // outbox's next pass asks again (`card-agrees.ts`).
-          if (standing.card !== null && (came.outcome === 'cancelled' || came.outcome === 'unreachable')) {
-            await viewers.cards.voided(standing.card, came.outcome === 'cancelled').catch((err: unknown) => {
-              console.error('That the recovery card is void could not be written here.', err)
-            })
+          // outbox's next pass asks again (`card-agrees.ts`). In use no longer, it is void too: the
+          // card's own signature showed that it was, or nothing would have been sent (review of
+          // #354).
+          const heard = came.outcome === 'cancelled' || came.outcome === 'not-used'
+          if (standing.card !== null && (heard || came.outcome === 'unreachable')) {
+            noted(viewers.cards.voided(standing.card, heard))
           }
           const ended = came.outcome === 'refused' && came.status === 410
           // `not-used` is the relay's word too: cancelled by an ask whose answer was lost.

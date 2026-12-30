@@ -1050,7 +1050,7 @@ them checkable:
   way, without pairing again.
 
   It does the same for the recovery card, below, and for that keeps the public key of the card
-  made last and of each one before it, never a code (KV-352). The card on paper goes on
+  made last and of each one before it, for good, never a code (KV-352). The card on paper goes on
   working, and one that was replaced or cancelled does not start again. If the card had been
   used and the relay has forgotten that, the note under Sharing says so. One case it cannot
   stop: a backup from while a card was in use, restored after its 72 hours, ends sharing even if

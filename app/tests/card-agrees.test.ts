@@ -54,6 +54,7 @@ function stand(kept: CardsKept | null, card: string | null, use: CardStanding['u
   const viewers = {
     cards: {
       now: () => s.kept,
+      settle: () => Promise.resolve(),
       made: () => Promise.reject(new Error('none is made here')),
       voided: (k: string, told: boolean) => {
         s.wrote.push(`void ${k} ${String(told)}`)
@@ -113,6 +114,23 @@ describe('telling the relay again which recovery card is good (KV-352)', () => {
     expect(s.wrote).toEqual([`void ${OLD} true`])
   })
 
+  // Review of #354: left as unheard, one a backup brought back later was dropped with nothing said.
+  it('takes one the relay does not have for one it has heard of, with nothing more asked', async () => {
+    for (const card of [null, OTHER]) {
+      const { s, run } = stand(old(false), card)
+      expect(await run()).toMatchObject({ forgot: false, calledOff: false })
+      expect(s.asked).toEqual(['card'])
+      expect(s.wrote).toEqual([`void ${OLD} true`])
+    }
+    const known = stand(old(true), null)
+    await known.run()
+    expect(known.s.wrote).toEqual([])
+    const silent = stand(old(false), null)
+    silent.s.standing = null
+    await silent.run()
+    expect(silent.s.wrote).toEqual([])
+  })
+
   it('never touches a card it knows nothing of, in use or not', async () => {
     for (const kept of [good(), old()]) {
       for (const use of [null, USE]) {
@@ -163,6 +181,19 @@ describe('telling the relay again which recovery card is good (KV-352)', () => {
     s.standing = { status: 410, body: { error: REFUSED.retired } }
     expect(await run()).toEqual({ ...SAID, card: null })
     expect(s.asked).toEqual(['card'])
+  })
+
+  it('forgot nothing when the 72 hours run out as it is told (review of #354)', async () => {
+    const ended: RelayAnswer = { status: 410, body: { error: REFUSED.retired } }
+    const dropping = stand(old(true, good().current), OLD, USE)
+    dropping.s.drops = ended
+    const giving = stand(good(), null)
+    giving.s.sets = ended
+    for (const { s, run } of [dropping, giving]) {
+      expect(await run()).toEqual({ ...SAID, card: null })
+      expect(s.asked).toHaveLength(2)
+      expect(s.failures).toEqual([])
+    }
   })
 
   it('acts on nothing made or called off here meanwhile', async () => {

@@ -72,6 +72,11 @@ export async function agreeCard(steps: {
   /** Whether `answer` says that it was done; otherwise told, and asked again if it may yet be. */
   const done = (answer: RelayAnswer | null, asked: string): boolean => {
     if (answer?.status === 204) return true
+    // The 72 hours ran out since it was asked: it forgot nothing (review of #354).
+    if (endedByCard(answer)) {
+      said.card = null
+      return false
+    }
     // Made or called off here meanwhile, which is why the relay would not: nothing went wrong.
     if (!sameCard(before, viewers.cards.now())) return false
     const how = answer === null ? 'did not answer' : `answered ${String(answer.status)}`
@@ -86,6 +91,11 @@ export async function agreeCard(steps: {
     const standing = cardStandingOf(answer)
     if (standing === null) return { ...said, unfinished: answer === null || answer.status >= 500 }
     let { card, use } = standing
+
+    // It holds none of these, so it is as if it had heard: one it has again later, it forgot.
+    for (const { key, told } of before.void) {
+      if (!told && key !== card) void viewers.cards.voided(key, true).catch(failed)
+    }
 
     const old = before.void.find((v) => v.key === card)
     if (old !== undefined) {

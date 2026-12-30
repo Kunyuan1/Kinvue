@@ -529,6 +529,65 @@ describe('removing a viewer: kept as being removed until the relay has ended it 
       expect((await again(path)).cards.now()?.current).toMatchObject({ key: TWO, usedAt: 8 })
     })
 
+    // Review of #354: a restored relay was given the card before, and the one on paper stopped.
+    it('goes by a card made or called off that could not be written, and writes it later', async () => {
+      const path = await listPath()
+      const os = cipher('ours')
+      const store = createViewerStore(path, os, { isPerson })
+      await store.load()
+      await store.cards.made({ key: ONE, address, replaces: null })
+      const seal = vi.spyOn(os, 'seal').mockImplementation(() => {
+        throw new Error('no key store')
+      })
+      await expect(store.cards.made({ key: TWO, address, replaces: ONE })).rejects.toThrow()
+      await expect(store.cards.voided(TWO, false)).rejects.toThrow()
+      await expect(store.cards.made({ key: THREE, address, replaces: null })).rejects.toThrow()
+      await expect(store.cards.settle()).rejects.toThrow()
+      const now = {
+        current: { key: THREE, address, usedAt: null },
+        void: [{ key: ONE, told: true }, { key: TWO, told: false }],
+      }
+      expect(store.cards.now()).toEqual(now)
+      expect((await again(path)).cards.now()?.current?.key).toBe(ONE)
+      seal.mockRestore()
+      await store.cards.settle()
+      expect(store.cards.now()).toEqual(now)
+      expect((await again(path)).cards.now()).toEqual(now)
+    })
+
+    it('writes nothing when what it is told is what it keeps', async () => {
+      const os = cipher('ours')
+      const store = createViewerStore(await listPath(), os, { isPerson })
+      await store.load()
+      await store.cards.voided(ONE, true)
+      await store.cards.voided(TWO, false)
+      await store.cards.made({ key: THREE, address, replaces: null })
+      const seal = vi.spyOn(os, 'seal')
+      await store.cards.settle()
+      for (const told of [true, false]) await store.cards.voided(ONE, told)
+      await store.cards.voided(TWO, false)
+      await store.cards.used(THREE, null)
+      expect(seal).not.toHaveBeenCalled()
+    })
+
+    it('holds one made behind an approval at once, and the approval does not write over it', async () => {
+      const path = await listPath()
+      const store = await made(path, ONE)
+      let say: ((consent: Consent) => void) | null = null
+      const adding = store.add(
+        { personId: PERSON, viewer: phone(1), name: 'Ana', painNote: false },
+        () => new Promise<Consent>((resolve) => (say = resolve)),
+      )
+      await vi.waitFor(() => expect(say).not.toBeNull())
+      const making = store.cards.made({ key: TWO, address, replaces: ONE })
+      expect(store.cards.now()?.current?.key).toBe(TWO)
+      say!({ from: null })
+      await Promise.all([adding, making])
+      const kept = await again(path)
+      expect(kept.cards.now()).toEqual({ current: { key: TWO, address, usedAt: null }, void: [{ key: ONE, told: true }] })
+      expect(kept.pending()).toHaveLength(1)
+    })
+
     it('has the card void once sharing is cleared after one ended it, with nobody listed too', async () => {
       const path = await listPath()
       const store = await made(path, ONE)
