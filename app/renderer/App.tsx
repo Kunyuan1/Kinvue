@@ -29,6 +29,7 @@ import SetupScreen, { setupNeeded } from './components/SetupScreen'
 import KeySettings from './components/KeySettings'
 import AccessReview from './components/AccessReview'
 import { CardUsed, useRecoveryCard } from './components/RecoveryCard'
+import RelayHealth from './components/RelayHealth'
 import RelayNoted from './components/RelayNoted'
 import SharingSettings from './components/SharingSettings'
 import NameField from './components/NameField'
@@ -1259,6 +1260,10 @@ function Dashboard(): React.JSX.Element {
         className="mb-6"
       >
         <RelayNoted changes={accessChanges} />
+      </SectionBoundary>
+
+      <SectionBoundary fallback="Whether the relay is well could not be shown here." className="mb-6">
+        <RelayHealth />
       </SectionBoundary>
 
       {/* KV-313. Shown to the person whose check-in this was, so never over someone else's. */}

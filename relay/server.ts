@@ -30,6 +30,7 @@ import {
   checkPairingValue,
   checkPostEnvelopes,
   checkPutBack,
+  type Deliveries,
   ENDED,
   HEADERS,
   isBodyHash,
@@ -43,6 +44,7 @@ import {
   REQUEST_TIMEOUT_MS,
   REFUSED,
   REQUEST_WINDOW_MS,
+  type RelayTrouble,
   ROUTES,
   STANDING,
   type StandingSent,
@@ -60,6 +62,7 @@ import {
 } from '@kinvue/core/sync/protocol'
 import { hashOf, signedBy } from './keys'
 import { CardInUseError, RelayFullError, type RelayStore, type Role } from './store'
+import { troublesFrom } from './troubles'
 
 /**
  * The household's relay, as HTTP (KV-39). Its routes, each for one role but one:
@@ -177,6 +180,11 @@ export interface RelayOptions {
    * standard error, in `main`. Nowhere, unless given. See `wordsOf` and `safely`.
    */
   tell?: (line: string) => void
+  /**
+   * When this relay's file was last backed up, or null for never (KV-361): from `relay/main.ts`,
+   * which knows where the file is. Not given, nothing is said of backups.
+   */
+  backedUpAt?: () => Promise<number | null>
   /** How long a request may take to send its headers: `HEADERS_TIMEOUT_MS`, unless given. */
   headersTimeoutMs?: number
   /**
@@ -587,19 +595,26 @@ export function expireEvery(
   every: number,
   now: () => number,
   tell: (line: string) => void = () => {},
+  /**
+   * Told since when it has failed, from the second failure in a row, since one may be a moment's;
+   * and null once a run works (KV-361).
+   */
+  failingSince: (since: number | null) => void = () => {},
 ): () => void {
   // Guarded here, not left to the caller: this is exported, and a `tell` that threw in
   // either handler below would be an unhandled rejection (review of #253).
   const say = safely(tell)
-  let failing = false
+  let failing: number | null = null
   const timer = setInterval(() => {
     store.expire(now()).then(
       () => {
-        if (failing) say(() => 'Retention ran again: what is past its time has been dropped.')
-        failing = false
+        if (failing !== null) say(() => 'Retention ran again: what is past its time has been dropped.')
+        failing = null
+        failingSince(null)
       },
       (err: unknown) => {
-        failing = true
+        if (failing === null) failing = now()
+        else failingSince(failing)
         say(
           () =>
             `Retention could not run, so envelopes and fetch times past their time are still ` +
@@ -617,12 +632,45 @@ export function createRelayServer({
   now = Date.now,
   log = () => {},
   tell = () => {},
+  backedUpAt,
   headersTimeoutMs = HEADERS_TIMEOUT_MS,
   tls,
   trustedProxy,
 }: RelayOptions): Server {
   const fresh = nonceLedger()
   const attempts = attemptLedger()
+  let retentionSince: number | null = null
+  /** What could not be looked into, and has been told: each once, until it can be again. */
+  const unknown = new Set<string>()
+  /** What `ask` finds, or `otherwise` when it fails. */
+  const found = async <T, U>(what: string, ask: () => Promise<T>, otherwise: U): Promise<T | U> => {
+    try {
+      const value = await ask()
+      unknown.delete(what)
+      return value
+    } catch (err) {
+      if (!unknown.has(what)) safely(tell)(() => `${what} could not be found out: ${wordsOf(err)}.`)
+      unknown.add(what)
+      return otherwise
+    }
+  }
+  /**
+   * What is wrong here, for the check-in device (KV-361). Never throws. Each is looked into on its
+   * own, so that one that cannot be is told to whoever runs the relay, and hides none of the others
+   * (review of #362).
+   */
+  const troublesAt = async (at: number): Promise<RelayTrouble[]> => {
+    const savingSince = await found('Whether the relay can write its file', () => store.savingSince(at), null)
+    const backups =
+      backedUpAt === undefined
+        ? null
+        : await found(
+            'When the relay was last backed up',
+            async () => ({ backupAt: await backedUpAt(), firstViewerAt: await store.firstViewerAt() }),
+            null,
+          )
+    return troublesFrom({ savingSince, retentionSince, ...(backups ?? { backupAt: null, firstViewerAt: null }) }, at)
+  }
   const fromProxy = trustedProxy === undefined ? null : isFrom(trustedProxy)
   /**
    * The trusted proxy forwarded no address the relay can read (review of #271): told
@@ -913,7 +961,12 @@ export function createRelayServer({
     }
     if (path === ROUTES.deliveries && req.method === 'GET') {
       only(role, 'device')
-      send(res, 200, await store.deliveries(at))
+      const troubles = await troublesAt(at)
+      const deliveries: Deliveries = {
+        ...(await store.deliveries(at)),
+        ...(troubles.length === 0 ? {} : { troubles }),
+      }
+      send(res, 200, deliveries)
       return
     }
     if (path === ROUTES.pairings && req.method === 'POST') {
@@ -1122,7 +1175,7 @@ export function createRelayServer({
       socket.destroy()
     })
   }
-  const stopExpiring = expireEvery(store, EXPIRE_EVERY_MS, now, tell)
+  const stopExpiring = expireEvery(store, EXPIRE_EVERY_MS, now, tell, (since) => (retentionSince = since))
   server.on('close', stopExpiring)
   server.on('connection', (socket) => opened.set(socket, now()))
   /**

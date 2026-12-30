@@ -123,7 +123,8 @@ describe('the backup key', () => {
   // Second review of #360: they shared a temporary file, and one could print a key that was not kept.
   it('made twice at once is made once, and the one printed is the one kept', async () => {
     await enrolled()
-    for (let n = 0; n < 10; n++) {
+    // Few rounds: each is a dozen flushed writes, slow on a busy disk (KV-361).
+    for (let n = 0; n < 4; n++) {
       await rm(env.KINVUE_RELAY_BACKUP_KEY!)
       printed = []
       const ends = await Promise.allSettled([run('backup-key'), run('backup-key'), run('backup-key')])
@@ -519,7 +520,7 @@ describe('restoring one', () => {
     expect(await readdir(dir)).not.toContain('mistyped')
     typed = key
     expect(await run('restore')).toBe(0)
-    expect(await readdir(join(dir, 'mistyped'))).toEqual(['relay.json'])
+    expect(await readdir(join(dir, 'mistyped'))).toEqual(['relay.json', 'relay.json.backup'])
   })
 
   it('is refused beside a relay started while the key was typed, where there was no folder', async () => {

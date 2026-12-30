@@ -22,6 +22,8 @@ import {
 import { createRelayServer, plainAddress } from './server'
 import { keepToOwnUser } from '@kinvue/core/session/replace'
 import { createRelayStore, DeviceEnrolledError, RELAY_FILE_MODE } from './store'
+import { relayStatus } from './status'
+import { backedUpAt, noteBackup } from './troubles'
 
 /**
  * Running the household's relay (KV-39): `npm run relay`, configured from the
@@ -44,7 +46,10 @@ import { createRelayStore, DeviceEnrolledError, RELAY_FILE_MODE } from './store'
  * - **Its log is one JSON line a request** on standard output — method, route, status,
  *   time; never a key, a body or an address (`relay/server.ts`).
  * - **Backups are commands of their own** (KV-359, `backup.ts`): `backup` beside a running
- *   relay, whose file it only reads, and `restore` never beside one, since it takes the lock.
+ *   relay, whose file it only reads and beside which it notes when (KV-361), and `restore` never
+ *   beside one, since it takes the lock.
+ * - **`status` is one too** (KV-361, `status.ts`): it looks at the relay from beside it. What is
+ *   wrong is also told to the check-in device (`troubles.ts`), where the household will see it.
  * - **Its own failures are told on standard error** (KV-225), under the same rule: a
  *   request it could not carry out, and a retention run that failed. A pipe closed behind
  *   either stream does not stop it (`writerTo`).
@@ -280,6 +285,23 @@ async function lock(dataFile: string, now: () => number): Promise<() => Promise<
   }
 }
 
+/**
+ * Whether a relay holds `dataFile` now, for `status`, which takes no lock; or why that cannot be
+ * told. As `lock` has it, one that does not say who holds it is not nobody's (review of #362).
+ */
+async function isHeld(dataFile: string, now: number): Promise<boolean | string> {
+  const path = `${dataFile}.lock`
+  let text: string
+  try {
+    text = await readFile(path, 'utf8')
+  } catch (err) {
+    const { code, message } = err as NodeJS.ErrnoException
+    return code === 'ENOENT' ? false : `${path} cannot be read, ${message}.`
+  }
+  const held = holderIn(text)
+  return held === null ? `${path} does not say which relay holds it.` : !stale(held, now)
+}
+
 const running = (pid: number): boolean => {
   try {
     process.kill(pid, 0)
@@ -342,6 +364,12 @@ export interface Output {
 
 const WILDCARDS = new Set(['0.0.0.0', '::'])
 
+/** Where this machine reaches a relay listening on `host` (`Running.url`). */
+function urlOf(host: string, port: number, https: boolean): string {
+  const reachable = WILDCARDS.has(host) ? '127.0.0.1' : host
+  return `${https ? 'https' : 'http'}://${isIP(reachable) === 6 ? `[${reachable}]` : reachable}:${port}`
+}
+
 /** How long `close` waits for requests in flight before cutting them off. */
 export const CLOSE_GRACE_MS = 10 * 1000
 
@@ -381,6 +409,7 @@ export async function startRelay(
       log: (entry) => out.log(JSON.stringify(entry)),
       // A request the relay failed, and a retention run that did (KV-225).
       tell: out.tell,
+      backedUpAt: () => backedUpAt(config.dataFile),
     })
     await new Promise<void>((resolve, reject) => {
       server.once('error', reject)
@@ -395,13 +424,9 @@ export async function startRelay(
     server.on('error', (err) => out.tell(`The relay could not take a connection: ${err.message}`))
 
     const { port } = server.address() as AddressInfo
-    const scheme = tls === undefined ? 'http' : 'https'
-    const wildcard = WILDCARDS.has(config.host)
-    const reachable = wildcard ? '127.0.0.1' : config.host
-    const host = isIP(reachable) === 6 ? `[${reachable}]` : reachable
-    const url = `${scheme}://${host}:${port}`
+    const url = urlOf(config.host, port, tls !== undefined)
     out.tell(
-      wildcard
+      WILDCARDS.has(config.host)
         ? `The relay is listening on every address, port ${port} (from this machine, ${url}).`
         : `The relay is listening at ${url}.`,
     )
@@ -453,6 +478,9 @@ const USAGE = `Usage: node main.js start
          --from-restore-key asks for one there is, on a server that replaces another.
        node main.js backup
          Backs the relay's file up, running or not, and removes old backups.
+       node main.js status
+         Says whether the relay is running and answers, can write its file, and is backed up.
+         Exits with 1 if anything is wrong. Run it with what the relay is started with set.
        node main.js restore [--check] [--not-newest]
                             [--card-was-called-off | --card-still-in-use] [file]
          Restores the newest backup, or the one named, and asks for the restore key.
@@ -489,7 +517,7 @@ export interface Console {
   askKey: () => Promise<string>
 }
 
-/** `backup-key`, `backup` or `restore`, with its exit code. Throws what it could not do, in words. */
+/** `status`, `backup-key`, `backup` or `restore`, with its exit code. Throws what it could not do, in words. */
 export async function runCommand(
   [command, ...args]: string[],
   env: Record<string, string | undefined>,
@@ -498,7 +526,8 @@ export async function runCommand(
 ): Promise<number> {
   const choices = command === 'restore' ? restoreChoicesFrom(args) : null
   const fromKept = command === 'backup-key' && args.length === 1 && args[0] === '--from-restore-key'
-  const known = command === 'restore' ? choices !== null : command === 'backup' || command === 'backup-key'
+  const known =
+    command === 'restore' ? choices !== null : ['status', 'backup', 'backup-key'].includes(command ?? '')
   if (!known || (choices === null && args.length > 0 && !fromKept)) {
     tell(USAGE.trimEnd())
     return 2
@@ -506,6 +535,14 @@ export async function runCommand(
   const wrong = (problem: string): number => {
     tell(problem)
     return 1
+  }
+  if (command === 'status') {
+    const config = configFrom(env)
+    if (typeof config === 'string') return wrong(config)
+    const { dataFile, host, port, tls } = config
+    const looked = await relayStatus(dataFile, await isHeld(dataFile, now()), urlOf(host, port, tls !== null), now())
+    for (const { ok, line } of looked) print(`${ok ? 'ok     ' : 'WRONG  '}${line}`)
+    return looked.every(({ ok }) => ok) ? 0 : 1
   }
   if (choices === null) {
     const backups = backupConfigFrom(env)
@@ -532,10 +569,21 @@ export async function runCommand(
     }
     const config = configFrom(env)
     if (typeof config === 'string') return wrong(config)
-    const { path, removed, ahead } = await makeBackup(config.dataFile, backups, now())
+    const at = now()
+    const { path, removed, ahead } = await makeBackup(config.dataFile, backups, at)
     print(path)
+    let noted = true
+    try {
+      await noteBackup(config.dataFile, at)
+    } catch (err) {
+      noted = false
+      tell(
+        "The backup was made, but that it was could not be kept beside the relay's file, so the " +
+          `check-in computer will be told that backups stopped: ${err instanceof Error ? err.message : String(err)}`,
+      )
+    }
     if (removed > 0) tell(`Removed ${String(removed)} older than a week.`)
-    if (ahead === null) return 0
+    if (ahead === null) return noted ? 0 : 1
     // An error, so that whatever hears of the timer's failures hears of this: `restore` would stop.
     return wrong(
       `The backup was made, but ${ahead.path} is dated later than it, ${dated(ahead.madeAt)}. Check ` +
@@ -560,12 +608,12 @@ export async function runCommand(
   const holding = (): Promise<() => Promise<void>> => lock(config.dataFile, now)
   let unlock = (await stat(folder).catch(() => null)) === null ? null : await holding()
   try {
-    const text = await openBackup(config.dataFile, dir, choices, askKey, tell, now())
+    const opened = await openBackup(config.dataFile, dir, choices, askKey, tell, now())
     if (unlock === null) {
       await mkdir(folder, { recursive: true })
       unlock = await holding()
     }
-    await writeRestored(config.dataFile, text, tell)
+    await writeRestored(config.dataFile, opened, tell)
   } finally {
     await unlock?.()
   }

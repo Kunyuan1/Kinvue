@@ -331,6 +331,15 @@ export interface RelayStore {
    * would keep what retention promises to drop.
    */
   expire(at: number): Promise<void>
+  /**
+   * Since when this file could not be written, or null when it can be (KV-361). After a write that
+   * failed, what is held is written again here to see: the next change could be a day away. Once a
+   * minute at most, however often it is asked: the whole file, to a disk that is failing (review
+   * of #362).
+   */
+  savingSince(at: number): Promise<number | null>
+  /** When the first of the viewers here now was enrolled, or null with none. */
+  firstViewerAt(): Promise<number | null>
   /** The check-in device's keys, written directly: what `redeem` does, for tests. */
   enrolDevice(key: string, receiveKey: string, at: number): Promise<void>
   /** A viewer, written directly: what `confirm` does, for tests. */
@@ -1005,9 +1014,16 @@ function pruned(state: RelayState, at: number): boolean {
 /** What a change does with its edited copy. */
 type Then = 'write' | 'keep' | 'refuse'
 
+/** How long after a write that failed `savingSince` tries another. */
+export const TRY_AGAIN_MS = 60 * 1000
+
 export function createRelayStore(path: string): RelayStore {
   let state: Promise<RelayState> | null = null
   let queue: Promise<unknown> = Promise.resolve()
+  /** When the first write failed of those since one worked, or null (KV-361). */
+  let unsaved: number | null = null
+  /** When the last write was tried. */
+  let triedAt = 0
 
   const current = (): Promise<RelayState> => (state ??= load(path))
 
@@ -1026,9 +1042,16 @@ export function createRelayStore(path: string): RelayStore {
    * Flushed to the disk before the rename, and the removing done there too
    * (`replaceFile`, KV-223).
    */
-  const write = async (next: RelayState): Promise<void> => {
-    await mkdir(dirname(path), { recursive: true })
-    await replaceFile(path, JSON.stringify(next, null, 2), RELAY_FILE_MODE)
+  const write = async (next: RelayState, at: number): Promise<void> => {
+    triedAt = at
+    try {
+      await mkdir(dirname(path), { recursive: true })
+      await replaceFile(path, JSON.stringify(next, null, 2), RELAY_FILE_MODE)
+    } catch (err) {
+      unsaved ??= at
+      throw err
+    }
+    unsaved = null
     state = Promise.resolve(next)
   }
 
@@ -1065,12 +1088,12 @@ export function createRelayStore(path: string): RelayStore {
         // An edit that throws refuses too, and the expiry is still written (second review
         // of #218): `issueToken` throws once a device is enrolled, and is the call likeliest
         // to find an expired token in the same turn.
-        if (expired) await write(kept)
+        if (expired) await write(kept, at)
         throw err
       }
       const { result, then } = outcome
-      if (then === 'write') await write(draft)
-      else if (expired) await write(kept)
+      if (then === 'write') await write(draft, at)
+      else if (expired) await write(kept, at)
       return result
     })
 
@@ -1222,6 +1245,19 @@ export function createRelayStore(path: string): RelayStore {
       }),
 
     expire: (at) => change(at, () => ({ result: undefined, then: 'keep' })),
+
+    savingSince: (at) =>
+      serial(async () => {
+        // Either way from now, so that a clock set back does not put the next one off.
+        const due = unsaved !== null && Math.abs(at - triedAt) >= TRY_AGAIN_MS
+        if (due) await write(await current(), at).catch(() => undefined)
+        return unsaved
+      }),
+    firstViewerAt: () =>
+      view(({ viewers }) => {
+        const times = Object.values(viewers).map((v) => v.enrolledAt)
+        return times.length === 0 ? null : Math.min(...times)
+      }),
 
     enrolDevice: (key, receiveKey, at) =>
       change(at, (draft) => {

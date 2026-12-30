@@ -359,6 +359,41 @@ export interface ViewerStanding {
 /** GET /v1/deliveries: each viewer's deliveries, and where their stream stands. */
 export interface Deliveries {
   viewers: ViewerStanding[]
+  /** What is wrong at the relay (KV-361). Absent when nothing is, and from a relay before this. */
+  troubles?: RelayTrouble[]
+}
+
+/**
+ * Something wrong at the relay that whoever runs it has to put right (KV-361), told to the
+ * check-in device and to nobody else. Times are the relay's, in milliseconds. A device leaves out
+ * a kind it does not know.
+ */
+export type RelayTrouble =
+  /** No backup for days: `last` is when the newest was made, or null for none on that machine. */
+  | { kind: 'backup'; last: number | null }
+  /** Its file cannot be written, so it takes nothing new. */
+  | { kind: 'saving'; since: number }
+  /** What is past its time is still kept. */
+  | { kind: 'retention'; since: number }
+
+/** A time in milliseconds that a date can be made of. */
+export const isTime = (at: unknown): at is number =>
+  typeof at === 'number' && !Number.isNaN(new Date(at).getTime())
+
+/**
+ * `value` as the troubles it holds, each on its own: one out of shape, or not known, is left out,
+ * and so is another of a kind that is there.
+ */
+export function troublesIn(value: unknown): RelayTrouble[] {
+  if (!Array.isArray(value)) return []
+  const troubles = (value as unknown[]).flatMap((t): RelayTrouble[] => {
+    if (!isObject(t)) return []
+    const { kind, last, since } = t
+    if (kind === 'backup' && (last === null || isTime(last))) return [{ kind, last }]
+    if ((kind === 'saving' || kind === 'retention') && isTime(since)) return [{ kind, since }]
+    return []
+  })
+  return troubles.filter((t, i) => troubles.findIndex((other) => other.kind === t.kind) === i)
 }
 
 /**

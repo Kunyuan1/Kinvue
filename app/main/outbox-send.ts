@@ -7,6 +7,8 @@ import {
   MAX_ENVELOPES_PER_POST,
   MAX_POST_BYTES_AT_MIN_UPLINK,
   MINUTE_MS,
+  REFUSED,
+  troublesIn,
 } from '@kinvue/core/sync/protocol'
 import type { CheckInDelivery, DeletedThere, DeliveryState, OnPhones, StuckWhy } from '../shared/sharing'
 import type { ApprovedViewer, ViewerStore, ViewersStatus } from './device-viewers'
@@ -22,7 +24,8 @@ import {
 } from './outbox'
 import { anyCard } from './card-agrees'
 import { agreeing } from './relay-agrees'
-import { endedByCard, enrolledBy, type RelayAnswer, type RelayClient } from './relay-client'
+import type { RelayHealth } from './relay-health'
+import { endedByCard, enrolledBy, errorOf, type RelayAnswer, type RelayClient } from './relay-client'
 
 /**
  * Sending the outbox (KV-304, #41's second half): each viewer's entries sealed to them and
@@ -37,7 +40,8 @@ import { endedByCard, enrolledBy, type RelayAnswer, type RelayClient } from './r
  *   posted to for a viewer it still says it of. One that says more than was ever given is not
  *   posted to for them either: that is not this device's stream. Each is said.
  * - **Asked with nothing to post too**, while anyone has or had access, so someone removed is
- *   not left with it until the next check-in. Not tried again for that alone.
+ *   not left with it until the next check-in. Tried again for that alone only now and then,
+ *   while somebody is sent to, to learn whether the relay is still there (KV-361).
  * - **Each viewer's entries are posted apart**, so a viewer the relay no longer holds, or
  *   whose mailbox is full, stops only their own (T21). A post is all taken or none.
  * - **Sealed once, posted as the same bytes** (`outbox.ts`): the seal is kept before the
@@ -66,6 +70,8 @@ export interface SendSteps {
    */
   fill?(ended: boolean): Promise<unknown>
   viewers: Pick<ViewerStore, 'load' | 'list' | 'removed' | 'disagreed' | 'endedAtRelay' | 'cards'>
+  /** Told whether the relay answered each pass, and what it said was wrong there (KV-361). */
+  health?: Pick<RelayHealth, 'heard' | 'silent' | 'clock' | 'unused'>
   outbox: OutboxStore
   /**
    * The relay to post to; `later` while what it needs is there but cannot be read just now
@@ -81,22 +87,26 @@ export interface SendSteps {
 
 /** What one pass came to. */
 export type Sent =
-  /** Nothing waits to be posted or acknowledged. */
-  | { kind: 'idle' }
+  /**
+   * Nothing waits to be posted or acknowledged. `silent` when the relay did not answer, with
+   * somebody to send to the next time (KV-361).
+   */
+  | { kind: 'idle'; silent?: true }
   /**
    * Not tried: who is sent to, the outbox, the relay or the keys could not be had. `later`
    * when they are there but could not be read just now, so the pass is tried again soon
    * rather than waiting for the next check-in (review of #305).
    */
   | { kind: 'skipped'; why: 'list' | 'outbox' | 'relay' | 'keys'; later: boolean }
-  /** The relay did not answer, or not as a relay does. */
-  | { kind: 'unreachable' }
+  /** The relay did not answer, or not as a relay does; `since`, when `health` knows. */
+  | { kind: 'unreachable'; since?: number }
   /**
    * The relay answered. `posted` envelopes went in; `waiting`, entries are not yet
    * acknowledged; `stuck`, the viewers the relay would not be posted to this pass, and why
    * (review of #305). A viewer this device failed to seal for is said, not listed.
    * `unfinished` when it was told again who has access and may not have done it
-   * (`relay-agrees.ts`; review of #353).
+   * (`relay-agrees.ts`; review of #353). `troubled` when it said something is wrong there:
+   * `slow` when that is only its backups, which are made once a day.
    */
   | {
       kind: 'sent'
@@ -104,6 +114,7 @@ export type Sent =
       waiting: number
       stuck: { shareId: string; why: StuckWhy }[]
       unfinished?: true
+      troubled?: 'soon' | 'slow'
     }
   /** The relay says a recovery card ended every share (KV-342): it takes nothing, for any of `shareIds`. */
   | { kind: 'ended'; shareIds: string[] }
@@ -209,6 +220,7 @@ export async function sendOnce(steps: SendSteps, ended = false, unfinished = fal
   const standing = await steps.outbox.load()
   if (standing !== 'ready') return { kind: 'skipped', why: 'outbox', later: notYet(standing) }
   const sentTo = list.filter((v) => v.confirmed && v.ending === null)
+  if (sentTo.length === 0) await steps.health?.unused()
   const removed = steps.viewers.removed() ?? []
   const cards = steps.viewers.cards.now()
   const streamOf = (v: ApprovedViewer): Stream | undefined =>
@@ -240,16 +252,31 @@ export async function sendOnce(steps: SendSteps, ended = false, unfinished = fal
    * is not tried again and again: it may be gone for good.
    */
   const only = nothing && !unheard
-  if (answer === null) return { kind: only ? 'idle' : 'unreachable' }
+  const unanswered = async (clock = false): Promise<Sent> => {
+    let since: number | undefined
+    if (sentTo.length > 0) {
+      if (clock) await steps.health?.clock()
+      else since = await steps.health?.silent()
+    }
+    if (!only) return { kind: 'unreachable', ...(since === undefined ? {} : { since }) }
+    return sentTo.length > 0 ? { kind: 'idle', silent: true } : { kind: 'idle' }
+  }
+  if (answer === null) return unanswered()
   // With nobody sent to, nothing goes unsent for a card that ended every share (review of #353),
   // nor before this computer is enrolled at a new relay (second review of #354).
   if (sentTo.length === 0 && enrolledBy(answer) === false) return { kind: 'idle' }
-  if (endedByCard(answer)) return { kind: 'ended', shareIds: sentTo.map((v) => v.shareId) }
+  if (endedByCard(answer)) {
+    await steps.health?.unused()
+    return { kind: 'ended', shareIds: sentTo.map((v) => v.shareId) }
+  }
   const read = standingsIn(answer)
   if (read === null) {
     steps.failed(new Error(`The relay's answer about deliveries was not read (status ${String(answer.status)}).`))
-    return { kind: only ? 'idle' : 'unreachable' }
+    // Not silence: it is there, and says what is wrong (review of #362).
+    return unanswered(answer.status === 401 && errorOf(answer.body) === REFUSED.clock)
   }
+  const troubles = sentTo.length === 0 || !isObject(answer.body) ? [] : troublesIn(answer.body.troubles)
+  await steps.health?.heard(troubles)
   const agreed = await agreeing({
     client,
     viewers: steps.viewers,
@@ -338,7 +365,14 @@ export async function sendOnce(steps: SendSteps, ended = false, unfinished = fal
     }
   }
   const waiting = sentTo.reduce((n, v) => n + (streamOf(v)?.entries.length ?? 0), 0)
-  return { kind: 'sent', posted, waiting, stuck, ...(agreed.unfinished ? { unfinished: true } : {}) }
+  return {
+    kind: 'sent',
+    posted,
+    waiting,
+    stuck,
+    ...(agreed.unfinished ? { unfinished: true } : {}),
+    ...(troubles.length > 0 ? { troubled: troubles.every((t) => t.kind === 'backup') ? 'slow' : 'soon' } : {}),
+  }
 }
 
 /** The first wait after the relay did not answer; each one after it is twice the last. */
@@ -347,6 +381,13 @@ export const RETRY_FIRST_MS = 30 * 1000
 export const RETRY_MOST_MS = 15 * MINUTE_MS
 /** How often the relay is asked what was acknowledged while anything waits to be. */
 export const ASK_AGAIN_MS = 5 * MINUTE_MS
+/**
+ * How often it is asked with nothing waiting, while it could not write or delete something (KV-361),
+ * so that the dashboard stops saying so in the hour after it is put right.
+ */
+export const ASK_TROUBLED_MS = 60 * MINUTE_MS
+/** And while that is only its backups: more often would learn nothing (T4; review of #362). */
+export const ASK_BACKUP_MS = 24 * 60 * MINUTE_MS
 
 /** Where sending stands, for the dashboard: when it last tried, and since when it has not reached the relay. */
 export interface SendingNow {
@@ -373,7 +414,9 @@ const later: Later = (ms, run) => {
  * first and then sending it as one step; and the next one set
  * by how the last went: soon and then less often while the relay does not answer, every few
  * minutes while anything waits to be acknowledged, and not at all while nothing does — a
- * check-in, a restore or a change to who is sent to asks again (`send`).
+ * check-in, a restore or a change to who is sent to asks again (`send`). But for a relay that did
+ * not answer, or said something is wrong there, which is asked again to learn when it is not
+ * (KV-361).
  *
  * Nor once the relay says a recovery card ended every share (review of #343): it takes nothing
  * however often it is asked, so it is asked only as those ask, and what is new is kept out of
@@ -422,7 +465,9 @@ export function createOutboxSender(
     const at = steps.now()
     state.lastAt = at
     if (sent === null || sent.kind === 'unreachable' || (sent.kind === 'skipped' && sent.later)) {
-      if (sent?.kind === 'unreachable') state.unreachableSince ??= at
+      // As the note at the top of the dashboard counts it, across restarts, so that the two never
+      // give two dates (review of #362).
+      if (sent?.kind === 'unreachable') state.unreachableSince = sent.since ?? state.unreachableSince ?? at
       schedule(backoff)
       backoff = Math.min(backoff * 2, RETRY_MOST_MS)
       return
@@ -445,6 +490,10 @@ export function createOutboxSender(
     const waits = sent.kind === 'sent' && sent.waiting > 0
     if (unfinished) schedule(waits ? Math.min(soon, ASK_AGAIN_MS) : soon)
     else if (waits) schedule(ASK_AGAIN_MS)
+    else if (sent.kind === 'idle' && sent.silent === true) schedule(RETRY_MOST_MS)
+    else if (sent.kind === 'sent' && sent.troubled !== undefined) {
+      schedule(sent.troubled === 'slow' ? ASK_BACKUP_MS : ASK_TROUBLED_MS)
+    }
   }
 
   const send = (): Promise<void> => {
