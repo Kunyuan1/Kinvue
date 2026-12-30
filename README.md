@@ -448,6 +448,8 @@ relay/                   `@kinvue/relay`: the household's relay (KV-39), on Node
                          version 2 one without its open pairings (KV-276)
   keys.ts                checking a request's Ed25519 signature, with node:crypto
   tests/                 over real HTTP, with real signatures
+  RUNNING.md             for whoever runs it: setting it up, its log, who can get in, and what
+                         to do after a break-in or a lost phone or computer (KV-363)
   dist/main.js           the bundle `npm run build` makes and `npm run relay` runs
 
 ui/                      `@kinvue/ui`: what the desktop app and the phone both draw (KV-318)
@@ -733,12 +735,14 @@ KINVUE_RELAY_DATA=/var/lib/kinvue/relay.json node main.js start
   failures: a request it refused, or one cut off before it was whole — a phone leaving
   Wi-Fi mid-upload — says nothing here. A pipe closed behind either stream loses its lines
   and does not stop the relay.
-- **Running it for real is #46's**: how long its log is kept, a breach plan, and an owner. The
-  household runs it for itself, and ideally not on a viewer's machine (KV-35). The threat
-  model was revisited against the relay as built (KV-233), and its rows T17 to T21 say
-  what that puts on #46: the token's file on Windows, where a mode protects nothing;
-  encrypted backups, and restoring only the newest (built, below: KV-359); how long the log
-  is kept, since it shows when check-ins arrive; and, behind a reverse proxy, setting
+- **Running it for real: [`relay/RUNNING.md`](relay/RUNNING.md)** (KV-363) has a service to run it
+  as, who should be able to get into the server, how long to keep its log, and **what to do after
+  a break-in**, or when a phone or the check-in computer is lost. Who runs it is still to be
+  settled (#46). The household runs it for itself, and ideally not on a viewer's machine (KV-35).
+  The threat model was revisited against the relay as built (KV-233), and its rows T17 to T21 say
+  what that asks of whoever runs it: the token's file on Windows, where a mode protects nothing;
+  encrypted backups, and restoring only the newest (below: KV-359); a log kept no longer than 14
+  days, since it shows when check-ins arrive; and, behind a reverse proxy, setting
   `KINVUE_RELAY_TRUSTED_PROXY`, without which a stranger's failures close pairing to
   everyone, and having the proxy write `X-Forwarded-For` itself, without which a stranger
   chooses the address they are counted as (KV-268; `ARCHITECTURE.md`, *Threat model*).
@@ -784,9 +788,16 @@ about restoring only the newest is then yours to see to.
 
 #### Backing the relay up (KV-359)
 
-The relay's file is the only record that phones and the check-in computer are paired. Without
-it, everyone is paired again. Every command here is run as the relay's own user, with
-`KINVUE_RELAY_DATA` and the two backup variables set.
+If the relay's file is lost and the check-in computer is not, sharing can go on without a backup:
+start the relay with no file and enter its new token there, and that computer puts every phone back
+without pairing again (KV-363). A backup saves the token. It also keeps what only the relay has:
+when each phone fetched, who was removed but whose phone has not heard yet, and that a recovery
+card was used. If the check-in computer is lost as well, a backup is the only way the recovery card
+goes on working. **After a break-in, do not restore one**, but for the one case in
+[`relay/RUNNING.md`](relay/RUNNING.md#restoring-a-backup-instead).
+
+Every command here is run as the relay's own user, with `KINVUE_RELAY_DATA` and the two backup
+variables set.
 
 **Once, make the key:**
 

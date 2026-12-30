@@ -7,6 +7,7 @@ import type { TrustCipher } from '../../app/main/cipher'
 import { type ApprovedViewer, createViewerStore, type ViewerStore } from '../../app/main/device-viewers'
 import { createOutboxStore, type OutboxStore } from '../../app/main/outbox'
 import { type Sent, sendOnce } from '../../app/main/outbox-send'
+import { enrolledBy } from '../../app/main/relay-client'
 import { noteUse } from '../../app/main/card-agrees'
 import { cardKeyOf, cardStandingOf, createCardClient, makeCard } from '../../app/main/recovery-card'
 import { runCommand } from '../../relay/main'
@@ -44,6 +45,8 @@ interface Caregiver {
   viewer: ApprovedViewer
   /** What this phone keeps of the check-ins, or null when it keeps no file. */
   held(): Promise<string[] | null>
+  /** All this phone keeps in its secure storage, as it is written there. */
+  secrets(): string
 }
 
 beforeEach(async () => {
@@ -77,6 +80,7 @@ async function approved(name: string): Promise<Caregiver> {
   return {
     client: { ...client, receive: () => client.receive(share.id) },
     viewer,
+    secrets: () => [...kept.secrets.kept.values()].join('\n'),
     held: async () => {
       if (kept.files.kept.size === 0) return null
       return (await createCheckInStore(kept.files).load(await whoseOf(share))).envelopes.map((e) => ('signed' in e ? e.signed : 'deleted'))
@@ -528,5 +532,101 @@ describe('a relay restored by its own commands', () => {
     expect(await paper.use()).toMatchObject({ standing: { use: { at: home.clock.at } } })
     home.clock.at += CARD_WAIT_MS
     expect(await receive(ana)).toEqual({ kind: 'ended' })
+  })
+})
+
+/**
+ * What `relay/RUNNING.md` has whoever runs the relay do after a break-in (KV-363): a new server,
+ * at the same address, given nothing from the old one.
+ */
+describe('a relay started again with nothing, at its address', () => {
+  /** Started with no file, as on a new server, and the check-in computer enrolled there. */
+  const afresh = async (): Promise<void> => {
+    await home.restore((file) => rm(file))
+    expect(enrolledBy(await home.client.deliveries())).toBe(false)
+    expect(await home.client.enrol(await home.relay.issueToken(home.clock.at))).toMatchObject({ outcome: 'enrolled' })
+  }
+
+  it('has everyone put back by the check-in computer, with no pairing, and nothing lost', async () => {
+    const ana = await approved('Ana')
+    const ben = await approved('Ben')
+    await checkIn(ana, 'one')
+    await pass()
+    await receive(ana)
+    await checkIn(ana, 'two')
+    await checkIn(ben, 'one')
+    await pass()
+    await afresh()
+
+    expect(await pass()).toMatchObject({ kind: 'sent', posted: 2, stuck: [] })
+    expect(await receive(ana)).toMatchObject({ kind: 'received', added: 1 })
+    expect(await receive(ben)).toMatchObject({ kind: 'received', added: 1 })
+    await checkIn(ana, 'three')
+    await pass()
+    expect(await receive(ana)).toMatchObject({ kind: 'received', added: 1 })
+    expect(await ana.held()).toHaveLength(3)
+    expect(failures).toEqual([])
+  })
+
+  it('takes the recovery card on paper, and not one before it', async () => {
+    const ana = await approved('Ana')
+    const old = await card()
+    const paper = await card()
+    await afresh()
+    await pass()
+    expect(await old.standing()).toEqual({ outcome: 'not-known' })
+    expect(await paper.use()).toMatchObject({ outcome: 'standing' })
+    home.clock.at += CARD_WAIT_MS
+    expect(await receive(ana)).toEqual({ kind: 'ended' })
+  })
+
+  it('forgets a card in use: said where the computer had seen it, and sharing ends once it is used again', async () => {
+    const ana = await approved('Ana')
+    const paper = await card()
+    await paper.use()
+    await noteUse(list, cardStandingOf(await home.client.card())!)
+    await afresh()
+    await pass()
+    expect(await noteOf()).toEqual({ card: 'works', calledOff: false, useLost: true })
+    home.clock.at += CARD_WAIT_MS
+    expect(await receive(ana)).toMatchObject({ kind: 'received' })
+    await paper.use()
+    home.clock.at += CARD_WAIT_MS
+    expect(await receive(ana)).toEqual({ kind: 'ended' })
+  })
+
+  it('forgets a card in use that the computer had not seen: nothing says so, and it can be used again', async () => {
+    const ana = await approved('Ana')
+    const paper = await card()
+    await paper.use()
+    await afresh()
+    await pass()
+    expect((await noteOf())?.useLost).toBe(false)
+    await paper.use()
+    home.clock.at += CARD_WAIT_MS
+    expect(await receive(ana)).toEqual({ kind: 'ended' })
+  })
+
+  it('cannot tell a phone removed before it, which had not heard: a limit', async () => {
+    const ana = await approved('Ana')
+    await approved('Ben')
+    await checkIn(ana, 'one')
+    await pass()
+    await receive(ana)
+    await remove(ana)
+    await afresh()
+    await pass()
+    expect(await receive(ana)).toEqual({ kind: 'not-known' })
+    expect(await ana.held()).toHaveLength(1)
+  })
+
+  it('ends a share there as ever, and their phone lets go of the key that opens what was copied', async () => {
+    const ana = await approved('Ana')
+    await afresh()
+    await pass()
+    expect(ana.secrets()).toContain('receiveSecret')
+    await remove(ana)
+    expect(await receive(ana)).toEqual({ kind: 'ended' })
+    expect(ana.secrets()).not.toContain('receiveSecret')
   })
 })
