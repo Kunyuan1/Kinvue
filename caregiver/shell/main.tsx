@@ -4,7 +4,7 @@ import { createRoot } from 'react-dom/client'
 import { createCaregiverClient } from '../phone'
 import App from '../screens/App'
 import '../screens/styles.css'
-import { fetchThrough, type Native, phoneOf } from './native'
+import { fetchThrough, type Native, phoneOf, reminderOf } from './native'
 
 /** The page of the phone's app (KV-327): the client and its screens, over the phone's own code. */
 const root = document.getElementById('root')
@@ -17,8 +17,9 @@ const client = createCaregiverClient({
   // A debug build alone, as `RelayRequest.java` has it: said when it is typed, not found out later.
   thisMachine: Capacitor.DEBUG === true,
 })
+const reminder = reminderOf(native)
 createRoot(root).render(
   <StrictMode>
-    <App client={client} />
+    <App client={client} reminder={reminder} />
   </StrictMode>,
 )

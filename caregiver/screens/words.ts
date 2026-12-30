@@ -388,10 +388,23 @@ function dayAtAGlance(
   return `${day.reverse().map(labelOf).join(', then ')}${maybe}`
 }
 
-/** A card's own first words. One that cannot be composed says so here as it does below. */
+/**
+ * A card's own first words, and what it noted first (KV-43), which is the most of what it noted:
+ * the scorer puts them in that order. Said under every verdict, since a day that looks normal can
+ * have pain reported in it. How much it counted for is never said, here or there.
+ *
+ * One that cannot be composed says so here as it does below.
+ */
 function labelOf(record: SharedRecord): string {
   try {
-    return presentAsSent(asRecord(record))?.label ?? 'Not scored'
+    const shown = presentAsSent(asRecord(record))
+    if (shown === null) return 'Not scored'
+    const [first, ...others] = shown.firedRules
+    if (first === undefined) return shown.label
+    // Lowercased as the card's own lines have it, and an abbreviation left alone.
+    const title = first.title.replace(/^[A-Z](?=[a-z ])/, (c) => c.toLowerCase())
+    const more = others.length === 0 ? '' : `, and ${String(others.length)} more`
+    return `${shown.label} (${title}${more})`
   } catch {
     return 'A check-in that could not be shown'
   }

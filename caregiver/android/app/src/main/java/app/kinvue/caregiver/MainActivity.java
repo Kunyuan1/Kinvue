@@ -142,8 +142,10 @@ public class MainActivity extends BridgeActivity {
         if (bridge == null) return;
         WebView page = bridge.getWebView();
         page.setVisibility(open ? View.VISIBLE : View.INVISIBLE);
-        if (open && inSight) page.onResume();
-        else page.onPause();
+        if (open && inSight) {
+            page.onResume();
+            CaregiverApp.of(this).reminder().seen();
+        } else page.onPause();
     }
 
     private void ask() {

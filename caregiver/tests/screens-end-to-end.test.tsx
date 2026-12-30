@@ -11,7 +11,7 @@ import { newSecrets, publicKeys, random32 } from '../crypto'
 import { createCaregiverClient } from '../phone'
 import App from '../screens/App'
 import { createShareStore, type LiveShare } from '../shares'
-import { history, type Household, household, phone, sealAll } from './helpers'
+import { history, type Household, household, noReminder, phone, sealAll } from './helpers'
 
 /**
  * The screens over the real client, the household's real relay, and the check-in device's own
@@ -75,7 +75,7 @@ it('deletes, on the next opening, what an app killed as sharing ended left behin
   expect(kept.files.kept.size).toBe(1)
   kept.files.before = () => undefined
 
-  render(<App client={opened()} now={() => home.clock.at} />)
+  render(<App reminder={noReminder()} client={opened()} now={() => home.clock.at} />)
   expect(await screen.findByText(`${NAME}: sharing with this phone has ended.`)).toBeTruthy()
   await waitFor(() => expect(kept.files.kept.size).toBe(0))
 })
@@ -87,7 +87,7 @@ it('pairs, names someone, and shows their latest check-in as their own computer 
   const records = taken.map((r, i) => ({ ...r, assessment: scoreSession(r, taken.slice(0, i)) }))
   home.clock.at = Date.parse(records[8]!.capturedAt) + 60 * 60 * 1000
   const now = (): number => home.clock.at
-  render(<App client={createCaregiverClient({ phone: kept, now, thisMachine: true })} now={now} />)
+  render(<App reminder={noReminder()} client={createCaregiverClient({ phone: kept, now, thisMachine: true })} now={now} />)
   fireEvent.click(await screen.findByRole('button', { name: 'Follow someone' }))
 
   const opened = await home.pairing.open()
@@ -168,7 +168,7 @@ it('says when a recovery card will end sharing, that it was called off, and then
     fireEvent.click(await screen.findByRole('button', { name: 'Ask for new check-ins' }))
   }
 
-  render(<App client={createCaregiverClient({ phone: kept, now, thisMachine: true })} now={now} />)
+  render(<App reminder={noReminder()} client={createCaregiverClient({ phone: kept, now, thisMachine: true })} now={now} />)
   await waitFor(() => expect(document.querySelectorAll('article')).toHaveLength(1))
   await useACard()
   await ask()

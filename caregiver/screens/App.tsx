@@ -3,10 +3,12 @@ import { CARD_BOX } from '@kinvue/ui/boxes'
 import SectionBoundary from '@kinvue/ui/SectionBoundary'
 import type { PairingState } from '../pairing'
 import type { CaregiverClient, ShareListed } from '../phone'
+import type { DailyReminder } from '../reminder'
 import BackButton from './BackButton'
 import Followed, { headingOf } from './Followed'
 import History from './History'
 import Pair from './Pair'
+import Reminder from './Reminder'
 import { createShareStates, type ShareState, type ShareStates } from './share-states'
 import { BUTTON, PRIMARY } from './sizes'
 import { atAGlance, called, FRAMING, storageWords } from './words'
@@ -18,9 +20,11 @@ import { atAGlance, called, FRAMING, storageWords } from './words'
  */
 export default function App({
   client,
+  reminder,
   now = Date.now,
 }: {
   client: CaregiverClient
+  reminder: DailyReminder
   now?: () => number
 }): React.JSX.Element {
   const [shares, setShares] = useState<ShareListed[] | null>(null)
@@ -55,6 +59,12 @@ export default function App({
       (e: unknown) => console.error('Could not read the pairing this phone had open.', e),
     )
   }, [client, load])
+
+  // With nobody left to look at, it would go on every day, and there is no way to it on the screen.
+  const nobody = shares !== null && shares.every((s) => s.ended)
+  useEffect(() => {
+    if (nobody) reminder.off().catch((e: unknown) => console.error('Could not turn the reminder off.', e))
+  }, [nobody, reminder])
 
   /**
    * At the one this phone still has open, if it has: only one may be, and a form that is
@@ -122,6 +132,7 @@ export default function App({
   return (
     <List
       client={client}
+      reminder={reminder}
       states={states}
       returnTo={left}
       shares={shares}
@@ -149,6 +160,7 @@ const goTo = (share: string): boolean => {
 
 function List({
   client,
+  reminder,
   states,
   returnTo,
   shares,
@@ -159,6 +171,7 @@ function List({
   onHistory,
 }: {
   client: CaregiverClient
+  reminder: DailyReminder
   states: ShareStates
   /** The person this comes back from, whose section the focus goes to. */
   returnTo: string | null
@@ -231,6 +244,15 @@ function List({
         <button type="button" onClick={onFollow} className={`mt-10 ${PRIMARY}`}>
           {shares.length === 0 ? 'Follow someone' : 'Follow someone else'}
         </button>
+      )}
+      {followed.length > 0 && (
+        <SectionBoundary
+          fallback="The daily reminder could not be shown. It is as it was."
+          className={`mt-10 ${CARD_BOX}`}
+          resetKey={reminder}
+        >
+          <Reminder reminder={reminder} />
+        </SectionBoundary>
       )}
     </main>
   )

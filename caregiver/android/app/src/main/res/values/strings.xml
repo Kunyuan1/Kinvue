@@ -6,4 +6,7 @@
     <string name="locked_no_screen_lock">This phone has no screen lock, so anyone who picks it up could read the check-ins shared with you. Set a PIN, a pattern or a password in the phone\'s settings, then come back.</string>
     <string name="locked_unavailable">The phone could not ask for its unlock just now. Try again.</string>
     <string name="unlock">Unlock</string>
+    <string name="reminder_channel">Daily reminder</string>
+    <string name="reminder_title">Time to look at the check-ins</string>
+    <string name="reminder_text">Your daily reminder. It comes every day, new check-in or not.</string>
 </resources>

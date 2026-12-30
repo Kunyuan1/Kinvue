@@ -3,7 +3,7 @@ import { checkInMessage } from '@kinvue/core/sync/message'
 import { toShared } from '@kinvue/core/share'
 import { publicKeys } from '../crypto'
 import { createCaregiverClient } from '../phone'
-import { fetchThrough, type Native, phoneOf } from '../shell/native'
+import { fetchThrough, type Native, phoneOf, reminderOf } from '../shell/native'
 import { createShareStore } from '../shares'
 import { history, type Household, household, phone, sealAll } from './helpers'
 
@@ -35,6 +35,10 @@ function native(kept = phone()) {
     stop: async ({ id }) => {
       stopped.push(id)
     },
+    // Left out when it is off, as Java's object leaves out what is null.
+    reminder: async () => ({ allowed: true }),
+    remindAt: async ({ at }) => ({ at, allowed: false }),
+    remindNoMore: async () => ({ allowed: false }),
   }
   return { answers, kept, asked, stopped }
 }
@@ -61,6 +65,15 @@ describe('what the phone keeps', () => {
     await expect(phoneOf({ ...answers, read: async () => ({ kept: true }) }).secrets.read('shares')).rejects.toThrow('not handed over')
     const refused = { ...answers, read: () => Promise.reject(new Error('IOException')) }
     await expect(phoneOf(refused).files.read('x')).rejects.toThrow('IOException')
+  })
+})
+
+describe('the daily reminder (KV-43)', () => {
+  it('is the phone’s own, told as it is: when, or off, and whether it would be seen', async () => {
+    const reminder = reminderOf(native().answers)
+    expect(await reminder.read()).toEqual({ at: null, allowed: true })
+    expect(await reminder.set('07:30')).toEqual({ at: '07:30', allowed: false })
+    expect(await reminder.off()).toEqual({ at: null, allowed: false })
   })
 })
 

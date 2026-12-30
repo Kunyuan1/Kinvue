@@ -1,4 +1,5 @@
 import type { Keeping, Phone } from '../keeping'
+import type { DailyReminder, Reminding } from '../reminder'
 
 /**
  * The phone's half of the client, as the app's own native code answers it (KV-327):
@@ -17,6 +18,16 @@ export interface Native {
     body: string | null
   }): Promise<{ status: number; body: string }>
   stop(what: { id: string }): Promise<unknown>
+  reminder(): Promise<ReminderTold>
+  /** Asks to show notifications first, where the phone has that asked. */
+  remindAt(what: { at: string }): Promise<ReminderTold>
+  remindNoMore(): Promise<ReminderTold>
+}
+
+/** With no `at` when it is off. */
+interface ReminderTold {
+  at?: string
+  allowed: boolean
 }
 
 type Place = 'secrets' | 'files'
@@ -41,6 +52,15 @@ export const phoneOf = (native: Native): Phone => ({
   secrets: placeOf(native, 'secrets'),
   files: placeOf(native, 'files'),
 })
+
+export function reminderOf(native: Native): DailyReminder {
+  const told = ({ at, allowed }: ReminderTold): Reminding => ({ at: at ?? null, allowed })
+  return {
+    read: async () => told(await native.reminder()),
+    set: async (at) => told(await native.remindAt({ at })),
+    off: async () => told(await native.remindNoMore()),
+  }
+}
 
 /** Answers a `Response` may carry no body with, however empty. */
 const BODILESS = [204, 205, 304]
