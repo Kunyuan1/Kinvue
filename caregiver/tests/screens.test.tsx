@@ -352,7 +352,7 @@ describe('a recovery card in use (KV-344)', () => {
     client.card.mockResolvedValue(null)
     await press('Ask for new check-ins')
     expect(status()).toBe('')
-    expect(screen.getByRole('status').textContent).toBe('Mum: sharing with this phone has ended.')
+    expect(screen.getByText('Mum: sharing with this phone has ended.').getAttribute('role')).toBe('status')
     expect(document.body.textContent).not.toContain('card')
   })
 
@@ -491,7 +491,9 @@ describe('the daily reminder (KV-43)', () => {
   it('says that no reminder is a sign of anything, and that it may be late', async () => {
     await open()
     expect(said()).toContain('no sign of how anyone is')
-    expect(said()).toMatch(/an hour late/)
+    expect(said()).toMatch(/up to an hour late/)
+    // One it was off for is made up for, and only so long after (review of #350).
+    expect(said()).toContain('within four hours')
     expect(said()).not.toMatch(/alert|urgent|emergency/i)
   })
 
@@ -508,13 +510,44 @@ describe('the daily reminder (KV-43)', () => {
     expect(said()).toContain('On, every day')
   })
 
-  it('goes with the last person followed, and is not offered with nobody to look at', async () => {
-    shares = [{ ...MUM, ended: true }]
+  const OFF = /reminder has been turned off, since this phone follows nobody now/
+
+  it('goes with the last person followed, and says so', async () => {
+    reminder.read.mockResolvedValue({ at: '18:00', allowed: true })
     await open()
+    expect(screen.queryByText(OFF)).toBeNull()
+    client.receive.mockResolvedValue({ kind: 'ended' })
+    client.read.mockResolvedValue({ ended: true })
+    shares = [{ ...MUM, ended: true }]
+    await pass(ASK_EVERY_MS)
     expect(screen.queryByRole('region', { name: 'Daily reminder' })).toBeNull()
     expect(reminder.off).toHaveBeenCalledOnce()
+    expect(screen.getByText(OFF).getAttribute('role')).toBe('status')
+  })
+
+  it('says when it could not be turned off, and tries again as the app is next opened (review of #350)', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    reminder.read.mockResolvedValue({ at: '18:00', allowed: true })
+    reminder.off.mockRejectedValueOnce(new Error('disk'))
+    // Taken off the list since, with nothing else on the screen to say it is still on.
+    shares = []
+    await open()
+    expect(screen.getByText(/could not be turned off just now/)).toBeTruthy()
     cleanup()
-    reminder.off.mockClear()
+    await open()
+    expect(reminder.off).toHaveBeenCalledTimes(2)
+    expect(screen.getByText(OFF)).toBeTruthy()
+  })
+
+  it('is not turned off, nor said to be, where it was never on (review of #350)', async () => {
+    shares = []
+    await open()
+    expect(reminder.off).not.toHaveBeenCalled()
+    expect(document.body.textContent).not.toContain('reminder')
+  })
+
+  it('is not offered with nobody to look at, and is left on while one of them is followed', async () => {
+    reminder.read.mockResolvedValue({ at: '18:00', allowed: true })
     shares = [{ ...MUM, ended: true }, { ...MUM, id: 'b', name: 'Dad' }]
     await open()
     expect(screen.getByRole('region', { name: 'Daily reminder' })).toBeTruthy()
@@ -1181,7 +1214,7 @@ describe('several people (KV-321)', () => {
       holding(checkIn('old', '2026-09-18T09:00:00.000Z')),
     )
     await open()
-    expect(lines()[0]).toBe('MumLooks different (pulse above usual, and 2 more), then Looks normal')
+    expect(lines()[0]).toBe('MumLooks different (pulse above usual, and 2 more); then Looks normal')
     // An old verdict is not news of today.
     expect(lines()[1]).toMatch(/^DadLast check-in .*18/)
     expect(lines()[1]).not.toContain('normal')
@@ -1199,13 +1232,19 @@ describe('several people (KV-321)', () => {
     expect(lines()).toEqual(['MumLooks normal (pain reported)', 'DadNot enough to say'])
   })
 
-  it('leaves an abbreviation a newer rule may begin with as it is (KV-43)', async () => {
+  it.each([
+    ['HRV unlike their usual', 'HRV unlike their usual'],
+    ['SpO2 below usual', 'SpO2 below usual'],
+    ['HbA1c reported', 'HbA1c reported'],
+    ['A meal skipped', 'a meal skipped'],
+    ['Tired', 'tired'],
+  ])('leaves an abbreviation a newer rule may begin with as it is: %s (KV-43)', async (title, said) => {
     shares = [MUM, DAD]
     const record = checkIn('n', '2026-09-20T09:00:00.000Z')
-    const rule = { id: 'new', title: 'HRV unlike their usual', explanation: 'It was.', severity: 0.1 }
+    const rule = { id: 'new', title, explanation: 'It was.', severity: 0.1 }
     held(holding({ ...record, assessment: { ...record.assessment!, rulesVersion: 99, firedRules: [rule] } }), holding())
     await open()
-    expect(lines()[0]).toBe('MumLooks normal (HRV unlike their usual)')
+    expect(lines()[0]).toBe(`MumLooks normal (${said})`)
   })
 
   it.each<[string, () => void]>([

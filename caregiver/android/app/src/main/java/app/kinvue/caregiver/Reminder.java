@@ -7,9 +7,13 @@ import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.content.Context;
 import android.content.Intent;
+import android.os.Build;
 import java.io.IOException;
 import java.security.GeneralSecurityException;
+import java.time.Instant;
 import java.time.ZonedDateTime;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Once a day, at a time the caregiver chose, that it is time to look (KV-43). The phone's own
@@ -17,13 +21,15 @@ import java.time.ZonedDateTime;
  * the same every day, since one that came only some days would have a meaning, and be waited for
  * as an alert is.
  *
- * <p>All but {@link #seen} reads or writes what is kept, so it is asked on {@code Places.disk}.
+ * <p>All but {@link #lookedAt} reads or writes what is kept, so it is asked on {@code Places.disk}.
  */
 final class Reminder {
 
     /** What the alarm says to {@link ReminderReceiver}. */
     static final String NOW = "app.kinvue.caregiver.REMIND";
     private static final String AT = "reminder";
+    /** When the next is to come, so that one the phone was off for is known to have been missed. */
+    private static final String DUE = "reminder-due";
     private static final String CHANNEL = "daily";
     private static final int THE_ONE = 1;
 
@@ -31,6 +37,8 @@ final class Reminder {
     private final Kept own;
     private final AlarmManager alarms;
     private final NotificationManager notifications;
+    /** The screens somebody is looking at, open: Android has two for a moment as it draws one anew. */
+    private final Set<Object> looking = ConcurrentHashMap.newKeySet();
 
     Reminder(Context app, Kept own) {
         this.app = app;
@@ -62,26 +70,48 @@ final class Reminder {
 
     void off() throws IOException {
         own.remove(AT);
+        own.remove(DUE);
         alarms.cancel(alarm());
-        seen();
+        notifications.cancel(THE_ONE);
     }
 
     /**
      * Has Android wake this for the next one. It keeps that through the app being closed, and not
-     * through the phone being restarted, the app updated or its clock changed ({@link
-     * ReminderReceiver}). An exact alarm is a permission for clocks and calendars: this one Android
-     * may give up to an hour late, and later while it saves battery.
+     * through the phone being restarted or the app updated; and it keeps the moment, which is
+     * another time of day once the zone or the clock is changed ({@link ReminderReceiver}).
+     *
+     * <p>From Android 12 an exact alarm is a permission for clocks and calendars, and this one may
+     * come up to an hour late, and later while the phone saves battery. Before 12 that hour is not
+     * promised, and one set a day ahead could come most of a day late; but there an exact one asks
+     * for nothing (review of #350).
+     *
+     * <p>While Android would not show it, the phone is not woken for it. It is still set, for the
+     * phone's settings may allow it without the app being opened.
      */
     void arm() throws IOException, GeneralSecurityException {
         String at = at();
         if (at == null) return;
         long next = DailyTime.of(at).after(ZonedDateTime.now()).toInstant().toEpochMilli();
-        alarms.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, next, alarm());
+        own.write(DUE, Long.toString(next));
+        int how = isAllowed() ? AlarmManager.RTC_WAKEUP : AlarmManager.RTC;
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) alarms.setExactAndAllowWhileIdle(how, next, alarm());
+        else alarms.setAndAllowWhileIdle(how, next, alarm());
     }
 
-    /** Shows it, unless it was turned off as the alarm was on its way. */
-    void show() throws IOException, GeneralSecurityException {
-        if (at() == null) return;
+    /**
+     * Woken by its alarm, or by what may have lost it: gives the one that is due, if there is one,
+     * and sets the next. That first, so one that could not be shown does not end the rest. Nothing
+     * is due once it is off, or was moved to later as the alarm was on its way.
+     */
+    void woken(boolean byItsAlarm) throws IOException, GeneralSecurityException {
+        String due = own.read(DUE);
+        arm();
+        Instant then = due == null ? null : Instant.ofEpochMilli(Long.parseLong(due));
+        if (DailyTime.isToGive(then, Instant.now(), byItsAlarm)) show();
+    }
+
+    private void show() {
+        if (!looking.isEmpty()) return;
         Intent open = new Intent(app, MainActivity.class)
             .setAction(Intent.ACTION_MAIN)
             .addCategory(Intent.CATEGORY_LAUNCHER)
@@ -98,10 +128,20 @@ final class Reminder {
                 .setAutoCancel(true)
                 .build()
         );
+        // Opened between the two.
+        if (!looking.isEmpty()) notifications.cancel(THE_ONE);
     }
 
-    /** The app is open, which is all it was for. */
-    void seen() {
+    /**
+     * Whether somebody has the app open at {@code screen}, which is all the reminder is for: one
+     * there is goes, and one that comes meanwhile is not shown (review of #350).
+     */
+    void lookedAt(Object screen, boolean open) {
+        if (!open) {
+            looking.remove(screen);
+            return;
+        }
+        looking.add(screen);
         notifications.cancel(THE_ONE);
     }
 

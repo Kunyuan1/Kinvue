@@ -385,7 +385,7 @@ function dayAtAGlance(
     const long = gapSince(state) === null ? '' : ', longer ago than usual. None since has reached this phone'
     return `Last check-in ${dayWords(latest, now)}${long}${maybe}`
   }
-  return `${day.reverse().map(labelOf).join(', then ')}${maybe}`
+  return `${day.reverse().map(labelOf).join('; then ')}${maybe}`
 }
 
 /**
@@ -401,8 +401,8 @@ function labelOf(record: SharedRecord): string {
     if (shown === null) return 'Not scored'
     const [first, ...others] = shown.firedRules
     if (first === undefined) return shown.label
-    // Lowercased as the card's own lines have it, and an abbreviation left alone.
-    const title = first.title.replace(/^[A-Z](?=[a-z ])/, (c) => c.toLowerCase())
+    // Its first word is lowercased, unless it is an abbreviation: `HRV`, or `SpO2` (review of #350).
+    const title = first.title.replace(/^[A-Z](?=[a-z]*( |$))/, (c) => c.toLowerCase())
     const more = others.length === 0 ? '' : `, and ${String(others.length)} more`
     return `${shown.label} (${title}${more})`
   } catch {

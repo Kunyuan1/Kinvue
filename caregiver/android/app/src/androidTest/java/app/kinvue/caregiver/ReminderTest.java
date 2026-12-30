@@ -15,6 +15,7 @@ import android.service.notification.StatusBarNotification;
 import java.time.LocalTime;
 import java.time.format.DateTimeFormatter;
 import java.util.concurrent.Callable;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.junit.After;
 import org.junit.Before;
@@ -57,9 +58,24 @@ public class ReminderTest {
         return ARMED.matcher(Phone.shell("dumpsys alarm")).find();
     }
 
-    /** As its alarm does. */
-    private static void goOff() {
-        Phone.app().sendBroadcast(new Intent(Phone.app(), ReminderReceiver.class).setAction(Reminder.NOW));
+    /** As its alarm does, or with another action as a restart does, which only Android can say. */
+    private static void wake(String action) {
+        Phone.app().sendBroadcast(new Intent(Phone.app(), ReminderReceiver.class).setAction(action));
+    }
+
+    /** Has the one that is set have been due already. */
+    private static void wasDue(long minutesAgo) throws Exception {
+        long due = System.currentTimeMillis() - minutesAgo * 60_000;
+        kept(() -> {
+            Phone.app().places().own.write("reminder-due", Long.toString(due));
+            return null;
+        });
+    }
+
+    /** Until a broadcast sent has been dealt with, which nothing says. */
+    private static void dealtWith() throws Exception {
+        SystemClock.sleep(2_000);
+        kept(() -> null);
     }
 
     @Before
@@ -73,6 +89,7 @@ public class ReminderTest {
     @After
     public void turnItOff() throws Exception {
         off();
+        reminder.lookedAt(this, false);
     }
 
     @Test
@@ -90,25 +107,91 @@ public class ReminderTest {
     @Test
     public void saysTheSameWhateverThereIsAndGoesOnceTheAppIsOpened() throws Exception {
         set("03:07");
-        goOff();
+        wasDue(300);
+        wake(Reminder.NOW);
         Phone.until("it is shown", () -> notice() != null);
         Notification notice = notice();
         assertEquals("Time to look at the check-ins", notice.extras.getString(Notification.EXTRA_TITLE));
         assertEquals("Your daily reminder. It comes every day, new check-in or not.", notice.extras.getString(Notification.EXTRA_TEXT));
         assertNotNull(notice.contentIntent);
         assertTrue("tomorrow’s is set", isArmed());
-        reminder.seen();
+        reminder.lookedAt(this, true);
         Phone.until("it is gone", () -> notice() == null);
+    }
+
+    @Test
+    public void isNotShownToSomebodyWithTheAppOpen() throws Exception {
+        set("03:07");
+        wasDue(1);
+        reminder.lookedAt(this, true);
+        wake(Reminder.NOW);
+        dealtWith();
+        assertNull(notice());
+        // And that one is over: it does not come once they have gone.
+        reminder.lookedAt(this, false);
+        wake(Reminder.NOW);
+        dealtWith();
+        assertNull(notice());
+    }
+
+    /** The same by the app's own screen, which has to say so (review of #350). */
+    @Test
+    public void goesAsTheAppIsUnlockedAndDoesNotComeWhileItIsOpen() throws Exception {
+        Phone.setPin();
+        try {
+            Phone.asleep();
+            Phone.awake();
+            set("03:07");
+            wasDue(1);
+            wake(Reminder.NOW);
+            Phone.until("it is shown", () -> notice() != null);
+            Phone.openTheApp();
+            Phone.unlock();
+            Phone.until("it is gone", () -> notice() == null);
+            wasDue(1);
+            wake(Reminder.NOW);
+            dealtWith();
+            assertNull(notice());
+        } finally {
+            if (Phone.isAsking()) Phone.refuse();
+            Phone.closeTheApp();
+            Phone.clearPin();
+        }
+    }
+
+    @Test
+    public void isMadeUpForAfterARestartWhileStillWorthIt() throws Exception {
+        set("03:07");
+        wasDue(300);
+        wake("as a restart");
+        dealtWith();
+        assertNull("five hours late", notice());
+        wasDue(5);
+        wake("as a restart");
+        Phone.until("it is shown", () -> notice() != null);
+        assertTrue("tomorrow’s is set", isArmed());
+    }
+
+    /** Before 12 Android gives a day's alarm most of a day late, unless it is told not to. */
+    @Test
+    public void isNeverAllowedMoreThanAnHourLate() throws Exception {
+        set(LocalTime.now().plusHours(12).format(DateTimeFormatter.ofPattern("HH:mm")));
+        String all = Phone.shell("dumpsys alarm");
+        Matcher armed = ARMED.matcher(all);
+        assertTrue(armed.find());
+        String it = all.substring(armed.start(), Math.min(all.length(), armed.end() + 500));
+        Matcher window = Pattern.compile("window=(\\S+)").matcher(it);
+        assertTrue(it, window.find());
+        // As Android writes a length of time: 0, or +1h0m0s0ms.
+        assertTrue(it, window.group(1).matches("0|\\+1h0m0s0ms|\\+\\d+(m|s|ms)\\S*"));
     }
 
     @Test
     public void saysNothingOnceItIsOff() throws Exception {
         set("03:07");
         off();
-        goOff();
-        // Heard after it, so it has been dealt with.
-        SystemClock.sleep(2_000);
-        kept(() -> null);
+        wake(Reminder.NOW);
+        dealtWith();
         assertNull(notice());
         assertFalse(isArmed());
     }

@@ -79,8 +79,9 @@ export default function Reminder({ reminder }: { reminder: DailyReminder }): Rea
       )}
       <p className="mt-2 text-sm text-(--color-muted)">
         It comes every day, whether or not there is a new check-in, so it is no sign of how
-        anyone is. It shows no names. The phone may give it an hour late, or later while it
-        saves battery, and not at all on a day it is switched off then.
+        anyone is. It shows no names. The phone may give it up to an hour late, or later while it
+        saves battery. If the phone is off at that time, it comes once it is on again, within four
+        hours, or else the next day.
       </p>
       {failed !== null && (
         <p role="alert" className="mt-2">

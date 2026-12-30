@@ -18,9 +18,7 @@ public final class ReminderReceiver extends BroadcastReceiver {
         PendingResult done = goAsync();
         app.places().disk.execute(() -> {
             try {
-                // The next first: one that could not be shown does not end the rest.
-                app.reminder().arm();
-                if (Reminder.NOW.equals(intent.getAction())) app.reminder().show();
+                app.reminder().woken(Reminder.NOW.equals(intent.getAction()));
             } catch (Exception e) {
                 Log.w("Kinvue", "the daily reminder could not be given or set again", e);
             } finally {

@@ -5,13 +5,12 @@ import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
-import android.util.Log;
 
 /**
  * What there is one of for as long as the app runs, and not for each screen (review of #328): the
- * lock, what hears the phone's screen go dark, the places things are kept, and the reminder. Android makes this
- * before any screen, and once. It closes a screen it wants the memory of and leaves the rest
- * running, so a lock that a screen had to close could be left open.
+ * lock, what hears the phone's screen go dark, the places things are kept, and the reminder.
+ * Android makes this before any screen, and once. It closes a screen it wants the memory of and
+ * leaves the rest running, so a lock that a screen had to close could be left open.
  */
 public final class CaregiverApp extends Application {
 
@@ -26,14 +25,6 @@ public final class CaregiverApp extends Application {
         // Capacitor serves it the ordinary folders at an address, whether or not this is locked.
         places = new Places(getNoBackupFilesDir(), new PhoneKey("kinvue.secrets"), new PhoneDisk());
         reminder = new Reminder(this, places.own);
-        // Again each time the app starts: Android drops the alarms of one it was told to stop.
-        places.disk.execute(() -> {
-            try {
-                reminder.arm();
-            } catch (Exception e) {
-                Log.w("Kinvue", "the daily reminder could not be set again", e);
-            }
-        });
         // Sent by Android alone. The screen held dark against an ear, in a call, is not this.
         registerReceiver(
             new BroadcastReceiver() {

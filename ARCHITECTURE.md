@@ -3836,25 +3836,43 @@ things.
   That the app is Kinvue shows, as it does on the phone's home screen.
 - **Off until it is turned on, at a time the caregiver picks.** Android's question whether the app may
   show notifications is asked then and not before. If the answer is no, or becomes no in the
-  phone's settings, the screen says that it is set and will not appear. It is turned off as the
-  last person followed goes, and taken down when the app is opened.
+  phone's settings, the screen says that it is set and will not appear, and the phone is no longer
+  woken for it. It is taken down when the app is opened, and does not come while somebody has the
+  app open. When the last person followed goes it is turned off, and the screen says so. That is as
+  soon as the phone can know: it learns that sharing ended only while the app is open. It is not
+  kept for whoever is followed next, for whom nobody turned it on.
+- **It makes the phone's ordinary sound**, on purpose (review of #350). A silent one is nearer to "not
+  an alert", and is easily not noticed on a phone lying locked, which is the one it is for. It comes
+  at a time the caregiver picked and never says anything is wrong, and does not come up over
+  what they are doing. An app cannot make its notifications louder once they are made, and the
+  caregiver can silence this one in the phone's settings.
 - **An alarm that Android may give late** (`Reminder.java`), up to an hour by its own rules and later
-  while it saves battery. One exact to the minute is a permission meant for clocks and calendars.
-  Each sets the next one. Android forgets them when the phone restarts, the app is updated or it is
-  told to stop, and does not move them with the clock, so they are set again at the first two, on a
-  change of the clock or its zone, and whenever the app starts (`ReminderReceiver.java`, which no
-  other app can reach). The time is kept beside the page's things, in no backup.
+  while it saves battery. From Android 12 one exact to the minute is a permission meant for clocks
+  and calendars. Android 11 has no such hour: it may give an alarm late by three quarters of the time
+  it was set ahead, which for this one is most of a day, but it asks nothing for an exact one, so
+  there it is exact (review of #350).
+- **Each sets the next one, and it is set again when that is lost or no longer right.** Android
+  forgets alarms when the phone restarts, the app is updated or it is told to stop. And it keeps the
+  moment an alarm was set for, not the time of day: in another time zone, or once the clock is set
+  otherwise, that moment is no longer six o'clock. So it is set again on the first two, on a change
+  of the zone and one of the clock, and whenever the app is opened (`ReminderReceiver.java`,
+  which no other app can reach). The time is kept beside the page's things, in no backup.
+- **One the phone was off for is made up for**, up to four hours after its time (review of #350): a
+  quiet phone on the day it was restarted is the one that must not be read as good news. When
+  the next is due is kept, and one still due as the phone starts was missed. Later than that it
+  waits for the next day's, or a phone turned on in the morning would remind of the evening before.
 
-*Its limits:* a phone that is off at that time gives none that day; an app told to stop in the
-phone's settings gives none until it is opened; and some makers' phones hold back an app that is
+*Its limits:* a phone that is off for longer than that gives none that day; an app told to stop in
+the phone's settings gives none until it is opened; and some makers' phones hold back an app that is
 not opened, which has not been measured. The screen says it can be late, and that it is no sign
 of anything.
 
 *Tested:* the next time to give it, over the days the clocks change, on a computer; the screen; and
 on an emulator in CI, on Android's own alarms and notifications, that it comes by itself a minute
-after it is set, says what it should, sets the next, goes when the app is opened, and does not come
-once it is off. Its restart and update are not among these. The screens were looked at in a browser
-at a phone's size. **Not seen on a phone.**
+after it is set, may never be more than an hour late, says what it should, sets the next, goes when
+the app is unlocked, does not come while it is open or once it is off, and is made up for when it was
+missed. A restart is stood in for there: the phone is not restarted, nor the app updated. The
+screens were looked at in a browser at a phone's size. **Not seen on a phone.**
 
 **The first screens (KV-318).** Built 2026-12-27, the second part of #42: pairing, and the
 latest check-ins of each person followed. History, trends, and a view of several people came

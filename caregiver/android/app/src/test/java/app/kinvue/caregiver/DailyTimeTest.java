@@ -1,8 +1,11 @@
 package app.kinvue.caregiver;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertThrows;
+import static org.junit.Assert.assertTrue;
 
+import java.time.Instant;
 import java.time.ZonedDateTime;
 import org.junit.Test;
 
@@ -30,6 +33,20 @@ public class DailyTimeTest {
         // 01:30 comes twice: only the first is given.
         assertEquals("2026-10-25T01:30+01:00[Europe/London]", next("01:30", "2026-10-24T12:00:00+01:00[Europe/London]"));
         assertEquals("2026-10-26T01:30Z[Europe/London]", next("01:30", "2026-10-25T01:30:00+01:00[Europe/London]"));
+    }
+
+    @Test
+    public void isGivenLateByItsAlarmAndOnceMissedOnlyWhileStillWorthIt() {
+        Instant due = Instant.parse("2026-12-30T18:00:00Z");
+        // Not before: it was moved to later as an alarm was on its way, or is still to come.
+        assertFalse(DailyTime.isToGive(due, due.minusMillis(1), true));
+        assertFalse(DailyTime.isToGive(due, due.minusMillis(1), false));
+        assertTrue(DailyTime.isToGive(due, due, true));
+        assertTrue(DailyTime.isToGive(due, due.plusSeconds(300), false));
+        assertTrue(DailyTime.isToGive(due, Instant.parse("2026-12-30T22:00:00Z"), false));
+        assertFalse(DailyTime.isToGive(due, Instant.parse("2026-12-30T22:00:01Z"), false));
+        assertTrue(DailyTime.isToGive(due, Instant.parse("2026-12-31T03:00:00Z"), true));
+        assertFalse(DailyTime.isToGive(null, due, true));
     }
 
     @Test
