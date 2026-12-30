@@ -1,7 +1,7 @@
 import { cardUseBytes, type CardStanding } from '@kinvue/core/sync/card'
 import type { CardsKept, ViewerStore } from './device-viewers'
 import { signatureHolds } from './envelope-seal'
-import { cardStandingOf } from './recovery-card'
+import { cardStandingOf, UNFINISHED_MS } from './recovery-card'
 import { endedByCard, type RelayAnswer, type RelayClient } from './relay-client'
 
 /**
@@ -18,6 +18,8 @@ import { endedByCard, type RelayAnswer, type RelayClient } from './relay-client'
  * - **A card this device knows nothing of is left alone**: one made before it kept a record, or
  *   it may be this device whose record is the older one.
  * - **A use the relay forgot cannot be put back**, as only the card signs one: it is said.
+ * - **One it was being asked to take** when this computer last wrote (second review of #354) is
+ *   settled by what the relay has. Until it is, the one before may be void, and is not given back.
  */
 
 export interface CardAgreed {
@@ -38,9 +40,13 @@ export interface CardAgreed {
 
 type Cards = Pick<ViewerStore, 'cards'>
 
-/** Whether the card made last is still the same one: neither replaced nor called off since. */
+/** Whether anything is known here of a card. */
+export const anyCard = ({ current, making, void: gone }: CardsKept): boolean =>
+  current !== null || making !== null || gone.length > 0
+
+/** Whether the card made last is still the same one: neither replaced nor called off since, nor being. */
 const sameCard = (a: CardsKept, b: CardsKept | null): boolean =>
-  b !== null && a.current?.key === b.current?.key
+  b !== null && a.current?.key === b.current?.key && a.making?.key === b.making?.key
 
 /**
  * Notes the use of the card made last, once the card's own signature shows it: what tells a relay
@@ -62,12 +68,13 @@ export async function agreeCard(steps: {
   client: RelayClient
   viewers: Cards
   before: CardsKept | null
+  now: number
   failed: (err: unknown) => void
 }): Promise<CardAgreed> {
-  const { client, viewers, before, failed } = steps
+  const { client, viewers, before, now, failed } = steps
   const said: CardAgreed = { forgot: false, unfinished: false, card: 'unsure', calledOff: false, useLost: false }
   // Nothing to go by: not asked, and not said to be good or none.
-  if (before === null || (before.current === null && before.void.length === 0)) return said
+  if (before === null || !anyCard(before)) return said
 
   /** Whether `answer` says that it was done; otherwise told, and asked again if it may yet be. */
   const done = (answer: RelayAnswer | null, asked: string): boolean => {
@@ -92,9 +99,12 @@ export async function agreeCard(steps: {
     if (standing === null) return { ...said, unfinished: answer === null || answer.status >= 500 }
     let { card, use } = standing
 
-    // It holds none of these, so it is as if it had heard: one it has again later, it forgot.
-    for (const { key, told } of before.void) {
-      if (!told && key !== card) void viewers.cards.voided(key, true).catch(failed)
+    // It holds none of its own of these, so it is as if it had heard: one it has again later, it
+    // forgot. Another relay not holding one says nothing (second review of #354).
+    for (const { key, address, told } of before.void) {
+      if (!told && key !== card && address === client.address) {
+        void viewers.cards.voided(key, address, true).catch(failed)
+      }
     }
 
     const old = before.void.find((v) => v.key === card)
@@ -104,12 +114,34 @@ export async function agreeCard(steps: {
       if (old.told) {
         said.forgot = true
         said.calledOff = use !== null
-      } else void viewers.cards.voided(old.key, true).catch(failed)
+      } else void viewers.cards.voided(old.key, client.address, true).catch(failed)
       card = null
       use = null
     }
 
-    const { current } = before
+    const { current, making } = before
+    if (making !== null) {
+      if (!sameCard(before, viewers.cards.now())) return said
+      if (card === making.key) {
+        void viewers.cards.settled(making.key, 'made').catch(failed)
+        return { ...said, card: use === null ? 'works' : null }
+      }
+      if (making.address !== client.address) return said
+      if (before.void.some((v) => v.key === making.replaces)) {
+        // The relay had that one until it was called off or taken away, so it never took this. The
+        // one made last, if any, is given back next time.
+        said.unfinished = current !== null
+        void viewers.cards.settled(making.key, 'not-made').catch(failed)
+      } else if (card !== making.replaces) {
+        // It had one or the other, and which was good last cannot be told.
+        said.forgot = true
+        void viewers.cards.settled(making.key, 'unknown').catch(failed)
+      } else if (now - making.at > UNFINISHED_MS) {
+        // Not taken, and nobody can finish it now.
+        void viewers.cards.settled(making.key, 'not-made').catch(failed)
+      }
+      return said
+    }
     if (current === null) return { ...said, card: card === null ? null : 'unsure' }
     if (current.address !== client.address) return said
     if (card === null) {

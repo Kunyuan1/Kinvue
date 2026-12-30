@@ -160,7 +160,7 @@ describe('against the relay', () => {
       instead = null
       before = () => undefined
       const printed = await made()
-      expect(await lost.again()).toEqual({ outcome: 'changed' })
+      expect(await lost.again()).toMatchObject({ outcome: 'changed' })
       expect(await (await inHand(printed)).standing()).toMatchObject({ outcome: 'standing' })
     },
   )
@@ -211,7 +211,7 @@ describe('against the relay', () => {
   it('is cancelled by the check-in device, and is then not known', async () => {
     const card = await inHand(await made())
     await card.use()
-    expect(await makeCard(device, await there())).toEqual({ outcome: 'in-use' })
+    expect(await makeCard(device, await there())).toMatchObject({ outcome: 'in-use' })
     expect((await device.openPairing())?.status).toBe(409)
     const inUse = await store.cardStanding(clock)
     expect(await device.cancelCard(inUse)).toEqual({ outcome: 'cancelled' })
@@ -230,9 +230,11 @@ describe('against the relay', () => {
     const asked: string[] = []
     before = (route) => void asked.push(route)
     const other = CARD_USED.useSignature
+    // What the device writes first is written in the same order, and by the same proof (KV-352).
+    const written = (): Promise<void> => Promise.resolve(void asked.push('written'))
     for (const signature of [null, other, 'x', await signVoidCard(secrets, unused.card ?? '')]) {
       const standing = { ...unused, use: { ...said, signature } }
-      expect(await device.cancelCard(standing)).toEqual({ outcome: 'unproven' })
+      expect(await device.cancelCard(standing, written)).toEqual({ outcome: 'unproven' })
     }
     // Used, and said to have been at another time.
     await card.use()
@@ -241,7 +243,9 @@ describe('against the relay', () => {
     const later = { ...rest, use: { ...use, at: use.at + 1 } }
     expect(await device.cancelCard(later)).toEqual({ outcome: 'unproven' })
     expect(asked.filter((route) => route.startsWith('DELETE'))).toEqual([])
-    expect(await device.cancelCard({ ...rest, use })).toEqual({ outcome: 'cancelled' })
+    expect(asked).not.toContain('written')
+    expect(await device.cancelCard({ ...rest, use }, written)).toEqual({ outcome: 'cancelled' })
+    expect(asked.slice(-2)).toEqual(['written', expect.stringMatching(/^DELETE/)])
   })
 
   it('says how a cancel came out', async () => {
@@ -251,7 +255,7 @@ describe('against the relay', () => {
     await device.cancelCard(old)
     const second = await inHand(await made())
     await second.use()
-    expect(await device.cancelCard(old)).toEqual({ outcome: 'changed' })
+    expect(await device.cancelCard(old)).toMatchObject({ outcome: 'changed' })
     const now = await store.cardStanding(clock)
     before = () => {
       throw new TypeError('network')

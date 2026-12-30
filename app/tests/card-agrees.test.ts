@@ -4,6 +4,7 @@ import { CARD_WAIT_MS, cardUseBytes, type CardStanding } from '@kinvue/core/sync
 import { REFUSED } from '@kinvue/core/sync/protocol'
 import { agreeCard, type CardAgreed, noteUse } from '../main/card-agrees'
 import type { CardsKept } from '../main/device-viewers'
+import { UNFINISHED_MS } from '../main/recovery-card'
 import type { RelayAnswer, RelayClient } from '../main/relay-client'
 
 /**
@@ -14,15 +15,18 @@ import type { RelayAnswer, RelayClient } from '../main/relay-client'
 const ADDRESS = 'https://relay.example'
 const key = (n: number): string => Buffer.alloc(32, n).toString('base64url')
 const [GOOD, OLD, OTHER] = [key(1), key(2), key(3)]
-const NONE: CardsKept = { current: null, void: [] }
+const NONE: CardsKept = { current: null, making: null, void: [] }
 const good = (usedAt: number | null = null, address = ADDRESS): CardsKept => ({
   current: { key: GOOD, address, usedAt },
+  making: null,
   void: [],
 })
 const old = (told = true, current: CardsKept['current'] = null): CardsKept => ({
   current,
-  void: [{ key: OLD, told }],
+  making: null,
+  void: [{ key: OLD, address: ADDRESS, told }],
 })
+const NOW = 1_000_000_000
 const USE = { at: 5, endsAt: 5 + CARD_WAIT_MS, signature: null }
 const DONE: RelayAnswer = { status: 204, body: null }
 const FAILED: RelayAnswer = { status: 503, body: null }
@@ -54,10 +58,14 @@ function stand(kept: CardsKept | null, card: string | null, use: CardStanding['u
   const viewers = {
     cards: {
       now: () => s.kept,
-      settle: () => Promise.resolve(),
+      making: () => Promise.reject(new Error('none is made here')),
       made: () => Promise.reject(new Error('none is made here')),
-      voided: (k: string, told: boolean) => {
-        s.wrote.push(`void ${k} ${String(told)}`)
+      settled: (k: string, came: string) => {
+        s.wrote.push(`${came} ${k}`)
+        return Promise.resolve()
+      },
+      voided: (k: string, address: string, told: boolean) => {
+        s.wrote.push(`void ${k} ${String(told)}${address === ADDRESS ? '' : ` at ${address}`}`)
         return Promise.resolve()
       },
       used: (k: string, at: number | null) => {
@@ -67,7 +75,7 @@ function stand(kept: CardsKept | null, card: string | null, use: CardStanding['u
     },
   }
   const run = (): Promise<CardAgreed> =>
-    agreeCard({ client, viewers, before: kept, failed: (err) => void s.failures.push(String(err)) })
+    agreeCard({ client, viewers, before: kept, now: NOW, failed: (err) => void s.failures.push(String(err)) })
   return { s, viewers, run }
 }
 const SAID: CardAgreed = { forgot: false, unfinished: false, card: 'unsure', calledOff: false, useLost: false }
@@ -129,6 +137,73 @@ describe('telling the relay again which recovery card is good (KV-352)', () => {
     silent.s.standing = null
     await silent.run()
     expect(silent.s.wrote).toEqual([])
+  })
+
+  // Second review of #354: a new relay, which never had it, would have settled a cancel for the old.
+  it('takes nothing for heard from a relay the card was never for', async () => {
+    const elsewhere = { ...NONE, void: [{ key: OLD, address: 'https://before.example', told: false }] }
+    const { s, run } = stand(elsewhere, null)
+    expect(await run()).toMatchObject({ forgot: false })
+    expect(s.wrote).toEqual([])
+    // Moved with what it had, it does have it: taken away, and heard there.
+    const moved = stand(elsewhere, OLD)
+    expect(await moved.run()).toMatchObject({ forgot: false })
+    expect(moved.s.asked).toEqual(['card', `drop ${OLD}`])
+    expect(moved.s.wrote).toEqual([`void ${OLD} true`])
+  })
+
+  // Second review of #354: closed before the answer was written, the app went by the card before.
+  describe('one it was being asked to take when this computer last wrote', () => {
+    const making = (more: Partial<NonNullable<CardsKept['making']>> = {}, gone: CardsKept['void'] = []): CardsKept => ({
+      ...good(),
+      making: { key: OTHER, address: ADDRESS, replaces: GOOD, at: NOW - UNFINISHED_MS, ...more },
+      void: gone,
+    })
+
+    it('is made, when the relay has it', async () => {
+      for (const [use, card] of [[null, 'works'], [USE, null]] as const) {
+        const { s, run } = stand(making(), OTHER, use)
+        expect(await run()).toEqual({ ...SAID, card })
+        expect(s.wrote).toEqual([`made ${OTHER}`])
+        expect(s.asked).toEqual(['card'])
+      }
+    })
+
+    it('is not made, when it has the one before and nobody can finish it any more', async () => {
+      const could = stand(making(), GOOD)
+      expect(await could.run()).toEqual(SAID)
+      expect(could.s.wrote).toEqual([])
+      const gone = stand(making({ at: NOW - UNFINISHED_MS - 1 }), GOOD)
+      expect(await gone.run()).toEqual(SAID)
+      expect(gone.s.wrote).toEqual([`not-made ${OTHER}`])
+    })
+
+    it('has the one before it given back to no relay that has neither', async () => {
+      for (const card of [null, key(4)]) {
+        const { s, run } = stand(making(), card)
+        expect(await run()).toEqual({ ...SAID, forgot: true })
+        expect(s.asked).toEqual(['card'])
+        expect(s.wrote).toEqual([`unknown ${OTHER}`])
+      }
+    })
+
+    it('was never taken, when the one before was called off or taken away since', async () => {
+      const gone = [{ key: OLD, address: ADDRESS, told: true }]
+      const { s, run } = stand(making({ replaces: OLD }, gone), null)
+      expect(await run()).toEqual({ ...SAID, unfinished: true })
+      expect(s.wrote).toEqual([`not-made ${OTHER}`])
+      const none = stand({ ...making({ replaces: OLD }, gone), current: null }, null)
+      expect(await none.run()).toEqual(SAID)
+    })
+
+    it('is settled by no other relay, and not once something else was done here', async () => {
+      const other = stand(making({ address: 'https://before.example' }), null)
+      expect(await other.run()).toEqual(SAID)
+      const meanwhile = stand(making(), null)
+      meanwhile.s.onAsk = () => (meanwhile.s.kept = good())
+      expect(await meanwhile.run()).toEqual(SAID)
+      expect([...other.s.wrote, ...meanwhile.s.wrote]).toEqual([])
+    })
   })
 
   it('never touches a card it knows nothing of, in use or not', async () => {
@@ -199,13 +274,13 @@ describe('telling the relay again which recovery card is good (KV-352)', () => {
   it('acts on nothing made or called off here meanwhile', async () => {
     // Made as the relay was asked: the one before it is not given back over it.
     const asking = stand(good(), null)
-    asking.s.onAsk = () => (asking.s.kept = { current: { key: OTHER, address: ADDRESS, usedAt: null }, void: [{ key: GOOD, told: true }] })
+    asking.s.onAsk = () => (asking.s.kept = { current: { key: OTHER, address: ADDRESS, usedAt: null }, making: null, void: [{ key: GOOD, address: ADDRESS, told: true }] })
     expect(await asking.run()).toEqual(SAID)
     expect(asking.s.asked).toEqual(['card'])
     // As the void one was taken away.
     const dropping = stand(old(true, good().current), OLD)
     dropping.s.onAsk = (what) => {
-      if (what.startsWith('drop')) dropping.s.kept = { current: null, void: [{ key: OLD, told: true }, { key: GOOD, told: true }] }
+      if (what.startsWith('drop')) dropping.s.kept = { ...NONE, void: [OLD, GOOD].map((key) => ({ key, address: ADDRESS, told: true })) }
     }
     expect(await dropping.run()).toMatchObject({ card: 'unsure', forgot: true })
     expect(dropping.s.asked).toEqual(['card', `drop ${OLD}`])
@@ -238,7 +313,7 @@ describe('noting that the card was used', () => {
     use: { at: 5, endsAt: 5 + CARD_WAIT_MS, signature, ...more },
     viewers: [],
   })
-  const having = (usedAt: number | null = null): CardsKept => ({ current: { key: CARD, address: ADDRESS, usedAt }, void: [] })
+  const having = (usedAt: number | null = null): CardsKept => ({ current: { key: CARD, address: ADDRESS, usedAt }, making: null, void: [] })
 
   it('by the card’s own signature, once, and never on the relay’s word', async () => {
     const { s, viewers } = stand(having(), null)

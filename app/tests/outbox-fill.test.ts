@@ -394,7 +394,7 @@ describe('tellingOnChange: the outbox hears of every change to who is sent to', 
     clear: vi.fn(() => Promise.resolve()),
     removed: vi.fn(() => []),
     endedAtRelay: vi.fn(() => Promise.resolve()),
-    cards: { now: () => null, settle: vi.fn(() => Promise.resolve()), made: vi.fn(), voided: vi.fn(), used: vi.fn() },
+    cards: { now: () => null, making: vi.fn(), made: vi.fn(), settled: vi.fn(), voided: vi.fn(), used: vi.fn() },
     disagreed: { now: () => null, note: vi.fn(() => Promise.resolve()), clear: vi.fn(() => Promise.resolve()) },
   })
 

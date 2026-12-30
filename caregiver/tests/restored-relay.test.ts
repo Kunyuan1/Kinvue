@@ -113,7 +113,7 @@ async function callOff(): Promise<void> {
   const standing = cardStandingOf(await home.client.card())
   if (standing?.card == null) throw new Error('no card')
   expect(await home.client.cancelCard(standing)).toEqual({ outcome: 'cancelled' })
-  await list.cards.voided(standing.card, true)
+  await list.cards.voided(standing.card, home.client.address, true)
 }
 const noteOf = async () => {
   await vi.waitFor(() => expect(list.disagreed.now()).not.toBeNull())
@@ -319,13 +319,51 @@ describe('the recovery card, and a relay restored from a backup (KV-352)', () =>
     const backup = await home.backUp()
     const standing = cardStandingOf(await home.client.card())!
     expect(await home.client.cancelCard(standing)).toEqual({ outcome: 'cancelled' })
-    await list.cards.voided(standing.card!, false)
+    await list.cards.voided(standing.card!, home.client.address, false)
     await pass()
-    await vi.waitFor(() => expect(list.cards.now()?.void).toEqual([{ key: standing.card, told: true }]))
+    await vi.waitFor(() => expect(list.cards.now()?.void).toEqual([{ key: standing.card, address: home.client.address, told: true }]))
     expect(list.disagreed.now()).toBeNull()
     await home.restore(backup)
     await pass()
     expect(await noteOf()).toEqual({ card: null, calledOff: true, useLost: false })
+  })
+
+  // Second review of #354: the app closed with the new card's answer not written.
+  it('from before one the app closed on: the one it replaced is not given back', async () => {
+    await approved('Ana')
+    const old = await card()
+    const backup = await home.backUp()
+    const { address } = home.client
+    const { key } = list.cards.now()!.current!
+    const made = await makeCard(home.client, key, (next) => list.cards.making({ key: next, address, replaces: key }))
+    if (made.outcome !== 'made') throw new Error(made.outcome)
+    // The next pass sees that the relay took it.
+    const written = await home.backUp()
+    await pass()
+    await vi.waitFor(() => expect(list.cards.now()).toMatchObject({ current: { key: made.key }, making: null }))
+    expect(list.disagreed.now()).toBeNull()
+    await home.restore(backup)
+    await pass()
+    expect(await noteOf()).toEqual({ card: 'works', calledOff: false, useLost: false })
+    expect(await old.standing()).toEqual({ outcome: 'not-known' })
+    await home.restore(written)
+    await pass()
+    expect(await old.standing()).toEqual({ outcome: 'not-known' })
+    expect(failures).toEqual([])
+  })
+
+  it('from before both, and the app closed on the second: neither is given back', async () => {
+    await approved('Ana')
+    const backup = await home.backUp()
+    const old = await card()
+    const { key } = list.cards.now()!.current!
+    const { address } = home.client
+    await makeCard(home.client, key, (next) => list.cards.making({ key: next, address, replaces: key }))
+    await home.restore(backup)
+    await pass()
+    expect(await noteOf()).toEqual({ card: 'unsure', calledOff: false, useLost: false })
+    expect(await old.standing()).toEqual({ outcome: 'not-known' })
+    expect(list.cards.now()).toMatchObject({ current: null, making: null })
   })
 
   it('from before it was used: said, and it can be used again', async () => {

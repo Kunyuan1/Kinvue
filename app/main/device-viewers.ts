@@ -148,15 +148,32 @@ export interface CardsKept {
     usedAt: number | null
   } | null
   /**
-   * Those good for nothing more: replaced, called off, or used up. `told` is whether the relay was
-   * known to have heard: one it has again after that has forgotten it.
+   * One the relay is being asked to take, written before it is asked (second review of #354) and
+   * until it is known what came of it: until then `current` may be void, and is not given back.
+   */
+  making: CardMaking | null
+  /**
+   * Those good for nothing more: replaced, called off, or used up, each with the relay it was for.
+   * `told` is whether that relay was known to have heard: one it has again after that has
+   * forgotten it.
    *
    * Kept for good, with no limit (review of #354). The relay's own list of void cards has one, but
    * the card in a backup can be older than any number of them, and one dropped here would be a
    * card this device knows nothing of, and so left alone. Each is a key, and made by hand.
    */
-  void: { key: string; told: boolean }[]
+  void: { key: string; address: string; told: boolean }[]
 }
+
+/** A card for the relay at `address`, in the place of the one it said it had, or of none. */
+export interface CardMade {
+  key: string
+  address: string
+  replaces: string | null
+}
+/** `at` is when the relay was last to be asked. */
+export type CardMaking = CardMade & { at: number }
+/** What came of one being made: the relay took it, did not, or has neither it nor the one before. */
+export type CardCame = 'made' | 'not-made' | 'unknown'
 
 export type ApprovalResult =
   | { ok: true; viewer: ApprovedViewer }
@@ -239,20 +256,21 @@ export interface ViewerStore {
     clear(): Promise<void>
   }
   /**
-   * What is kept of the recovery cards made here (KV-352), and what changes it. A change is held
-   * at once, before it is written and whether or not it can be (review of #354): the relay has
-   * done it by then, and going by the card before would give a restored relay the wrong one back.
-   * One that could not be written rejects, and goes with the next write of the list.
+   * What is kept of the recovery cards made here (KV-352), and what changes it. What is about to
+   * be asked of the relay is written first (second review of #354): the app closed before the
+   * answer was, it would go by the card before, and give that back to a restored relay.
    */
   readonly cards: {
     /** Copies, or null while it cannot be told. */
     now(): CardsKept | null
-    /** Writes what could not be written before; nothing when nothing waits. */
-    settle(): Promise<void>
-    /** One made for the relay at `address`, in the place of `replaces` and of any before it. */
-    made(card: { key: string; address: string; replaces: string | null }): Promise<void>
-    /** One good for nothing more, and whether the relay was `told`. */
-    voided(key: string, told: boolean): Promise<void>
+    /** One about to be made, before the relay is asked. Rejects when it could not be written. */
+    making(card: CardMade): Promise<void>
+    /** One the relay took, in the place of `replaces` and of any before it. */
+    made(card: CardMade): Promise<void>
+    /** What came of the one being made. Does nothing when that is no longer `key`. */
+    settled(key: string, came: CardCame): Promise<void>
+    /** One good for nothing more, and whether the relay at `address` was `told`. */
+    voided(key: string, address: string, told: boolean): Promise<void>
     /** When the one made last was used, or null for not. Does nothing for any other. */
     used(key: string, at: number | null): Promise<void>
   }
@@ -395,32 +413,75 @@ interface Kept {
   cards: CardsKept
 }
 
-const NO_CARDS: CardsKept = { current: null, void: [] }
+const NO_CARDS: CardsKept = { current: null, making: null, void: [] }
 const NOTHING: Kept = { viewers: [], removed: [], disagreed: null, cards: NO_CARDS }
 
-/** `cards` with `keys` good for nothing more, each kept once. */
-const voiding = (cards: CardsKept, keys: readonly string[], told: boolean): CardsKept => ({
-  current: cards.current !== null && keys.includes(cards.current.key) ? null : cards.current,
-  void: [...cards.void.filter((v) => !keys.includes(v.key)), ...[...new Set(keys)].map((key) => ({ key, told }))],
-})
+/** `cards` with `gone` good for nothing more, each kept once. */
+function voiding(cards: CardsKept, ...gone: CardsKept['void']): CardsKept {
+  const { current, making } = cards
+  const isGone = (key: string | undefined): boolean => gone.some((v) => v.key === key)
+  return {
+    current: isGone(current?.key) ? null : current,
+    making: isGone(making?.key) ? null : making,
+    void: [...cards.void.filter((v) => !isGone(v.key)), ...gone],
+  }
+}
+
+/** `cards` once the relay took this one: the one it replaced is void, and so is any before it. */
+function withMade(cards: CardsKept, { key, address, replaces }: CardMade): CardsKept {
+  const { current } = cards
+  const gone = replaces === null || replaces === key ? [] : [{ key: replaces, address, told: true }]
+  if (current !== null && current.key !== key && current.key !== replaces) {
+    gone.push({ key: current.key, address: current.address, told: true })
+  }
+  const { void: all } = voiding(cards, ...gone)
+  return { current: { key, address, usedAt: null }, making: null, void: all.filter((v) => v.key !== key) }
+}
+
+/** `cards` with the one being made as made, when the relay is known to have had `key`. */
+const landed = (cards: CardsKept, key: string | null): CardsKept =>
+  cards.making !== null && cards.making.key === key ? withMade(cards, cards.making) : cards
+
+/** The note once a card was made: the one it was about is gone, used or not. */
+const aboutNew = (note: RelayNote | null): RelayNote | null =>
+  note === null ? null : { ...note, card: 'works', useLost: false }
 
 /** `value` as what is kept of the cards, or null when it is not that. */
 function cardsIn(value: unknown): CardsKept | null {
   if (!isObject(value) || !Array.isArray(value.void)) return null
   const gone: CardsKept['void'] = []
   for (const v of value.void) {
-    if (!isObject(v) || !isKey(v.key) || typeof v.told !== 'boolean') return null
-    gone.push({ key: v.key, told: v.told })
+    if (!isObject(v) || !isKey(v.key) || typeof v.address !== 'string' || typeof v.told !== 'boolean') {
+      return null
+    }
+    gone.push({ key: v.key, address: v.address, told: v.told })
   }
-  const { current } = value
   // None is both good and void.
   const keys = new Set(gone.map((v) => v.key))
   if (keys.size !== gone.length) return null
-  if (current === null) return { current, void: gone }
-  if (!isObject(current) || !isKey(current.key) || keys.has(current.key)) return null
-  const { key, address, usedAt } = current
-  if (typeof address !== 'string' || (usedAt !== null && !Number.isSafeInteger(usedAt))) return null
-  return { current: { key, address, usedAt: usedAt as number | null }, void: gone }
+  const current = currentIn(value.current)
+  const making = makingIn(value.making)
+  if (current === undefined || making === undefined) return null
+  if ((current !== null && keys.has(current.key)) || (making !== null && keys.has(making.key))) return null
+  return { current, making, void: gone }
+}
+
+/** `value` as the card made last, null for none, or undefined when it is neither. */
+function currentIn(value: unknown): CardsKept['current'] | undefined {
+  if (value === null) return null
+  if (!isObject(value) || !isKey(value.key) || typeof value.address !== 'string') return undefined
+  const { key, address, usedAt } = value
+  if (usedAt !== null && !Number.isSafeInteger(usedAt)) return undefined
+  return { key, address, usedAt: usedAt as number | null }
+}
+
+/** `value` as the card being made, null for none, or undefined when it is neither. */
+function makingIn(value: unknown): CardsKept['making'] | undefined {
+  if (value === null) return null
+  if (!isObject(value) || !isKey(value.key) || typeof value.address !== 'string') return undefined
+  const { key, address, replaces, at } = value
+  if ((replaces !== null && !isKey(replaces)) || !Number.isSafeInteger(at)) return undefined
+  return { key, address, replaces, at: at as number }
 }
 
 /** `value` as the note kept, null for none, or undefined when it is neither. */
@@ -596,22 +657,14 @@ export function createViewerStore(
     return reading
   }
 
-  /** What was done with a card and is not in the file yet, oldest first (review of #354). */
-  let owed: readonly ((kept: Kept) => Kept)[] = []
-  /** Those of them in what `changeable` last gave, and so in what is written from it. */
-  let carried: typeof owed = []
-
-  const held = (): Kept | null => {
-    const read = typeof found === 'object' ? found : found === 'nothing' ? NOTHING : null
-    return read === null ? null : owed.reduce((kept, change) => change(kept), read)
-  }
+  const held = (): Kept | null =>
+    typeof found === 'object' ? found : found === 'nothing' ? NOTHING : null
 
   /** What is kept as it stands, once it can be changed; throws, in words, while it cannot. */
   const changeable = async (): Promise<Kept> => {
     await load()
     const standing = status()
     if (standing !== 'ready') throw new Error(refusal(standing))
-    carried = owed
     return held() ?? NOTHING
   }
 
@@ -641,21 +694,6 @@ export function createViewerStore(
       throw err
     }
     found = after
-    // One made since, as behind an approval's dialog, waits for its own write.
-    owed = owed.filter((change) => !carried.includes(change))
-  }
-
-  /** Writes what is owed of the cards, unless a write before it did. */
-  const settle = (): Promise<void> =>
-    exclusive(async () => {
-      if (owed.length > 0) await write(await changeable())
-    })
-
-  /** A change to what is kept of the cards: held now, and written in its turn. */
-  const cardChange = async (change: (kept: Kept) => Kept): Promise<void> => {
-    const kept = held()
-    if (kept === null || change(kept) !== kept) owed = [...owed, change]
-    await settle()
   }
 
   const where = (confirmed: boolean) => (): ApprovedViewer[] | null =>
@@ -705,36 +743,49 @@ export function createViewerStore(
         const cards = held()?.cards
         return cards === undefined ? null : structuredClone(cards)
       },
-      settle,
-      made: ({ key, address, replaces }) =>
-        cardChange((kept) => {
-          const before = kept.cards.current?.key
-          const gone = [replaces, before].filter((k): k is string => k != null && k !== key)
-          const { disagreed } = kept
-          return {
-            ...kept,
-            cards: { ...voiding(kept.cards, gone, true), current: { key, address, usedAt: null } },
-            // The one the note was about is gone, used or not.
-            disagreed: disagreed === null ? null : { ...disagreed, card: 'works', useLost: false },
-          }
+      making: (card) =>
+        exclusive(async () => {
+          const kept = await changeable()
+          // Asked again for one the relay is known to have taken since.
+          if (kept.cards.current?.key === card.key) return
+          // The relay had the one before this, whatever became of its answer.
+          const cards = landed(kept.cards, card.replaces)
+          const gone = cards.void.filter((v) => v.key !== card.key)
+          await write({ ...kept, cards: { ...cards, making: { ...card, at: now().getTime() }, void: gone } })
         }),
-      voided: async (key, told) => {
-        const was = held()?.cards.void.find((v) => v.key === key)
-        await cardChange((kept) => {
-          const now = kept.cards.void.find((v) => v.key === key)
+      made: (card) =>
+        exclusive(async () => {
+          const kept = await changeable()
+          await write({ ...kept, cards: withMade(kept.cards, card), disagreed: aboutNew(kept.disagreed) })
+        }),
+      settled: (key, came) =>
+        exclusive(async () => {
+          const kept = await changeable()
+          const { cards } = kept
+          if (cards.making === null || cards.making.key !== key) return
+          if (came === 'made') {
+            await write({ ...kept, cards: landed(cards, key), disagreed: aboutNew(kept.disagreed) })
+            return
+          }
+          // Of neither is it known whether it is good.
+          const current = came === 'unknown' ? null : cards.current
+          await write({ ...kept, cards: { ...cards, current, making: null } })
+        }),
+      voided: (key, address, told) =>
+        exclusive(async () => {
+          const kept = await changeable()
+          const was = kept.cards.void.find((v) => v.key === key)
           // Once told, it was told.
-          return now !== undefined && (now.told || !told)
-            ? kept
-            : { ...kept, cards: voiding(kept.cards, [key], told) }
-        })
-        if (was?.told === false && told) noted()
-      },
+          if (was !== undefined && (was.told || !told)) return
+          await write({ ...kept, cards: voiding(landed(kept.cards, key), { key, address, told }) })
+          if (was !== undefined) noted()
+        }),
       used: (key, at) =>
-        cardChange((kept) => {
+        exclusive(async () => {
+          const kept = await changeable()
           const { current } = kept.cards
-          return current === null || current.key !== key || current.usedAt === at
-            ? kept
-            : { ...kept, cards: { ...kept.cards, current: { ...current, usedAt: at } } }
+          if (current === null || current.key !== key || current.usedAt === at) return
+          await write({ ...kept, cards: { ...kept.cards, current: { ...current, usedAt: at } } })
         }),
     },
 
@@ -836,9 +887,9 @@ export function createViewerStore(
     clear: () =>
       exclusive(async () => {
         const kept = await changeable()
-        const { current } = kept.cards
-        if (kept.viewers.length === 0 && current === null) return
-        const cards = current === null ? kept.cards : voiding(kept.cards, [current.key], true)
+        const gone = [kept.cards.current, kept.cards.making].filter((c) => c !== null)
+        if (kept.viewers.length === 0 && gone.length === 0) return
+        const cards = voiding(kept.cards, ...gone.map(({ key, address }) => ({ key, address, told: true })))
         await write({ ...without(kept, kept.viewers, true), cards })
       }),
   }

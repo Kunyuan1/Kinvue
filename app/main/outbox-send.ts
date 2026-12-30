@@ -20,8 +20,9 @@ import {
   type OutboxStore,
   type Stream,
 } from './outbox'
+import { anyCard } from './card-agrees'
 import { agreeing } from './relay-agrees'
-import { endedByCard, type RelayAnswer, type RelayClient } from './relay-client'
+import { endedByCard, enrolledBy, type RelayAnswer, type RelayClient } from './relay-client'
 
 /**
  * Sending the outbox (KV-304, #41's second half): each viewer's entries sealed to them and
@@ -210,22 +211,18 @@ export async function sendOnce(steps: SendSteps, ended = false, unfinished = fal
   const sentTo = list.filter((v) => v.confirmed && v.ending === null)
   const removed = steps.viewers.removed() ?? []
   const cards = steps.viewers.cards.now()
-  // What could not be written of them, tried again: known only here until it is (review of #354).
-  void steps.viewers.cards.settle().catch((err: unknown) => steps.failed(err))
   const streamOf = (v: ApprovedViewer): Stream | undefined =>
     steps.outbox.streams()?.find((s) => s.shareId === v.shareId && s.viewer === v.viewer.key)
   const toSend = sentTo.flatMap((v) => {
     const stream = streamOf(v)
     return stream !== undefined && stream.entries.length > 0 ? [{ v, before: stream }] : []
   })
-  /** One called off that the relay may not have heard of: asked until it has (review of #354). */
-  const unheard = cards?.void.some((v) => !v.told) === true
-  /** Nothing waits, so the relay is asked only whether it agrees who has access. */
-  const only = toSend.length === 0 && !unfinished && !unheard && !(ended && sentTo.length > 0)
+  const nothing = toSend.length === 0 && !unfinished && !(ended && sentTo.length > 0)
   // A card is checked with nobody listed too (review of #354): a void one in use there lets nobody
   // be paired, and then ends this computer's enrolment.
-  const anyCard = cards !== null && (cards.current !== null || cards.void.length > 0)
-  if (only && sentTo.length === 0 && removed.length === 0 && !anyCard) return { kind: 'idle' }
+  if (nothing && sentTo.length === 0 && removed.length === 0 && (cards === null || !anyCard(cards))) {
+    return { kind: 'idle' }
+  }
 
   const client = await steps.relay()
   if (client === null || client === 'later') return { kind: 'skipped', why: 'relay', later: client === 'later' }
@@ -236,12 +233,18 @@ export async function sendOnce(steps: SendSteps, ended = false, unfinished = fal
   }
 
   const answer = await client.deliveries()
-  // For that alone it is not tried again and again: the relay may be gone for good.
+  /** One called off that this relay may not have heard of: asked until it has (review of #354). */
+  const unheard = cards?.void.some((v) => !v.told && v.address === client.address) === true
+  /**
+   * Nothing waits, so the relay is asked only whether it agrees who has access. For that alone it
+   * is not tried again and again: it may be gone for good.
+   */
+  const only = nothing && !unheard
   if (answer === null) return { kind: only ? 'idle' : 'unreachable' }
-  if (endedByCard(answer)) {
-    // With nobody sent to, nothing goes unsent for it (review of #353).
-    return sentTo.length === 0 ? { kind: 'idle' } : { kind: 'ended', shareIds: sentTo.map((v) => v.shareId) }
-  }
+  // With nobody sent to, nothing goes unsent for a card that ended every share (review of #353),
+  // nor before this computer is enrolled at a new relay (second review of #354).
+  if (sentTo.length === 0 && enrolledBy(answer) === false) return { kind: 'idle' }
+  if (endedByCard(answer)) return { kind: 'ended', shareIds: sentTo.map((v) => v.shareId) }
   const read = standingsIn(answer)
   if (read === null) {
     steps.failed(new Error(`The relay's answer about deliveries was not read (status ${String(answer.status)}).`))
@@ -255,6 +258,7 @@ export async function sendOnce(steps: SendSteps, ended = false, unfinished = fal
     cards,
     standings: read,
     had: (v) => streamOf(v)?.acknowledged ?? 0,
+    now: steps.now(),
     failed: (err) => steps.failed(err),
   })
   const { standings } = agreed

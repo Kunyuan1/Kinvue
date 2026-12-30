@@ -20,7 +20,8 @@ import { notConfirmed, type Answer, type Confirm, type Confirmation } from '../m
 import { closedWords } from '../main/device-pairing'
 import { createAccessShownStore } from '../main/access-shown'
 import { TOO_MANY_WAITING } from '../main/call-queue'
-import { createSharing, MOST_CALLS_WAITING, UNFINISHED_MS } from '../main/sharing'
+import { UNFINISHED_MS } from '../main/recovery-card'
+import { createSharing, MOST_CALLS_WAITING } from '../main/sharing'
 
 /**
  * The check-in device's sharing, joined up (KV-290): the real keys, viewer and address
@@ -93,6 +94,8 @@ function relay() {
     cancelled: [] as CardStanding[],
     /** Run as each end is asked, before it is answered. */
     onEnd: (): void => undefined,
+    /** Run as a card is asked to be made or cancelled, before it is answered. */
+    onCard: (): void => undefined,
   }
   /** As the relay answers GET /v1/deliveries: the device unknown, no answer, or its viewers. */
   const deliveries = async (): Promise<RelayAnswer | null> => {
@@ -132,6 +135,7 @@ function relay() {
     setCard: (key, replaces) => {
       r.asks.push(`${asker} setCard`)
       r.cardsSent.push({ key, replaces })
+      r.onCard()
       return Promise.resolve(r.takesCard)
     },
     dropCard: () => Promise.reject(new Error('the outbox does this')),
@@ -140,10 +144,13 @@ function relay() {
       if (r.slow !== null) await r.slow
       return r.card
     },
-    cancelCard: (standing) => {
+    cancelCard: async (standing, asking) => {
+      // As the real one does: told once the card's signature shows its use, and before it asks.
+      if (r.cancels.outcome !== 'unproven') await asking?.()
       r.asks.push(`${asker} cancelCard`)
       r.cancelled.push(standing)
-      return Promise.resolve(r.cancels)
+      r.onCard()
+      return r.cancels
     },
     endViewer: (key) => {
       r.asks.push(`${asker} end`)
@@ -2095,37 +2102,81 @@ describe('the recovery card (KV-340)', () => {
       await vi.waitFor(() =>
         expect(cards(t)).toEqual({
           current: { key: t.r.cardsSent[0]?.key, address: RELAY, usedAt: null },
-          void: [{ key: CARD, told: true }],
+          making: null,
+          void: [{ key: CARD, address: RELAY, told: true }],
         }),
       )
-      await t.viewers.cards.settle()
       expect(await readFile(t.paths.viewers, 'utf8')).not.toContain(t.window.shown[0]?.code)
     })
 
-    it('is nothing until the relay has it: no answer, or a refusal', async () => {
+    // Second review of #354: closed before the answer, the app would go by the card before.
+    it('is that one is being made from before the relay is asked, and until it is known', async () => {
       const t = await enrolled()
-      for (const takes of [null, { status: 409, body: { error: REFUSED.cardChanged } }]) {
-        t.r.takesCard = takes
+      t.r.card = standing(CARD)
+      t.r.takesCard = null
+      let then: ReturnType<typeof cards> = null
+      t.r.onCard = () => (then = cards(t))
+      expect(await t.sharing.makeCard()).toMatchObject({ ok: false })
+      const making = { key: t.r.cardsSent[0]?.key, address: RELAY, replaces: CARD, at: expect.any(Number) }
+      expect(then).toEqual({ current: null, making, void: [] })
+      expect(cards(t)).toEqual(then)
+      // Not let go of for a refusal, which says nothing of the ask before it.
+      t.r.takesCard = { status: 422, body: { error: 'no' } }
+      await t.sharing.makeCard()
+      expect(cards(t)?.making).toEqual(making)
+    })
+
+    it('is nothing of one the relay says it has another than', async () => {
+      for (const error of [REFUSED.cardChanged, REFUSED.cardInUse]) {
+        const t = await enrolled()
+        t.r.takesCard = { status: 409, body: { error } }
         await t.sharing.makeCard()
+        await vi.waitFor(() => expect(cards(t)).toEqual({ current: null, making: null, void: [] }))
       }
-      expect(cards(t)).toEqual({ current: null, void: [] })
+    })
+
+    it('is written first, or no card is asked for, and the one shown before is back', async () => {
+      const t = await enrolled()
+      vi.spyOn(console, 'error').mockImplementation(() => undefined)
+      const making = vi.spyOn(t.viewers.cards, 'making').mockRejectedValue(new Error('disk full'))
+      expect(await t.sharing.makeCard()).toEqual({ ok: false, words: expect.stringMatching(/could not write down/) })
+      expect(t.r.cardsSent).toEqual([])
+      expect(t.window.dropped).toEqual([true])
+      // One being finished may be the relay's already, so the one before is not.
+      making.mockRestore()
+      t.r.takesCard = null
+      await t.sharing.makeCard()
+      vi.spyOn(t.viewers.cards, 'making').mockRejectedValue(new Error('disk full'))
+      t.window.dropped = []
+      expect(await t.sharing.makeCard()).toMatchObject({ ok: false, words: expect.stringMatching(/could not write down/) })
+      expect(t.window.dropped).toEqual([false])
+      expect(await t.sharing.card()).toMatchObject({ unfinished: NOW + UNFINISHED_MS })
+    })
+
+    it('stops no card being made with a list that will not open, which gives none back', async () => {
+      const t = await enrolled()
+      vi.spyOn(console, 'error').mockImplementation(() => undefined)
+      vi.spyOn(t.viewers.cards, 'making').mockRejectedValue(new Error('will not open'))
+      vi.spyOn(t.viewers, 'status').mockReturnValue('unreadable')
+      expect(await t.sharing.makeCard()).toMatchObject({ ok: true })
     })
 
     it('is that it is void once called off, though no answer came, and not when it was not', async () => {
       for (const [cancels, voids] of [
-        [{ outcome: 'cancelled' }, [{ key: CARD, told: true }]],
-        [{ outcome: 'unreachable' }, [{ key: CARD, told: false }]],
+        [{ outcome: 'cancelled' }, [{ key: CARD, address: RELAY, told: true }]],
+        [{ outcome: 'unreachable' }, [{ key: CARD, address: RELAY, told: false }]],
         // Called off by an ask whose answer was lost, or by a pass while the dialog was open.
-        [{ outcome: 'not-used' }, [{ key: CARD, told: true }]],
-        [{ outcome: 'changed' }, []],
+        [{ outcome: 'not-used' }, [{ key: CARD, address: RELAY, told: true }]],
+        [{ outcome: 'changed' }, [{ key: CARD, address: RELAY, told: false }]],
+        [{ outcome: 'refused', status: 409 }, [{ key: CARD, address: RELAY, told: false }]],
+        // Not shown to have been used by its own signature: nothing was asked, and it stays good.
         [{ outcome: 'unproven' }, []],
-        [{ outcome: 'refused', status: 409 }, []],
       ] as const) {
         const t = await enrolled()
         t.r.card = standing(CARD, USE)
         t.r.cancels = cancels
         await t.sharing.cancelCard()
-        expect(cards(t)).toEqual({ current: null, void: voids })
+        await vi.waitFor(() => expect(cards(t)).toEqual({ current: null, making: null, void: voids }))
       }
     })
 
@@ -2151,17 +2202,17 @@ describe('the recovery card (KV-340)', () => {
       expect(t.window.shown).toHaveLength(1)
     })
 
-    it('is not waited for as one is called off, and is known at once (review of #354)', async () => {
+    it('is that it is void from before the relay is asked, and is cancelled all the same if not', async () => {
       const t = await enrolled()
-      let say: ((no: false) => void) | null = null
-      const approval = { personId: PERSON, viewer: phone(1), name: 'Ana', painNote: false }
-      const adding = t.viewers.add(approval, () => new Promise<false>((resolve) => (say = resolve)))
-      await vi.waitFor(() => expect(say).not.toBeNull())
       t.r.card = standing(CARD, USE)
+      let then: ReturnType<typeof cards> = null
+      t.r.onCard = () => (then = cards(t))
       expect(await t.sharing.cancelCard()).toMatchObject({ ok: true })
-      expect(cards(t)?.void).toEqual([{ key: CARD, told: true }])
-      say!(false)
-      await adding
+      expect(then).toMatchObject({ void: [{ key: CARD, address: RELAY, told: false }] })
+      vi.spyOn(console, 'error').mockImplementation(() => undefined)
+      vi.spyOn(t.viewers.cards, 'voided').mockRejectedValue(new Error('disk full'))
+      expect(await t.sharing.cancelCard()).toMatchObject({ ok: true })
+      expect(t.r.cancelled).toHaveLength(2)
     })
 
     it('is used up before enrolling again, so the card that ended sharing is not given back', async () => {
@@ -2175,7 +2226,7 @@ describe('the recovery card (KV-340)', () => {
       expect(cards(t)?.current?.key).toBe(key)
       t.r.over = true
       expect(await t.sharing.enrol('token')).toMatchObject({ ok: true })
-      expect(cards(t)).toEqual({ current: null, void: [{ key, told: true }] })
+      expect(cards(t)).toEqual({ current: null, making: null, void: [{ key, address: RELAY, told: true }] })
     })
 
     it('says nothing of how sharing ended with one card ever made', async () => {
@@ -2205,10 +2256,20 @@ describe('the recovery card (KV-340)', () => {
       await t.viewers.cards.used(CARD, USE.at)
       expect(await t.sharing.access()).not.toHaveProperty('noGoodCard')
       // Called off here, and the relay may never have heard (review of #354).
-      await t.viewers.cards.voided(CARD, false)
+      await t.viewers.cards.voided(CARD, RELAY, false)
       expect(await t.sharing.access()).toMatchObject({ noGoodCard: 'unheard' })
-      await t.viewers.cards.voided(CARD, true)
+      await t.viewers.cards.voided(CARD, RELAY, true)
       expect(await t.sharing.access()).toMatchObject({ over: true, noGoodCard: 'heard' })
+      // Another relay's cards did nothing at this one (second review of #354).
+      const elsewhere = 'https://before.example'
+      await t.viewers.cards.voided(keyOf(202), elsewhere, false)
+      await t.viewers.cards.made({ key: keyOf(203), address: elsewhere, replaces: null })
+      expect(await t.sharing.access()).toMatchObject({ noGoodCard: 'heard' })
+      // One the relay may have taken may be the one that was used.
+      await t.viewers.cards.making({ key: keyOf(204), address: RELAY, replaces: null })
+      expect(await t.sharing.access()).not.toHaveProperty('noGoodCard')
+      await t.viewers.cards.settled(keyOf(204), 'not-made')
+      expect(await t.sharing.access()).toMatchObject({ noGoodCard: 'heard' })
       await t.viewers.clear()
       expect(await t.sharing.access()).not.toHaveProperty('noGoodCard')
     })

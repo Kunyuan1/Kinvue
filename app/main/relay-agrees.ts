@@ -67,12 +67,13 @@ export async function agreeing(steps: {
   cards: CardsKept | null
   standings: readonly Standing[]
   had: (v: ApprovedViewer) => number
+  now: number
   failed: (err: unknown) => void
 }): Promise<Agreed> {
   const { client, viewers, sentTo, removed, had, failed } = steps
   let standings = [...steps.standings]
   const refused: ApprovedViewer[] = []
-  const card = await agreeCard({ client, viewers, before: steps.cards, failed })
+  const card = await agreeCard({ client, viewers, before: steps.cards, now: steps.now, failed })
   let { unfinished } = card
   /** Whether the relay had forgotten something it was known to have. */
   let { forgot } = card

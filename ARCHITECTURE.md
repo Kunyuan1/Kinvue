@@ -3222,12 +3222,23 @@ which is good, and tells the relay in the same pass, in `app/main/card-agrees.ts
 is put back: the relay lets nobody in while a card is in use.
 
 - **What is kept is public keys, never a code**, in `viewers.json` (version 5): the card made last,
-  with the relay it was made for and when it was used, and every card made void here, with whether
-  the relay was known to have heard. It is held once the relay has answered, and neither making,
-  showing nor cancelling one waits for it to be written or fails by it. One that could not be
-  written is gone by all the same, and tried again with each pass and each write of the list
-  (review of #354): by the card before it, a restored relay would be given back the one thrown
-  away. Closed before any of those worked, the app knows only the card before.
+  with the relay it was made for and when it was used, one being made, and every card made void
+  here, each with its relay and whether that was known to have heard.
+- **What is about to be asked is written before the relay is asked** (second review of #354). A
+  change kept only once the relay had answered was lost if it could not be written and the app was
+  closed: by the card before it, a restored relay would be given back the one thrown away.
+  - **A card being made** is written with the one it replaces, and settled by the pass from what
+    the relay has: that card, and it is made; the one it replaces, and it is not, once the 24
+    hours in which it can be finished are over; neither, and which was good last cannot be told,
+    so nothing is given back. Until it is settled nothing is given back either. Settled so from
+    the relay's word, a relay restored before the pass had seen the new card there would have the
+    old one taken for good: that takes a failed write and a restore between two passes.
+  - **When it cannot be written, no card is asked for**, and the person is told. Except with a
+    list that will not open: nothing is ever given back from that, and a card is all there is left
+    to end sharing with, so one is made.
+  - **A cancel is written as void first too, and asked for even when it cannot be**, as sharing is
+    about to end. The device then still takes the cancelled card for good, until another is made,
+    which is what the person is told to do next.
 - **Void cards are kept with no limit** (review of #354). The relay keeps 100, but the card in a
   backup can be older than any number of them, and one forgotten here would be left alone.
 - **It is checked with nobody listed too** (review of #354): a void card in use at the relay lets
@@ -3243,9 +3254,12 @@ is put back: the relay lets nobody in while a card is in use.
   before: it is one made before this was kept, or it may be the device's record that is older.
 - **A use the relay forgot is said, and not put back.** Only the card signs a use, so whoever has it
   uses it again. The device knows of one by the card's own signature, not by the relay's account.
-- **A cancel with no answer is asked for again** at once and then less often, the relay silent or
-  not, with no note: it may only never have heard. Once the relay is seen without that card it
-  counts as heard, so one a backup brings back later is said (review of #354).
+- **A cancel the relay did not confirm is asked for again** at once and then less often, the relay
+  silent or not, with no note: it may only never have heard. Once the relay is seen without that
+  card it counts as heard, so one a backup brings back later is said (review of #354). Only the
+  relay the card was for can settle it: another, which never had it, says nothing (second review).
+- **Before this computer is enrolled at a new relay, nothing is asked of it for a card** and
+  nothing is logged (second review of #354), as long as nobody is sent to.
 - **Said under Sharing, and pointed to at the top of the dashboard**, since the note is far down
   the page and is found with nobody looking: main tells an open page to read it.
 - **What it cannot stop: a backup from while a card since called off was in use, restored after

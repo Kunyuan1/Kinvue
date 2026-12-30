@@ -153,7 +153,7 @@ export const NO_GOOD_CARD: Record<NoGoodCard, string> = {
     'restored from an older backup, from before a card was called off, and ended sharing by that ' +
     `one. Whoever runs the relay can look into it. ${PAIRED_AGAIN}`,
   unheard:
-    'A recovery card was cancelled here, but the relay did not answer. It most likely did not ' +
+    'A recovery card was cancelled here, but the relay did not confirm it. It most likely did not ' +
     `hear in time, and ended sharing by that card. ${PAIRED_AGAIN}`,
   'not-seen':
     'This computer did not see the recovery card made last being used. It may have been, while ' +

@@ -53,8 +53,9 @@ function sending(records: SessionRecord[], viewers: ApprovedViewer[], gone: stri
     disagreed: { now: () => null, note: async () => undefined, clear: async () => undefined },
     cards: {
       now: () => null,
-      settle: async () => undefined,
+      making: async () => undefined,
       made: async () => undefined,
+      settled: async () => undefined,
       voided: async () => undefined,
       used: async () => undefined,
     },

@@ -1311,7 +1311,7 @@ describe('once a recovery card has ended every share (KV-342)', () => {
   it('says what is known of the card when no good one was seen used, and only then (KV-352)', async () => {
     const SAID = {
       heard: /no recovery card was still good.*older backup/,
-      unheard: /was cancelled here, but the relay did not answer.*did not hear in time/,
+      unheard: /was cancelled here, but the relay did not confirm it.*did not hear in time/,
       'not-seen': /did not see the recovery card made last being used.*may have been.*Or the relay was restored/,
     }
     shown()
