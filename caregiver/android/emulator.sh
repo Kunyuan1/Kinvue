@@ -2,6 +2,7 @@
 # Runs the app's tests on an emulator (KV-329): `emulator.sh 30`, from anywhere, after
 # `./gradlew assembleDebug assembleDebugAndroidTest`. It needs ANDROID_HOME, hardware
 # acceleration, and Android's licences accepted already, which it does not do for anyone.
+# With a folder that `updates.sh make` filled, `emulator.sh 30 <folder>`, the releases in it too.
 #
 # Not a published action, nor Gradle's own managed devices: this is all either would do here, and
 # the last part, two runs with the app ended in between, neither does.
@@ -56,7 +57,8 @@ run() {
 }
 # Each run is the app started afresh: `am instrument` ends it first.
 kept=app.kinvue.caregiver.RestartTest
-run -e notClass $kept
+run -e notClass "$kept,app.kinvue.caregiver.UpdateTest"
 run -e class "$kept#leaves"
 run -e class "$kept#finds"
+if [ $# -gt 1 ]; then "$here/updates.sh" run "$2" "${adb[@]}" || failed=1; fi
 exit $failed

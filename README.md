@@ -506,7 +506,12 @@ caregiver/               `@kinvue/caregiver`: the caregiver's client (#42), for 
   android/               the Android app around that page: what it keeps, the lock, the
                          requests to the relay, and nothing from a backup (KV-327), and the
                          daily reminder, which the phone sets and shows by itself (KV-43).
-                         `emulator.sh` runs its tests on an emulator (KV-329)
+                         `emulator.sh` runs its tests on an emulator (KV-329), and
+                         `updates.sh` the signed app's opening and updating (KV-367)
+  RELEASING.md           for whoever makes the app and puts it on the family's phones: its
+                         key, Google's rules, installing, updating (KV-367)
+  scripts/               `release.ts` builds it from `main`, has it signed, and refuses another
+                         key; `trial.ts` is CI's, and takes only a throwaway one
   dev/                   those screens in a browser on this computer, for trying them. It
                          keeps keys where a page's scripts can read them: never shipped
   tests/                 against the real relay and the check-in device's own code, and
@@ -651,9 +656,19 @@ caregiver\android\gradlew.bat -p caregiver\android connectedDebugAndroidTest
 ```
 
 They set a PIN of 1111, take it off again, and remove the app and what it kept when they are done.
-So not on a phone somebody uses.
+So not on a phone somebody uses. Nor is `installDebug`: no release goes over a debug build, and
+removing one takes its check-ins with it.
 
-The app is not signed for release and is in no store: both are #179's.
+The app that a family installs is signed with a key its owner makes and keeps (KV-367). It is built
+in a folder kept for releases, and nowhere else:
+
+```powershell
+npm run release -w caregiver -- "$HOME\kinvue-caregiver.p12"
+```
+
+[`caregiver/RELEASING.md`](caregiver/RELEASING.md) says how to make the key, what Google has to be
+told first, and how to put the app on a phone and update it. It is in no store, and has not been on
+a real phone yet (#179).
 
 ### The relay (KV-39)
 
@@ -1285,6 +1300,8 @@ a push to it (KV-54).
   in compared with `caregiver/android/app/merged.txt` (KV-327). The app also runs on two
   emulators, Android 11 and 17, with its tests beside it (KV-329): on main always, and on a PR that
   changes `caregiver/`, Capacitor in the lockfile or the workflow (`caregiver/android/changed.sh`).
+  There it is also signed with a throwaway key, opened and updated, as a family's would be
+  (`caregiver/android/updates.sh`, KV-367).
 - **Dependabot** (`.github/dependabot.yml`) opens dependency PRs — weekly for npm, with
   minor and patch bumps grouped into one. They are the one exception to the ticket,
   branch-naming and PR-title rules: no KV number and no `Closes` line. Major versions,
@@ -1505,5 +1522,7 @@ a push to it (KV-54).
 - **Change what the caregiver's phone app may do** → `caregiver/android/` and
   `caregiver/shell/`. `caregiver/tests/shell.test.ts` lists what it may ask Android for, load
   and depend on, and fails on anything else.
+- **Release the caregiver's phone app** → `caregiver/RELEASING.md`, before anything else: the key
+  and the first phone each come once.
 - **Change what a caregiver's phone does with a check-in** → `caregiver/receive.ts`. Read
   threat T13 in `ARCHITECTURE.md` first.

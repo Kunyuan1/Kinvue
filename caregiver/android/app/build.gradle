@@ -10,11 +10,12 @@ android {
         applicationId 'app.kinvue.caregiver'
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 1
-        versionName '0.1.0'
+        // A release's number, which Android lets go up and never down. `release.ts` gives it one.
+        versionCode((findProperty('kinvueBuild') ?: '1') as int)
+        versionName "0.1.0.${versionCode}"
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
-        // It needs two runs, which `emulator.sh` does and Gradle does not.
-        testInstrumentationRunnerArguments notClass: 'app.kinvue.caregiver.RestartTest'
+        // These need more than one run, which `emulator.sh` does and Gradle does not.
+        testInstrumentationRunnerArguments notClass: 'app.kinvue.caregiver.RestartTest,app.kinvue.caregiver.UpdateTest'
     }
     buildFeatures {
         buildConfig = true

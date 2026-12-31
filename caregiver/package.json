@@ -6,7 +6,8 @@
   "type": "module",
   "scripts": {
     "dev": "vite dev --config dev/vite.config.ts",
-    "build": "vite build --config shell/vite.config.ts"
+    "build": "vite build --config shell/vite.config.ts",
+    "release": "node scripts/release.ts"
   },
   "dependencies": {
     "@capacitor/android": "9.2.1",
