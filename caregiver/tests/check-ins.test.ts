@@ -199,15 +199,24 @@ describe('the list of shares', () => {
     expect(secrets.kept.get('shares')).toBe(text)
   })
 
+  it('reads an entry from before a lost relay was counted, or with a count that is not one, as none (KV-364)', async () => {
+    const secrets = memory()
+    const { lost: _lost, ...before } = await live()
+    for (const entry of [before, { ...before, lost: { since: 'Tuesday' } }]) {
+      secrets.kept.set('shares', JSON.stringify({ version: 2, shares: [entry] }))
+      expect(await createShareStore(secrets).list()).toEqual([{ ...before, lost: null }])
+    }
+  })
+
   it('reads an entry from before there were cards as knowing of none (KV-336)', async () => {
     const secrets = memory()
-    const { voidCards: _void, countdown: _countdown, ...before } = await live()
+    const { voidCards: _void, countdown: _countdown, lost: _lost, ...before } = await live()
     secrets.kept.set('shares', JSON.stringify({ version: 1, shares: [before] }))
     const store = createShareStore(secrets)
     expect(await store.list()).toEqual([{ ...before, voidCards: [], countdown: null, lost: null }])
     const cards = { voidCards: [before.device.key], countdown: { card: before.device.key, endsAt: 1 } }
     await store.heardOfCards(ID, cards)
-    expect(await createShareStore(secrets).get(ID)).toEqual({ ...before, ...cards })
+    expect(await createShareStore(secrets).get(ID)).toEqual({ ...before, ...cards, lost: null })
     // Written as a version a build from before refuses, and would not write back without them.
     expect(JSON.parse(secrets.kept.get('shares') ?? '')).toMatchObject({ version: 2 })
     await expect(readKept(secrets, 'shares', 1, 'It')).rejects.toThrow(NewerKeptError)
