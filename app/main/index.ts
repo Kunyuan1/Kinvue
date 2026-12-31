@@ -409,7 +409,7 @@ function registerIpc(
       }
       const sendFrame = createFrameThrottle();
       const log = askedForCaptureLog(process.env)
-        ? createValidationLog(performance.now())
+        ? createValidationLog(performance.now(), (line) => console.warn(line))
         : null;
       const advice = createAdviceFeed({
         send: (line) => event.sender.send("checkin:guidance", line),
@@ -494,10 +494,11 @@ function registerIpc(
         return await toCaptureReply(capture);
       } finally {
         advice.stop();
-        for (const line of log?.lines() ?? []) console.warn(line);
         // Only when it is still ours: a refused capture must not release the
         // slot belonging to the capture that refused it.
         inFlight.release(controller);
+        // Last: nothing that only helps a developer may stand before the release.
+        log?.end(performance.now());
       }
     },
   );

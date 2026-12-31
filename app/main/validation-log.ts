@@ -7,90 +7,63 @@
  * machine has been recorded this way, and is replayed in the gate's tests. This
  * is how to see another. Printed only when `KINVUE_LOG_CAPTURE` asks for it.
  *
+ * Each code is printed once it gives way to another, with how many reports it
+ * had and over how long, so a recording can be replayed exactly. And as it
+ * happens, not at the end: a capture that hangs is the one worth looking at.
+ *
  * It holds the SDK's names for what is wrong with the shot, when they came,
  * and the lines shown. Never a picture, and never a reading.
  */
-
 export interface ValidationLog {
   /** The SDK reported this code. A monotonic clock, as for the guidance gate. */
   reported(name: string, atMs: number): void
   /** The person was shown this line, or null when the line was taken down. */
   shown(line: string | null, atMs: number): void
-  /** The lines to print, in order. None when nothing was reported. */
-  lines(): string[]
+  /** The capture is over: prints the code still being reported. Nothing is printed after it. */
+  end(atMs: number): void
 }
 
-/** How many of a second's changes are printed in order. */
-export const CHANGES_PRINTED = 20
+/** A gap this long between two reports is silence, and printed: it is one of the answers. */
+export const SILENCE_MS = 500
 
-export function createValidationLog(startedAt: number): ValidationLog {
-  const reports: { name: string; at: number }[] = []
-  const lines: { at: number; line: string | null }[] = []
+export function createValidationLog(startedAt: number, print: (line: string) => void): ValidationLog {
+  /** The code being reported, since when, and when it last was. */
+  let run: { name: string; count: number; from: number; last: number } | undefined
+  let onScreen: string | null = null
+  let ended = false
 
-  const inSecond = (at: number): number => Math.floor((at - startedAt) / 1000)
+  const seconds = (ms: number): string => (ms / 1000).toFixed(3)
+  const say = (atMs: number, text: string): void => {
+    if (!ended) print(`[capture] ${seconds(atMs - startedAt).padStart(7)}s ${text}`)
+  }
+
+  /** Stamped with when it was over, so the lines come out in order. */
+  const finish = (atMs: number): void => {
+    if (run === undefined) return
+    say(atMs, `${run.name} x${run.count}, since ${seconds(run.from - startedAt)}s`)
+    if (atMs - run.last >= SILENCE_MS) say(atMs, `nothing reported for ${seconds(atMs - run.last)}s`)
+    run = undefined
+  }
 
   return {
-    reported: (name, atMs) => void reports.push({ name, at: atMs }),
-    shown: (line, atMs) => void lines.push({ at: atMs, line }),
-    lines() {
-      if (reports.length === 0) return []
-
-      const seconds = new Map<number, string[]>()
-      for (const { name, at } of reports) {
-        seconds.set(inSecond(at), [...(seconds.get(inSecond(at)) ?? []), name])
+    reported(name, atMs) {
+      if (run !== undefined && run.name === name && atMs - run.last < SILENCE_MS) {
+        run.count += 1
+        run.last = atMs
+        return
       }
-
-      const printed: { at: number; text: string }[] = lines.map(({ at, line }) => ({
-        at: at - startedAt,
-        text: line === null ? 'the line was taken down' : `shown "${line}"`,
-      }))
-
-      // A second with no report is printed too: silence is one of the answers.
-      for (let second = 0; second <= inSecond(reports.at(-1)!.at); second++) {
-        const names = seconds.get(second) ?? []
-        printed.push({ at: second * 1000, text: summary(names) })
-      }
-
-      const busiest = [...seconds].reduce((most, next) =>
-        runs(next[1]).length > runs(most[1]).length ? next : most,
-      )
-      return [
-        '[capture] what the camera reported, second by second:',
-        // A second's own line first, then what was shown during it.
-        ...printed
-          .sort((a, b) => a.at - b.at)
-          .map(({ at, text }) => `[capture] ${(at / 1000).toFixed(1).padStart(5)}s ${text}`),
-        ...(runs(busiest[1]).length > 1 ? [inOrder(busiest[0], busiest[1])] : []),
-      ]
+      finish(atMs)
+      run = { name, count: 1, from: atMs, last: atMs }
+    },
+    shown(line, atMs) {
+      // The gate sends a line again while it stands. That is not a change.
+      if (line === onScreen) return
+      onScreen = line
+      say(atMs, line === null ? 'the line was taken down' : `shown "${line}"`)
+    },
+    end(atMs) {
+      finish(atMs)
+      ended = true
     },
   }
-}
-
-/** The same name in a row, counted: `TooDark, TooDark, Ok` is two runs. */
-function runs(names: readonly string[]): { name: string; count: number }[] {
-  const found: { name: string; count: number }[] = []
-  for (const name of names) {
-    const last = found.at(-1)
-    if (last?.name === name) last.count += 1
-    else found.push({ name, count: 1 })
-  }
-  return found
-}
-
-/** One second: how often each code came, most first, and how often it changed. */
-function summary(names: readonly string[]): string {
-  if (names.length === 0) return 'nothing reported'
-  const counts = new Map<string, number>()
-  for (const name of names) counts.set(name, (counts.get(name) ?? 0) + 1)
-  const said = [...counts].sort((a, b) => b[1] - a[1]).map(([name, count]) => `${name} ${count}`)
-  const changes = runs(names).length - 1
-  return said.join(', ') + (changes === 0 ? '' : `; changed ${changes} times`)
-}
-
-/** The second that changed most, in the order it came: this is what "in turn" looks like. */
-function inOrder(second: number, names: readonly string[]): string {
-  const all = runs(names)
-  const said = all.slice(0, CHANGES_PRINTED).map(({ name, count }) => `${name} ${count}`)
-  const more = all.length > CHANGES_PRINTED ? ' …' : ''
-  return `[capture] second ${second} changed most, in order: ${said.join(', ')}${more}`
 }

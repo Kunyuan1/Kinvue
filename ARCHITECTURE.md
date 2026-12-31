@@ -672,10 +672,10 @@ written against the type definitions and got this wrong:
   thing wrong it sent one of them for seconds at a time, and did not alternate from frame to
   frame. The most it changed in a second was four times.
 - **The "too dark" burst is the camera's own doing, and not only at the start.** In that capture
-  it came 28 seconds in, as 57 reports again, over two seconds. At that moment the runtime
-  logged that locking the exposure had collapsed the picture's brightness, that the driver has no
-  exposure lock, and that it went back to automatic. A shorter one, of 15, came later. So the
-  picture can go nearly black under someone who has done nothing wrong.
+  it came 28 seconds in, as 57 reports again, in just under two seconds. At that moment the
+  runtime logged that locking the exposure had collapsed the brightness, that the driver has no
+  exposure lock, and that it went back to automatic. A shorter one, of 15, came later. So
+  the picture can go nearly black under someone who has done nothing wrong.
 - **The metrics arrive at different times.** In that capture the first breathing rate
   appeared at ~13s, the first pulse at ~20s, and the first HRV at ~34s. A 30-second
   capture can therefore end before HRV exists at all, which matters because HRV is the
@@ -696,25 +696,29 @@ picture with "Sit back a little" under it, was most likely not that: a recorded 
 same while the camera darkened the picture itself, and the advice was still true. What that
 capture did show was a line swapped for another for half a second, and back.
 
-- **Each problem is timed on its own**, whatever is reported in between. It is over once it has
-  gone unreported for 600 ms, even if the camera stalls and reports nothing:
-  `app/main/advice-feed.ts` asks as time passes, and not only when the SDK speaks.
-- **The camera's own dark takes no line down.** Exposure trouble says nothing of the framing,
-  which cannot be judged in the dark, so until it has lasted 2.5 s that time is left out. A line
-  can therefore outlast its problem by that long, if it was put right in the dark.
-- **The line on screen stays while its problem goes on**, unless another is reported three times
-  as much. Two in turn are about even, so one is said, and the other once it is put right: one
-  thing to do at a time. A fixed order between kinds, such as light before framing, was not
-  chosen. Which one matters more is not known, and how much each is reported is.
-- **With nothing on screen, the one reported most of late is said**, of those that have gone on
-  long enough. Exposure still needs 2.5 s, so the settling burst is not shown.
-- **A shot that is mostly fine is left alone.** Without that rule, a problem in one frame of
-  ten changed the line 48 times a minute.
+- **Each problem is timed on its own.** The SDK gives one code a frame, so another framing
+  problem in between does not count against one. It is over once it has gone unreported for
+  600 ms, even if the camera stalls and reports nothing: `app/main/advice-feed.ts` asks as time
+  passes, and not only when the SDK speaks.
+- **"Fine" takes back as much time as it was reported for**, so a shot that is mostly fine is
+  left alone. Once a line is up its problem counts double, so one on the edge does not blink.
+- **Exposure needs 3 s of being reported, and not 3 s since it first was.** Counted the second
+  way, a burst was believed up to half a second after it had ended, and the recorded one was
+  a frame short of that. It was 2.5 s until a burst of two seconds was recorded.
+- **Until then the dark takes no line down, and helps none up.** Framing cannot be judged in it.
+  A line can therefore outlast its problem by that long, if it was put right in the dark. Once
+  believed, the dark comes before any framing advice, for the same reason.
+- **Otherwise the line on screen stays until its problem is over**: one thing to do at a time.
+  Between two framing problems there is no order, since which matters more is not known.
+- **Time the app was held up is not silence.** Reports are timed as they reach the main process,
+  not by the SDK's own timestamps: nothing says those share a clock with the timer that notices
+  a silence. So no more than 200 ms passes between two calls, however late the second comes.
 
-The numbers were set against made-up streams, each frame drawn at random, which is harsher than
-anyone moves: at worst, with a problem in about a third of the frames, the line changes some
-four times a minute. The recorded capture is replayed in `core/tests/guidance.test.ts`. *Left:*
-it is one person, one camera and one room.
+An earlier version looked back over a second and compared each problem's share of it. It took
+four more tuned numbers, said the same of the recorded capture, and changed the line more often
+on frames drawn at random, which are harsher than anyone moves. There, this one changes it about
+once a minute. The recorded capture is replayed in `core/tests/guidance.test.ts`. *Left:* it is
+one person, one camera and one room.
 
 ### Capture stays in the main process (KV-1, settled on hardware)
 

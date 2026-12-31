@@ -1,58 +1,76 @@
 import { describe, expect, it } from 'vitest'
-import { CHANGES_PRINTED, createValidationLog } from '../main/validation-log'
+import { createValidationLog, SILENCE_MS, type ValidationLog } from '../main/validation-log'
+
+const start = (startedAt = 0): { log: ValidationLog; printed: string[] } => {
+  const printed: string[] = []
+  return { log: createValidationLog(startedAt, (line) => void printed.push(line)), printed }
+}
 
 describe('createValidationLog (KV-234)', () => {
-  it('prints nothing for a capture the SDK never judged', () => {
-    const log = createValidationLog(0)
-    log.shown('Sit back a little.', 500)
+  it('prints each code once it gives way, with how many reports and since when', () => {
+    const { log, printed } = start(1_000)
+    for (const at of [1_960, 1_993, 2_026]) log.reported('kTooDark', at)
+    expect(printed).toEqual([])
 
-    expect(log.lines()).toEqual([])
+    log.reported('kOk', 2_059)
+    expect(printed).toEqual(['[capture]   1.059s kTooDark x3, since 0.960s'])
   })
 
-  it('counts each code by the second, with how often it changed', () => {
-    const log = createValidationLog(1_000)
-    for (const at of [0, 30, 60]) log.reported('kTooDark', 1_000 + at)
-    for (const [i, name] of ['kTooDark', 'kFaceTooClose', 'kTooDark', 'kFaceTooClose', 'kFaceTooClose'].entries()) {
-      log.reported(name, 2_000 + i * 30)
-    }
-
-    expect(log.lines()).toEqual([
-      '[capture] what the camera reported, second by second:',
-      '[capture]   0.0s kTooDark 3',
-      '[capture]   1.0s kFaceTooClose 3, kTooDark 2; changed 3 times',
-      '[capture] second 1 changed most, in order: kTooDark 1, kFaceTooClose 1, kTooDark 1, kFaceTooClose 2',
-    ])
-  })
-
-  it('says so when a second had no report: silence is one of the answers', () => {
-    const log = createValidationLog(0)
+  it('prints as it happens, so a capture that hangs leaves what came before', () => {
+    const { log, printed } = start()
     log.reported('kTooDark', 100)
-    log.reported('kOk', 2_100)
+    log.reported('kFaceTooClose', 133)
+    log.shown('Sit back a little.', 700)
 
-    expect(log.lines()).toContain('[capture]   1.0s nothing reported')
+    expect(printed).toHaveLength(2)
   })
 
-  it('puts the lines the person was shown among them, where they came', () => {
-    const log = createValidationLog(0)
-    log.reported('kFaceTooClose', 100)
-    log.shown('Sit back a little.', 500)
-    log.reported('kOk', 1_100)
-    log.shown(null, 1_600)
+  it('prints the code still being reported when the capture ends, and nothing after', () => {
+    const { log, printed } = start()
+    log.reported('kOk', 100)
+    log.end(200)
+    log.reported('kTooDark', 300)
+    log.shown('Sit back a little.', 300)
+    log.end(400)
 
-    expect(log.lines().slice(1, 5)).toEqual([
-      '[capture]   0.0s kFaceTooClose 1',
-      '[capture]   0.5s shown "Sit back a little."',
-      '[capture]   1.0s kOk 1',
-      '[capture]   1.6s the line was taken down',
+    expect(printed).toEqual(['[capture]   0.200s kOk x1, since 0.100s'])
+  })
+
+  it('says so when nothing was reported for a while: silence is one of the answers', () => {
+    const { log, printed } = start()
+    log.reported('kOk', 100)
+    log.reported('kOk', 100 + SILENCE_MS)
+    log.end(650)
+
+    expect(printed).toEqual([
+      '[capture]   0.600s kOk x1, since 0.100s',
+      '[capture]   0.600s nothing reported for 0.500s',
+      '[capture]   0.650s kOk x1, since 0.600s',
     ])
   })
 
-  it('prints only the start of a second that changed at every frame', () => {
-    const log = createValidationLog(0)
-    for (let i = 0; i < 40; i++) log.reported(i % 2 === 0 ? 'kTooDark' : 'kFaceTooClose', i * 20)
-    const last = log.lines().at(-1)!
+  it('keeps every line in the order of its time, shown ones included', () => {
+    const { log, printed } = start()
+    log.reported('kFaceTooClose', 1_500)
+    log.shown('Sit back a little.', 1_960)
+    log.reported('kOk', 1_990)
+    log.shown(null, 2_600)
+    log.end(2_600)
 
-    expect(last.split(', ').length - 1).toBe(CHANGES_PRINTED)
-    expect(last.endsWith(' …')).toBe(true)
+    const times = printed.map((line) => Number(/ ([\d.]+)s /.exec(line)![1]))
+    expect(printed).toHaveLength(5)
+    expect(times).toEqual([...times].sort((a, b) => a - b))
+  })
+
+  it('prints a line once, however often it is sent again', () => {
+    const { log, printed } = start()
+    log.shown('Sit back a little.', 400)
+    log.shown('Sit back a little.', 4_400)
+    log.shown(null, 5_000)
+
+    expect(printed).toEqual([
+      '[capture]   0.400s shown "Sit back a little."',
+      '[capture]   5.000s the line was taken down',
+    ])
   })
 })

@@ -31,10 +31,13 @@ export function createAdviceFeed(options: {
   // One gate per capture, so nothing carries over from the last one.
   const gate = createGuidanceGate()
 
+  let stopped = false
+
   const ask = (question: (atMs: number) => GuidanceUpdate | null): void => {
     // Checked before the gate is asked, not after: asking records a line as
     // shown, so the gate would believe it reached a screen that had gone.
-    if (!open()) return
+    // A teardown that outran its wait can still report, after the next capture has begun.
+    if (stopped || !open()) return
     const at = now()
     const update = question(at)
     if (update === null) return
@@ -47,6 +50,9 @@ export function createAdviceFeed(options: {
 
   return {
     offer: (advice) => ask((at) => gate.offer(advice, at)),
-    stop: () => clearInterval(passing),
+    stop: () => {
+      stopped = true
+      clearInterval(passing)
+    },
   }
 }

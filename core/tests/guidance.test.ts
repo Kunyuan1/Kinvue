@@ -1,14 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import {
   createGuidanceGate,
-  GUIDANCE_DROP_SHARE,
   GUIDANCE_OVER_MS,
   GUIDANCE_PERSIST_MS,
   GUIDANCE_REPEAT_MS,
-  GUIDANCE_SAY_SHARE,
-  GUIDANCE_TAKEOVER,
   GUIDANCE_TICK_MS,
-  GUIDANCE_WINDOW_MS,
   REPORT_STANDS_MS,
   SETTLING_PERSIST_MS,
   type CaptureGuidance,
@@ -187,6 +183,12 @@ describe('two problems at once (KV-234)', () => {
     expect(read(seen)).toHaveLength(1)
   })
 
+  it('says neither when both are over before they could be believed', () => {
+    const turns = inTurn(CENTRE, CLOSER)
+
+    expect(play(createGuidanceGate(), 0, 5_000, (frame) => (frame < 10 ? turns(frame) : null))).toEqual([])
+  })
+
   it('says one of three as well', () => {
     const seen = play(createGuidanceGate(), 0, 10_000, inTurn(CENTRE, CLOSER, SIT_BACK))
 
@@ -210,10 +212,14 @@ describe('two problems at once (KV-234)', () => {
     expect(changesAMinute(0.5, CENTRE, CLOSER)).toBeLessThan(1.5)
   })
 
+  it('nor when the shot is fine about as often as it is not', () => {
+    for (const share of [0.4, 0.5, 0.6, 0.7]) {
+      expect(changesAMinute(share, CENTRE, null), `${share}`).toBeLessThan(1.5)
+    }
+  })
+
   it('leaves a shot that is mostly fine alone', () => {
-    // Without the rule for it, a problem in one frame of ten changed the line 48 times a minute.
-    expect(changesAMinute(0.2, CENTRE, null)).toBeLessThan(1.5)
-    expect(changesAMinute(0.1, CENTRE, null)).toBe(0)
+    for (const share of [0.1, 0.2, 0.3]) expect(changesAMinute(share, CENTRE, null)).toBe(0)
   })
 
   it('says the other once the first is put right', () => {
@@ -227,23 +233,22 @@ describe('two problems at once (KV-234)', () => {
   })
 
   it('says the dark, though a framing problem is reported in between', () => {
-    // The easiest to starve: it had to go 2.5 s without one frame of anything else.
+    // The easiest to starve: it once had to go without one frame of anything else. And
+    // never the framing line first: nobody can judge that in the dark.
     const gate = createGuidanceGate()
     const seen = play(gate, 0, 5_000, (frame) => (frame % 5 === 0 ? SIT_BACK : TOO_DARK))
 
-    const dark = seen.find(({ line }) => line === TOO_DARK.message)!
-    expect(read(seen).at(-1)).toBe(TOO_DARK.message)
-    expect(dark.at).toBeGreaterThanOrEqual(SETTLING_PERSIST_MS)
-    expect(dark.at).toBeLessThan(SETTLING_PERSIST_MS + 1_000)
+    expect(read(seen)).toEqual([TOO_DARK.message])
+    expect(seen[0]!.at).toBeGreaterThanOrEqual(SETTLING_PERSIST_MS)
+    expect(seen[0]!.at).toBeLessThan(SETTLING_PERSIST_MS + 1_000)
   })
 
-  it('gives way to a problem reported far more, while its own still comes now and then', () => {
+  it('gives way to the dark, while its own problem still comes now and then', () => {
     const gate = createGuidanceGate()
     play(gate, 0, 2_000, () => SIT_BACK)
-    const seen = play(gate, 2_000, 6_000, (frame) => (frame % 4 === 0 ? SIT_BACK : TOO_DARK))
+    const seen = play(gate, 2_000, 8_000, (frame) => (frame % 4 === 0 ? SIT_BACK : TOO_DARK))
 
-    expect(read(seen)).toEqual([SIT_BACK.message, TOO_DARK.message].slice(-read(seen).length))
-    expect(seen.at(-1)!.line).toBe(TOO_DARK.message)
+    expect(read(seen)).toEqual([SIT_BACK.message, TOO_DARK.message])
   })
 
   it('does not say the settling burst, with a framing problem in the same second', () => {
@@ -252,7 +257,7 @@ describe('two problems at once (KV-234)', () => {
       frame >= 30 ? null : frame % 2 === 0 ? TOO_DARK : CLOSER,
     )
 
-    expect(read(seen)).toEqual([CLOSER.message, null])
+    expect(read(seen)).toEqual([])
   })
 })
 
@@ -272,15 +277,6 @@ describe('one problem put right with two still there (KV-234)', () => {
     play(gate, 0, 2_000, () => SIT_BACK)
 
     expect(read(play(gate, 2_000, 5_000, inTurn(CLOSER, CENTRE, TOO_LOW)))).not.toContain(null)
-  })
-
-  it('says the one reported more, where both have gone on', () => {
-    const gate = createGuidanceGate()
-    play(gate, 0, 2_000, () => SIT_BACK)
-    play(gate, 2_000, 3_000, inTurn(SIT_BACK, CLOSER, SIT_BACK, CENTRE, SIT_BACK, CENTRE))
-    const seen = play(gate, 3_000, 6_000, inTurn(CLOSER, CENTRE, CENTRE))
-
-    expect(read(seen)).toEqual([CENTRE.message])
   })
 
   it('does not take one stray report for a problem, straight after another', () => {
@@ -316,6 +312,8 @@ describe('a line does not outlast its problem (KV-234)', () => {
 
     expect(read(seen).at(-1)).toBeNull()
     expect(read(seen).filter((line) => line !== null).length).toBeLessThanOrEqual(1)
+    // However long it had been up.
+    expect(seen.find(({ line }) => line === null)!.at).toBeLessThan(2_000 + 1_500)
   })
 
   it('gives way to the dark once that is believed, and is kept until then', () => {
@@ -357,16 +355,39 @@ describe('the settling burst, however it is reported', () => {
   })
 
   it('has numbers that can work together', () => {
-    // A lone report must not be enough to put a line up, three in turn must be, and two in
-    // turn must not be a takeover.
+    // A lone report must not be enough to put a line up, nor a missed tick be a stall.
     expect(REPORT_STANDS_MS).toBeLessThan(GUIDANCE_PERSIST_MS)
-    expect(GUIDANCE_SAY_SHARE).toBeLessThan(1 / 3)
-    expect(GUIDANCE_WINDOW_MS * GUIDANCE_DROP_SHARE).toBeLessThan(GUIDANCE_PERSIST_MS * GUIDANCE_SAY_SHARE)
-    expect(GUIDANCE_TAKEOVER).toBeGreaterThan(1)
-    expect(GUIDANCE_OVER_MS).toBeLessThan(GUIDANCE_WINDOW_MS)
+    expect(GUIDANCE_TICK_MS).toBeLessThan(REPORT_STANDS_MS)
     // A line is up for long enough to be over only after the next can be said, or the
     // reassurance would show in between.
     expect(GUIDANCE_OVER_MS).toBeGreaterThanOrEqual(GUIDANCE_PERSIST_MS)
+  })
+})
+
+describe('the dark the camera makes by itself, of any length up to the wait', () => {
+  // The recorded one was 57. Counting from the first report, and not what was reported,
+  // had one of 58 believed half a second after it was over.
+  it.each([57, 58, 60, 70, 80])('is never said, not even once it is over: %i frames', (count) => {
+    const alone = play(createGuidanceGate(), 0, 10_000, (frame) => (frame < count ? TOO_DARK : null))
+    expect(alone).toEqual([])
+
+    const gate = createGuidanceGate()
+    play(gate, 0, 2_000, () => SIT_BACK)
+    const during = play(gate, 2_000, 12_000, (frame) => (frame < count ? TOO_DARK : SIT_BACK))
+    expect(read(during)).toEqual([SIT_BACK.message])
+  })
+})
+
+describe('the app held up (KV-234)', () => {
+  it.each([['the timer', true], ['a report', false]])('does not blink the line, whichever comes first: %s', (_first, tickFirst) => {
+    const gate = createGuidanceGate()
+    play(gate, 0, 2_000, () => SIT_BACK)
+
+    // Two seconds of nothing, not even a tick, and then every report that waited, at once.
+    const late = [...Array.from({ length: 60 }, () => gate.offer(SIT_BACK, 4_000))]
+    const all = tickFirst ? [gate.tick(4_000), ...late] : late
+    expect(all.filter((update) => update !== null && 'clear' in update)).toEqual([])
+    expect(read(play(gate, 4_000, 8_000, () => SIT_BACK))).not.toContain(null)
   })
 })
 

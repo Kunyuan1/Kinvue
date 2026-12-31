@@ -24,8 +24,9 @@
  *
  * Until KV-234 a problem had to be reported without a break. Two in turn then
  * kept each other from ever being said, and a line already on screen stayed
- * there. Each is now timed on its own, so what else is reported in between does
- * not matter.
+ * there. Each is now timed on its own: another framing problem in between does
+ * not count against it, and "fine" takes back as much time as it was reported
+ * for, so a shot that is mostly fine is left alone.
  *
  * The SDK reports one code with each frame, "fine" included, as a recorded
  * capture showed (KV-234). So a report counts only for a moment, and `tick` lets
@@ -58,41 +59,21 @@ export const GUIDANCE_PERSIST_MS = 400
 export const GUIDANCE_OVER_MS = 600
 
 /**
- * How long exposure advice must have been reported. Past the observed settling
- * burst, so a room that is genuinely too dark is still reported — a few seconds
- * later than a framing problem, which is the cost of not crying wolf on every
- * check-in.
+ * How long exposure advice must have been reported. Well past the longest burst
+ * the camera has made by itself, which was two seconds, so a room that is
+ * genuinely too dark is still reported, a few seconds later than a framing
+ * problem. That is the cost of not crying wolf on every check-in.
  */
-export const SETTLING_PERSIST_MS = 2_500
+export const SETTLING_PERSIST_MS = 3_000
 
 /** A line already on screen is not re-sent more often than this. */
 export const GUIDANCE_REPEAT_MS = 4_000
 
-/** How far back the gate looks to see which problem was reported most. */
-export const GUIDANCE_WINDOW_MS = 1_000
-
 /**
- * A problem is said once it has had this much of the time all those going on
- * were reported for. Low enough for the worst of three reported in turn.
- * Together they must have had `GUIDANCE_PERSIST_MS` of the window, so a shot
- * that is mostly fine is left alone.
+ * A report counts until the next one, but no longer than this. Nor does more
+ * than this pass between two calls: `tick` comes far more often, so a longer gap
+ * is the app being held up, which says nothing of the camera.
  */
-export const GUIDANCE_SAY_SHARE = 0.3
-
-/**
- * A line comes down once its problem has less of the window than this. Well
- * under what puts one up, so a problem on the edge does not blink.
- */
-export const GUIDANCE_DROP_SHARE = 0.1
-
-/**
- * How many times longer than the line's own problem another must have been
- * reported to take its place while both go on. Two reported in turn are about
- * even, so the line stays, and the other is said once the first is put right.
- */
-export const GUIDANCE_TAKEOVER = 3
-
-/** A report counts until the next one, but no longer than this. */
 export const REPORT_STANDS_MS = 200
 
 /** How often `tick` is called during a capture. */
@@ -109,26 +90,21 @@ export interface GuidanceGate {
   tick(atMs: number): GuidanceUpdate | null
 }
 
-/** A stretch of time with one thing reported, or with nothing: `message` is then null. */
-interface Stretch {
-  message: string | null
-  from: number
-  to: number
-}
-
 /** A problem going on now. */
 interface Problem {
-  since: number
-  /** How long it must have gone on before it is believed. */
-  needed: number
-  settlingArtefact: boolean
+  /** The picture is too dark or too bright, which a camera also does by itself. */
+  exposure: boolean
+  /** For how long it has been reported, less what counted against it. */
+  held: number
+  /** Time other framing problems have had since it was last reported. */
+  between: number
   /** For how long it has not been reported, since it last was. */
   unseen: number
+  /** It has been reported for long enough to say. Stays so until it is over. */
+  believed: boolean
 }
 
 export function createGuidanceGate(): GuidanceGate {
-  /** What was reported lately, oldest first and without gaps. */
-  let stretches: Stretch[] = []
   const going = new Map<string, Problem>()
 
   /** The latest report, and until when it counts. */
@@ -140,99 +116,84 @@ export function createGuidanceGate(): GuidanceGate {
   let onScreen: string | undefined
   let sentAt = 0
 
-  /**
-   * Exposure trouble too short to believe: the camera's own, while it settles or
-   * tries to lock its exposure. It says nothing of the framing, which cannot be
-   * judged in the dark, so that time is left out of everything else.
-   */
-  const cameraOwn = (message: string | null): boolean => {
-    const problem = message === null ? undefined : going.get(message)
-    return problem?.settlingArtefact === true && now - problem.since < problem.needed
+  const seen = (problem: Problem, passed: number): void => {
+    // The SDK gives one code a frame, so time another framing problem had is
+    // not time this one was gone, if it then comes back.
+    problem.held += problem.between + passed
+    problem.between = 0
+    problem.unseen = 0
+    const needed = problem.exposure ? SETTLING_PERSIST_MS : GUIDANCE_PERSIST_MS
+    if (problem.believed) {
+      // Counted twice, so a line comes down only once its problem is in less than a third
+      // of the frames, and takes half of them to go up: on the edge, it does not blink.
+      problem.held = Math.min(problem.held + passed, GUIDANCE_OVER_MS)
+    } else if (problem.held >= needed) {
+      problem.believed = true
+      // So that it takes as long to be over, however long it took to be said.
+      problem.held = GUIDANCE_OVER_MS
+    }
   }
 
-  /** Time passes with one thing reported, or nothing. */
+  /** Time passes with one thing reported, or with none: `message` is then null. */
   const pass = (message: string | null, to: number): void => {
     if (to <= now) return
     const passed = to - now
-    const last = stretches.at(-1)
-    if (last?.message === message) last.to = to
-    else stretches.push({ message, from: now, to })
     now = to
 
-    const own = cameraOwn(message)
+    const said = message === null ? undefined : going.get(message)
+    if (said !== undefined) seen(said, passed)
+    // Exposure trouble too short to believe is the camera's own, while it
+    // settles or tries to lock its exposure. Framing cannot be judged in the
+    // dark, so that takes no line down, and does not help one up either.
+    const cameraOwn = said?.exposure === true && !said.believed
+
     for (const [name, problem] of going) {
-      if (name === message) problem.unseen = 0
-      else if (!own) problem.unseen += passed
-      if (problem.unseen >= GUIDANCE_OVER_MS) going.delete(name)
+      if (problem === said || (cameraOwn && problem.believed)) continue
+      problem.unseen += passed
+      if (said !== undefined && !said.exposure) {
+        if (!problem.exposure) problem.between += passed
+      } else {
+        problem.held -= passed
+      }
+      if (problem.unseen >= GUIDANCE_OVER_MS || problem.held <= 0) going.delete(name)
     }
   }
 
   /** The last report counts until now, or as long as it stands. */
   const catchUp = (atMs: number): void => {
     if (reported !== null) pass(reported, Math.min(stands, atMs))
+    now = Math.max(now, atMs - REPORT_STANDS_MS)
     pass(null, atMs)
   }
 
-  /** How much of the window each thing was reported for. */
-  const held = (): Map<string, number> => {
-    const found = new Map<string, number>()
-    let left = GUIDANCE_WINDOW_MS
-    let first = stretches.length
-    while (first > 0 && left > 0) {
-      const { message, from, to } = stretches[--first]!
-      if (cameraOwn(message)) continue
-      const counted = Math.min(to - from, left)
-      left -= counted
-      if (message !== null) found.set(message, (found.get(message) ?? 0) + counted)
-    }
-    stretches = stretches.slice(first)
-    return found
-  }
-
-  /** The problem worth saying: gone on for long enough, and reported most of late. */
-  const worst = (times: Map<string, number>): { message: string; time: number } | undefined => {
-    // Of those still going on: one just put right must not hold back what is left.
-    const together = [...going.keys()].reduce((sum, name) => sum + (times.get(name) ?? 0), 0)
-    // A shot that is mostly fine is not one to interrupt. Without this, a problem
-    // in one frame of ten changed the line 48 times a minute.
-    if (together < GUIDANCE_PERSIST_MS) return undefined
-
-    let found: { message: string; time: number } | undefined
-    for (const [message, { since, needed }] of going) {
-      const time = times.get(message) ?? 0
-      if (now - since < needed || time < together * GUIDANCE_SAY_SHARE) continue
-      if (found === undefined || time > found.time) found = { message, time }
-    }
-    return found
-  }
-
-  const show = (message: string): GuidanceUpdate => {
-    onScreen = message
-    sentAt = now
-    return { show: message }
+  /** What the person should be reading now. */
+  const line = (): string | undefined => {
+    const believed = [...going].filter(([, { believed }]) => believed)
+    // The dark first: until there is light, framing cannot be judged.
+    const [first] =
+      believed.find(([, { exposure }]) => exposure) ??
+      // One thing to do at a time: what is on screen stays until it is over.
+      believed.find(([message]) => message === onScreen) ??
+      believed.sort(([, a], [, b]) => a.unseen - b.unseen)[0] ??
+      []
+    return first
   }
 
   const decide = (): GuidanceUpdate | null => {
-    const times = held()
-    const next = worst(times)
-
-    if (onScreen !== undefined) {
-      const time = times.get(onScreen) ?? 0
-      const goesOn = going.has(onScreen) && time >= GUIDANCE_WINDOW_MS * GUIDANCE_DROP_SHARE
-      if (goesOn && (next === undefined || next.time < time * GUIDANCE_TAKEOVER)) {
-        // Already on screen: repeat only once it is stale, so the line does not
-        // keep pulling attention back while the person is acting on it.
-        return now - sentAt < GUIDANCE_REPEAT_MS ? null : show(onScreen)
-      }
+    const next = line()
+    if (next === undefined) {
+      if (onScreen === undefined) return null
       // Taking a line down is advice too — someone who sat back when told to
       // must not still be reading "sit back" thirty seconds later.
-      if (next === undefined) {
-        onScreen = undefined
-        return { clear: true }
-      }
+      onScreen = undefined
+      return { clear: true }
     }
-
-    return next === undefined ? null : show(next.message)
+    // Already on screen: repeat only once it is stale, so the line does not
+    // keep pulling attention back while the person is acting on it.
+    if (next === onScreen && now - sentAt < GUIDANCE_REPEAT_MS) return null
+    onScreen = next
+    sentAt = now
+    return { show: next }
   }
 
   return {
@@ -242,10 +203,11 @@ export function createGuidanceGate(): GuidanceGate {
       stands = atMs + REPORT_STANDS_MS
       if (advice !== null && !going.has(advice.message)) {
         going.set(advice.message, {
-          since: atMs,
-          needed: advice.settlingArtefact ? SETTLING_PERSIST_MS : GUIDANCE_PERSIST_MS,
-          settlingArtefact: advice.settlingArtefact,
+          exposure: advice.settlingArtefact,
+          held: 0,
+          between: 0,
           unseen: 0,
+          believed: false,
         })
       }
       return decide()
