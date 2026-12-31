@@ -35,12 +35,14 @@ export const WATCHED = /^(?:app\/)?node_modules\/(electron|koffi|@smartspectra\/
 /**
  * Files whose change runs the boot job too: the job and what it runs. A change
  * to the check is checked by running it, rather than waiting for the next bump
- * to find it broken.
+ * to find it broken. And `.npmrc`, which says how koffi and the runtimes are
+ * installed: no version moves, and what is there to load can (KV-147).
  */
 export const CHECK_FILES = [
   '.github/workflows/ci.yml',
   'app/scripts/bump-check.ts',
   'app/scripts/sdk-smoke.cjs',
+  '.npmrc',
 ]
 
 /** The version of each watched package a lockfile holds, by its `node_modules/…` path. */
@@ -250,7 +252,7 @@ function gate(base: string): void {
   const touched = CHECK_FILES.filter((file) => changed.includes(file))
   const lines = [
     ...bumped.map((m) => `${m.path}: ${m.from ?? 'absent'} → ${m.to ?? 'absent'}`),
-    ...touched.map((file) => `${file} changed: the check runs itself.`),
+    ...touched.map((file) => `${file} changed, so it boots.`),
   ]
   const boot = lines.length > 0
   if (!boot) lines.push('Neither Electron, the SDK nor koffi moved: nothing to boot.')
