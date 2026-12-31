@@ -1,9 +1,8 @@
-import { execFileSync, type StdioOptions } from 'node:child_process'
+import { execFileSync, spawnSync, type StdioOptions } from 'node:child_process'
 import { X509Certificate } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { delimiter, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
-import { pathToFileURL } from 'node:url'
 
 /**
  * Building the caregiver's app and having it signed (KV-367): what the owner's `release.ts` and
@@ -25,6 +24,16 @@ export const ALIAS = 'kinvue'
  */
 export const THROWAWAY = 'CN=throwaway'
 export const GUIDE = 'See caregiver/RELEASING.md.'
+
+/** The fingerprint of the key that signs this app's releases, which is public. */
+export const SIGNER = 'caregiver/android/signer.txt'
+
+export type Git = (...args: string[]) => string
+export const git: Git = (...args) => execFileSync('git', args, { cwd: ROOT, encoding: 'utf8' }).trim()
+
+/** Whose key signs releases, by the commit that is checked out and not by the file, or `null` if it does not say. */
+export const pinOn = (git: Git): string | null =>
+  git('ls-tree', '--name-only', 'HEAD', '--', SIGNER) === '' ? null : git('show', `HEAD:${SIGNER}`).trim()
 
 /** Something the person running this can put right: said without a stack. */
 export class Refusal extends Error {}
@@ -65,9 +74,17 @@ export function newestOf(versions: readonly string[]): string | undefined {
 export const sdkIn = (properties: string): string | undefined =>
   /^sdk\.dir=(.+?)\r?$/m.exec(properties)?.[1]?.replace(/\\(.)/g, '$1')
 
+/** Where the SDK is, by the environment or else by Android Studio's file. Set to nothing is not set. */
+export const sdkOf = (env: NodeJS.ProcessEnv, properties: string | undefined): string | undefined =>
+  env.ANDROID_HOME || (properties === undefined ? undefined : sdkIn(properties))
+
+/** Where a JDK's programs may be, the one that is named first. */
+export const jdksOf = (env: NodeJS.ProcessEnv): string[] =>
+  [env.JAVA_HOME ? join(env.JAVA_HOME, 'bin') : '', ...(env.PATH ?? '').split(delimiter)].filter((folder) => folder !== '')
+
 function apksigner(): string {
   const properties = join(ANDROID, 'local.properties')
-  const sdk = process.env.ANDROID_HOME ?? (existsSync(properties) ? sdkIn(readFileSync(properties, 'utf8')) : undefined)
+  const sdk = sdkOf(process.env, existsSync(properties) ? readFileSync(properties, 'utf8') : undefined)
   const tools = sdk === undefined ? undefined : join(sdk, 'build-tools')
   const newest = tools !== undefined && existsSync(tools) ? newestOf(readdirSync(tools)) : undefined
   if (tools === undefined || newest === undefined) {
@@ -78,11 +95,7 @@ function apksigner(): string {
 
 function jdk(program: 'java' | 'keytool'): string {
   const name = process.platform === 'win32' ? `${program}.exe` : program
-  const folders = [
-    ...(process.env.JAVA_HOME === undefined ? [] : [join(process.env.JAVA_HOME, 'bin')]),
-    ...(process.env.PATH ?? '').split(delimiter),
-  ]
-  const found = folders.map((folder) => join(folder, name)).find((path) => existsSync(path))
+  const found = jdksOf(process.env).map((folder) => join(folder, name)).find((path) => existsSync(path))
   if (found === undefined) throw new Refusal(`${program} was not found. Install a JDK, or set JAVA_HOME. ${GUIDE}`)
   return found
 }
@@ -125,8 +138,51 @@ export function ownerOf(key: string): Signer {
   }
 }
 
+/**
+ * Whose key this says it is, with no password, or `undefined` if it does not say. The guide has the
+ * key made with its certificate readable, which every app it signs shows anyway. **Only to tell a
+ * wrong key before the wait**: nothing has checked the file, so what signed the app is asked after.
+ */
+export function claimOf(key: string): Signer | undefined {
+  const dir = mkdtempSync(join(tmpdir(), 'kinvue-key-'))
+  const file = join(dir, 'certificate')
+  try {
+    // No password, which `keytool` takes for a wish to see what is not locked.
+    spawnSync(jdk('keytool'), ['-exportcert', '-keystore', key, '-alias', ALIAS, '-file', file], { input: '\n', stdio: ['pipe', 'ignore', 'ignore'] })
+    // Of a locked one it makes a file with nothing in it.
+    return existsSync(file) && statSync(file).size > 0 ? signerOf(readFileSync(file)) : undefined
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+}
+
 /** From wherever npm was asked, which is not where it runs a workspace's script. */
 export const from = (path: string): string => resolve(process.env.INIT_CWD ?? process.cwd(), path)
+
+/** Gradle, as CI runs it: with none left running after, which a later build of something else could use. */
+export const gradle = (number: number): string[] => ['-jar', 'gradle/wrapper/gradle-wrapper.jar', '--no-daemon', 'assembleRelease', `-PkinvueBuild=${String(number)}`]
+
+/**
+ * Leaves an app at `to` only if `accepts`, told who signed it, does not throw. Until then it has
+ * another name, and whatever goes wrong, nothing is left under that one.
+ */
+export function signed(
+  to: string,
+  { sign, signer, accepts }: { sign: (file: string) => void; signer: (file: string) => Signer; accepts: (signer: Signer) => void },
+): Signer {
+  // An app's name, so that wherever a run is cut short, git ignores what it leaves.
+  const unproved = to.replace(/(\.apk)?$/, '.signing.apk')
+  mkdirSync(dirname(to), { recursive: true })
+  try {
+    sign(unproved)
+    const by = signer(unproved)
+    accepts(by)
+    renameSync(unproved, to)
+    return by
+  } finally {
+    rmSync(unproved, { force: true })
+  }
+}
 
 /**
  * Builds the app as `number`, has it signed with `key`, and leaves it at `to` only if `accepts`,
@@ -147,34 +203,30 @@ export async function build(
   const vite = await import('vite')
   await vite.build({ configFile: join(ROOT, 'caregiver/shell/vite.config.ts'), logLevel: 'warn' })
   // Gradle is given nothing to read, so whatever is typed waits for what asks for the password.
-  run(['-jar', 'gradle/wrapper/gradle-wrapper.jar', 'assembleRelease', `-PkinvueBuild=${String(number)}`], ['ignore', 'inherit', 'inherit'])
+  run(gradle(number), ['ignore', 'inherit', 'inherit'])
 
-  // An app's name, so that wherever a run is cut short, git ignores what it leaves.
-  const signed = to.replace(/(\.apk)?$/, '.signing.apk')
-  mkdirSync(dirname(to), { recursive: true })
-  try {
-    console.log(`\nSigning release ${String(number)}. Android's tool asks for the key's password.`)
-    run(
-      ['-jar', signs, 'sign', '--ks', key, '--ks-key-alias', ALIAS, '--v4-signing-enabled', 'false', '--out', signed, 'app/build/outputs/apk/release/app-release-unsigned.apk'],
-      'inherit',
-    )
-    const signer = signerIn(run(['-jar', signs, 'verify', '--print-certs', signed], ['ignore', 'pipe', 'inherit']))
-    accepts(signer)
-    renameSync(signed, to)
-    console.log(`\n${to}\n  release    ${String(number)}\n  signed by  ${signer.digest}`)
-  } finally {
-    rmSync(signed, { force: true })
-  }
+  console.log(`\nSigning release ${String(number)}. Android's tool asks for the key's password.`)
+  const { digest } = signed(to, {
+    sign: (file) =>
+      void run(
+        ['-jar', signs, 'sign', '--ks', key, '--ks-key-alias', ALIAS, '--v4-signing-enabled', 'false', '--out', file, 'app/build/outputs/apk/release/app-release-unsigned.apk'],
+        'inherit',
+      ),
+    signer: (file) => signerIn(run(['-jar', signs, 'verify', '--print-certs', file], ['ignore', 'pipe', 'inherit'])),
+    accepts,
+  })
+  console.log(`\n${to}\n  release    ${String(number)}\n  signed by  ${digest}`)
 }
 
 /**
  * Runs a script's `main`, unless a test is importing it. A refusal is said without a stack.
  *
- * Node names a module by where its file really is, and `argv` by the way it was reached. Through a
- * linked folder the two differ, and the script would build nothing and say nothing (review of #368).
+ * `program` is the script's `import.meta.main`. Paths of our own to compare did nothing through a
+ * linked folder, and said nothing (review of #368). A Node too old to say leaves it undefined, and
+ * then this runs, as in `relay/main.ts` (KV-369).
  */
-export async function start(module: string, main: (args: string[]) => Promise<void>): Promise<void> {
-  if (process.argv[1] === undefined || module !== pathToFileURL(realpathSync(process.argv[1])).href) return
+export async function start(program: boolean | undefined, main: (args: string[]) => Promise<void>): Promise<void> {
+  if (program === false) return
   try {
     await main(process.argv.slice(2))
   } catch (e) {

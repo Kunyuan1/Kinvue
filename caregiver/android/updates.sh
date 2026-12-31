@@ -26,7 +26,8 @@ if [ "$what" = make ]; then
   fi
   signs=$tools/$newest/apksigner
   for key in ours another; do
-    keytool -genkeypair -storetype PKCS12 -keystore "$dir/$key.p12" -storepass throwaway \
+    # Its certificate left readable, as the guide has the family's made.
+    keytool -J-Dkeystore.pkcs12.certProtectionAlgorithm=NONE -genkeypair -storetype PKCS12 -keystore "$dir/$key.p12" -storepass throwaway \
       -alias kinvue -keyalg RSA -keysize 2048 -validity 30 -dname CN=throwaway
   done
   # Typed at the prompt that a person gets, as far as a script can.
@@ -56,7 +57,7 @@ words() {
 number() { "${adb[@]}" shell dumpsys package $app | grep -oE 'versionCode=[0-9]+' | head -1 | cut -d= -f2; }
 
 installs() {
-  "${adb[@]}" install -r "$dir/release-$1.apk"
+  "${adb[@]}" install -r "$dir/release-$1.apk" || fail "release $1 did not install"
   [ "$(number)" = "$1" ] || fail "this is number $(number), and not $1"
   ! "${adb[@]}" shell run-as $app true > /dev/null 2>&1 || fail 'this is a debug build'
 }

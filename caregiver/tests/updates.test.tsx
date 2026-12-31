@@ -26,6 +26,8 @@ it('shows what an earlier version kept, by the words the emulator’s run waits 
   const left = JSON.parse(text('app/src/androidTest/assets/phone.json')) as Record<'secrets' | 'files', Record<string, string>>
   const wanted = [.../else wanted=\((\w+) '([^']+)'\)/.exec(text('updates.sh'))!].slice(1)
   expect(wanted).toHaveLength(2)
+  // As this computer writes the day. The emulator, which writes it as `updates.sh` has it, is American.
+  wanted[1] = new Date(`${wanted[1]!}, 2026`).toLocaleDateString(undefined, { day: 'numeric', month: 'long' })
   const shown = async (kept: ReturnType<typeof phone>): Promise<string> => {
     // As a release is: https alone, and here no answer from anyone.
     const client = createCaregiverClient({ phone: kept, fetch: () => Promise.reject(new TypeError('network')) })

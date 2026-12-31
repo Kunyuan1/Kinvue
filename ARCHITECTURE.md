@@ -3755,24 +3755,37 @@ no backup to come back from (T12). So both are settled before there is a file to
   *Not a tag* (review of #368): pushing one is a step to forget after an app has been handed out,
   and in a public repository it says when this household updates. The count leads back to its commit,
   as the guide shows. An older commit cannot be built again, on purpose, since no phone would take
-  it; a fix goes through `main` like any change.
+  it; a fix goes through `main` like any change. A number that is not above every release already in
+  the folder is refused (third review of #368). *Left:* that is known only while they are kept there.
+- **It is built in a folder that is for nothing else**, which is a worktree on no branch, and refused
+  anywhere else (third review of #368). A release installs this app's packages over what is there, so
+  in the usual checkout the desktop app and the relay would run no more. And since nothing else is
+  kept there, **every file that is not on `main` stops it**, ignored ones too but for what a release
+  leaves itself: vite reads a `postcss.config` from as far up as the root, and npm an `.npmrc`.
 - **The key is compared, not trusted to be the right one.** `caregiver/android/signer.txt` holds its
   fingerprint, and an app signed by any other is deleted before the command ends. **It is read from
   `main` and never from the folder** (review of #368), where it could be edited or deleted. With none
   on `main` there is no release, not even the first: `--first` writes the file and makes no app, so
-  whose key it is has been merged before there is anything to put on a phone.
+  whose key it is has been merged before there is anything to put on a phone. The guide has the key
+  made with its certificate readable without the password, so a wrong one is told before the build.
+  It is public, in every app it signs. That is the file's own word, which nothing has checked, so
+  what signed the app is asked all the same.
 - **A key is for releases or for trials, and never both.** `trial.ts`, which is CI's, builds and signs
   the same way, numbered as told and from any branch. Signed by the family's key, such an app would
   keep every release off the phone it reached. So it takes only a key whose certificate says
-  `CN=throwaway`, `--first` takes none that does, and `npm run release` does not lead to it.
+  `CN=throwaway`, `--first` takes none that does, and `npm run release` does not lead to it. Nor
+  does a trial take the key that `main` names, whatever it is called.
 - **The packages are installed again for each**, since git ignores `node_modules` and would not say
   that one there was old, or patched. The page and Capacitor's Java are built from it. **Only this
   app's, and none runs a script of its own** (review of #368): one that did could change `apksigner`,
-  in a folder its owner can write to, moments before it asks for the password. The emulators'
-  releases are built from packages installed the same way. *Left:* what the build itself runs, vite,
+  in a folder its owner can write to, moments before it asks for the password. CI builds its
+  releases from packages installed the same way. *Left:* what the build itself runs, vite,
   Gradle and their plugins, could do as much, and is trusted (T9, #147).
 - **The first install is checked against nothing.** The phone holds updates to the key of the app it
   has, so whoever hands over the first one is trusted with it. The guide has the owner do it.
+- **That `main` passed on the emulators is for the owner to look at**, before each release, and the
+  release says which commit it was built from. A PR that touches only `core/`, `ui/` or the page's
+  packages is merged without them (KV-329), so `main`'s own run is the first to open its app.
 - **Updates are carried by hand, and nobody is told of one.** An update channel is one more way in
   (T9) for a few phones that one person can reach.
 - **Google's registration comes before the first phone.** Read 2026-12-30: from some time in 2027 a

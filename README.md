@@ -658,7 +658,8 @@ They set a PIN of 1111, take it off again, and remove the app and what it kept w
 So not on a phone somebody uses. Nor is `installDebug`: no release goes over a debug build, and
 removing one takes its check-ins with it.
 
-The app that a family installs is signed with a key its owner makes and keeps (KV-367):
+The app that a family installs is signed with a key its owner makes and keeps (KV-367). It is built
+in a folder kept for releases, and nowhere else:
 
 ```powershell
 npm run release -w caregiver -- "$HOME\kinvue-caregiver.p12"

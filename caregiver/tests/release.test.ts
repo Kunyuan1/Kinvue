@@ -1,10 +1,10 @@
 import { execFileSync, spawnSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { delimiter, dirname, join, resolve } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
-import { askedOf, installs, numberOf, pinFor, pinOf, sameKey } from '../scripts/release'
-import { ALIAS, failed, keyAt, newestOf, Refusal, sdkIn, signerIn, signerOf, THROWAWAY } from '../scripts/signing'
+import { above, askedOf, installs, numberOf, pinFor, release, sameKey, type Does } from '../scripts/release'
+import { ALIAS, claimOf, failed, gradle as gradleArgs, jdksOf, keyAt, newestOf, pinOn, Refusal, sdkIn, sdkOf, signed, signerIn, signerOf, THROWAWAY } from '../scripts/signing'
 import { onlyThrowaway, trialOf } from '../scripts/trial'
 
 /**
@@ -62,6 +62,8 @@ describe('the number of a release', () => {
     const asked: string[] = []
     const said: Record<string, string> = {
       'rev-parse --is-shallow-repository': 'false',
+      'rev-parse --path-format=absolute --git-dir': '/k/.git/worktrees/kinvue-release',
+      'rev-parse --path-format=absolute --git-common-dir': '/k/.git',
       'rev-parse HEAD': 'abc',
       'rev-parse FETCH_HEAD': 'abc',
       'rev-list --count HEAD': '712',
@@ -94,24 +96,83 @@ describe('the number of a release', () => {
     expect(refused({ 'rev-list --count HEAD': '' })).toThrow(/counted no commits/)
   })
 
-  it('leaves the key to `main`, and to nothing beside it', () => {
-    const ours = 'a'.repeat(64)
-    const merged = git({ 'show HEAD:caregiver/android/signer.txt': `${ours}\r\n` }).ask
-    expect(pinOf(merged, false)).toBe(ours)
-    expect(() => pinOf(merged, true)).toThrow(/says already/)
-    // Emptied on `main` is not "none yet": no key is that one.
-    const emptied = pinOf(git({ 'show HEAD:caregiver/android/signer.txt': '' }).ask, false)
-    expect(emptied).toBe('')
-    expect(() => sameKey(ours, emptied!)).toThrow(Refusal)
+  it('is given in a folder for releases alone, since it installs over what is there', () => {
+    const refused = (answers: Record<string, string>) => {
+      const { asked, ask } = git(answers)
+      expect(() => numberOf(ask)).toThrow(/not a folder for releases/)
+      expect(asked.join('\n')).not.toContain('fetch')
+    }
+    refused({ 'rev-parse --path-format=absolute --git-dir': '/k/.git' })
+    refused({ 'branch --show-current': 'remote/KV-1-something' })
+  })
 
-    // With none there, no app: only the file, to be merged.
-    const { ask } = git()
-    expect(() => pinOf(ask, false)).toThrow(/--first/)
-    expect(pinOf(ask, true)).toBeNull()
-    const script = text('caregiver/scripts/release.ts')
-    const first = script.slice(script.indexOf('if (pin === null) {'), script.indexOf('const found = tools()'))
-    expect(first).toMatch(/pinFor\(ownerOf\(key\)\)[\s\S]*return\n {2}}\n {2}$/)
-    expect(first).not.toContain('build(')
+  it('goes up, or no phone would take the app', () => {
+    const made = ['kinvue-99.apk', 'kinvue-712.apk', 'kinvue-900.signing.apk', 'notes.txt']
+    expect(() => above(713, made)).not.toThrow()
+    expect(() => above(1, [])).not.toThrow()
+    expect(() => above(712, made)).toThrow(/is here already/)
+    expect(() => above(711, made)).toThrow(/712 was made here before it[\s\S]*Nobody should remove/)
+  })
+
+  const ours = 'a'.repeat(64)
+  const merged = { 'show HEAD:caregiver/android/signer.txt': `${ours}\r\n` }
+  /** A release with nothing real in it, and what it did, in order. */
+  const tried = async (first: boolean, answers: Record<string, string> = {}, more: Partial<Does> & { signs?: string } = {}) => {
+    const did: string[] = []
+    const does: Does = {
+      git: git(answers).ask,
+      made: () => [],
+      signer: () => undefined,
+      write: (says) => did.push(`write ${says}`),
+      ownerOf: () => ({ digest: ours, name: 'CN=Kinvue' }),
+      claimOf: () => undefined,
+      install: () => did.push('install'),
+      build: async (number, accepts) => {
+        did.push(`build ${String(number)}`)
+        accepts({ digest: more.signs ?? ours, name: 'CN=Kinvue' })
+        did.push('app')
+      },
+      say: () => undefined,
+      ...more,
+    }
+    const refusal = await release({ key: 'k.p12', first }, does).then(
+      () => undefined,
+      (e: unknown) => {
+        expect(e).toBeInstanceOf(Refusal)
+        return (e as Refusal).message
+      },
+    )
+    return { did, refusal }
+  }
+
+  it('is of an app built after its packages are installed again, and signed by the key on `main`', async () => {
+    expect(await tried(false, merged)).toEqual({ did: ['install', 'build 712', 'app'], refusal: undefined })
+    const wrong = await tried(false, merged, { signs: 'b'.repeat(64) })
+    expect(wrong.did).toEqual(['install', 'build 712'])
+    expect(wrong.refusal).toMatch(/not the key that `main` names/)
+    // Told before the wait, by a key that says whose it is. One that says it is ours is still asked.
+    const says = (digest: string) => ({ claimOf: () => ({ digest, name: 'CN=Kinvue' }) })
+    expect(await tried(false, merged, says('b'.repeat(64)))).toEqual({ did: [], refusal: wrong.refusal })
+    expect((await tried(false, merged, { ...says(ours), signs: 'b'.repeat(64) })).did).toEqual(['install', 'build 712'])
+    // Emptied on `main` is not "none yet": no key is that one.
+    expect(pinOn(git({ 'show HEAD:caregiver/android/signer.txt': '' }).ask)).toBe('')
+    expect((await tried(false, { 'show HEAD:caregiver/android/signer.txt': '' })).did).not.toContain('app')
+    // Before the wait for it.
+    expect(await tried(false, merged, { made: () => ['kinvue-713.apk'] })).toEqual({ did: [], refusal: expect.stringContaining('713') })
+  })
+
+  it('makes no app until `main` says whose key it is, the first one included', async () => {
+    expect(await tried(false)).toEqual({ did: [], refusal: expect.stringContaining('with --first') })
+    expect(await tried(true)).toEqual({ did: [`write ${ours}\n`], refusal: undefined })
+    expect(await tried(true, merged)).toEqual({ did: [], refusal: expect.stringContaining('says already') })
+    expect((await tried(true, {}, { ownerOf: () => ({ digest: ours, name: THROWAWAY }) })).did).toEqual([])
+  })
+
+  it('waits for a file that is written and not merged, and writes over no other key’s', async () => {
+    const left = (digest: string) => ({ signer: () => `${digest}\r\n` })
+    expect(await tried(false, {}, left(ours))).toEqual({ did: [], refusal: expect.stringContaining('Merge it first') })
+    expect((await tried(true, {}, left(ours))).refusal).toBeUndefined()
+    expect(await tried(true, {}, left('b'.repeat(64)))).toEqual({ did: [], refusal: expect.stringContaining('another key') })
   })
 
   it('is built from packages installed again, which git would not see were changed', () => {
@@ -119,22 +180,23 @@ describe('the number of a release', () => {
     // None of them with a script to run, on the computer that is about to be told the password.
     expect(installs('npm-cli.js')).toContain('--ignore-scripts')
     // And it is what CI builds the emulators' releases from.
-    const jobs = text('.github/workflows/ci.yml')
-    const emulator = jobs.slice(jobs.indexOf('\n  android-emulator:'), jobs.indexOf('updates.sh make'))
-    expect([...emulator.matchAll(/run: npm (ci.*)$/gm)].map(([, args]) => args!.trim().split(' '))).toEqual([installs('npm-cli.js').slice(1)])
+    // And the release that CI reads the permissions of.
+    const jobs = text('.github/workflows/ci.yml').split(/^(?= {2}[\w-]+:\r?$)/m)
+    for (const job of ['android', 'android-emulator']) {
+      const steps = jobs.find((one) => one.startsWith(`  ${job}:`))!
+      expect([...steps.matchAll(/run: npm (ci.*)$/gm)].map(([, args]) => args!.trim().split(' ')), job).toEqual([installs('npm-cli.js').slice(1)])
+    }
     vi.stubEnv('npm_execpath', undefined)
     expect(() => installs()).toThrow(/npm run release/)
     vi.unstubAllEnvs()
-    const script = text('caregiver/scripts/release.ts')
-    expect(script.lastIndexOf('execFileSync(process.execPath, install,')).toBeGreaterThan(script.lastIndexOf('numberOf(git)'))
-    expect(script.lastIndexOf('execFileSync(process.execPath, install,')).toBeLessThan(script.lastIndexOf('await build('))
   })
 
   // Git itself, for what only it can say. One repository, since each command is a program started,
   // which takes a busy Windows computer half a second.
-  it('counts as changes what the app is built from, and nothing beside it', () => {
+  it('counts as a change whatever is not on `main`, but for what a release leaves', () => {
     const repo = join(dir, 'checkout')
-    mkdirSync(join(repo, 'core'), { recursive: true })
+    const at = (path: string): string => join(repo, path)
+    mkdirSync(at('caregiver/android'), { recursive: true })
     // Git tells a hook which repository it is in, over whatever folder this names. Run by the
     // pre-commit hook, these would be commits in the real one.
     const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('GIT_')))
@@ -146,24 +208,39 @@ describe('the number of a release', () => {
         stdio: ['ignore', 'pipe', 'ignore'],
       }).trim()
     run('init', '--quiet', '-b', 'main')
-    run('commit', '--quiet', '--allow-empty', '-m', 'one')
+    for (const path of ['.gitignore', 'caregiver/android/.gitignore']) writeFileSync(at(path), text(path))
+    run('add', '.')
+    run('commit', '--quiet', '-m', 'one')
     const ask = (...args: string[]): string =>
       args[0] === 'status' || args[0] === 'rev-list' ? run(...args) : git().ask(...args)
-    writeFileSync(join(repo, 'notes.md'), 'built into nothing')
-    // The first release writes this one, and the next must not be stopped by it.
-    mkdirSync(join(repo, 'caregiver/android'), { recursive: true })
-    writeFileSync(join(repo, 'caregiver/android/signer.txt'), '')
+    // What is there after one, and the first writes the last, which must not stop the next.
+    for (const path of [
+      'node_modules/a/index.js',
+      'caregiver/android/.gradle/a',
+      'caregiver/android/app/build/a.apk',
+      'caregiver/android/app/src/main/assets/public/index.html',
+      'caregiver/android/local.properties',
+      'caregiver/android/release/kinvue-1.apk',
+      'caregiver/android/signer.txt',
+    ]) {
+      mkdirSync(dirname(at(path)), { recursive: true })
+      writeFileSync(at(path), '')
+    }
     expect(numberOf(ask)).toBe(1)
-    writeFileSync(join(repo, 'core/new.ts'), '')
-    expect(() => numberOf(ask)).toThrow(/core\//)
-    rmSync(join(repo, 'core/new.ts'))
+    // Read by vite, by npm, and by vite again, which git ignores.
+    for (const path of ['postcss.config.cjs', '.npmrc', 'caregiver/.env', 'caregiver/node_modules/a.js']) {
+      mkdirSync(dirname(at(path)), { recursive: true })
+      writeFileSync(at(path), '')
+    }
+    expect(() => numberOf(ask)).toThrow(/^(?=[\s\S]*postcss)(?=[\s\S]*npmrc)(?=[\s\S]*caregiver\/\.env)(?=[\s\S]*caregiver\/node_modules)/)
+    for (const path of ['postcss.config.cjs', '.npmrc', 'caregiver/.env', 'caregiver/node_modules']) rmSync(at(path), { recursive: true })
     // Merged, it is a file like any other.
     run('add', 'caregiver')
     run('commit', '--quiet', '-m', 'two')
     expect(numberOf(ask)).toBe(2)
-    writeFileSync(join(repo, 'caregiver/android/signer.txt'), 'another')
+    writeFileSync(at('caregiver/android/signer.txt'), 'another')
     expect(() => numberOf(ask)).toThrow(/signer\.txt/)
-    rmSync(join(repo, 'caregiver/android/signer.txt'))
+    rmSync(at('caregiver/android/signer.txt'))
     expect(() => numberOf(ask)).toThrow(/signer\.txt/)
   }, 30_000)
 })
@@ -201,16 +278,73 @@ describe('who signed it', () => {
   it('is never the family’s key in a trial', () => {
     const { name } = signerIn(printed(ours))
     expect(text('caregiver/RELEASING.md')).toContain(`-dname "${name}"`)
-    expect(() => onlyThrowaway({ digest: ours, name })).toThrow(Refusal)
-    expect(() => onlyThrowaway({ digest: ours, name: `${THROWAWAY}, O=x` })).toThrow(Refusal)
-    expect(() => onlyThrowaway({ digest: ours, name: THROWAWAY })).not.toThrow()
+    for (const pin of [null, another]) {
+      expect(() => onlyThrowaway({ digest: ours, name }, pin)).toThrow(Refusal)
+      expect(() => onlyThrowaway({ digest: ours, name: `${THROWAWAY}, O=x` }, pin)).toThrow(Refusal)
+      expect(() => onlyThrowaway({ digest: ours, name: THROWAWAY }, pin)).not.toThrow()
+    }
+    // Whatever it is named, once `main` says whose it is.
+    expect(() => onlyThrowaway({ digest: ours, name: THROWAWAY }, ours)).toThrow(/signs releases/)
     // And the other way: named as they are, it could be in one, so it signs no release.
     expect(pinFor({ digest: ours, name })).toBe(`${ours}\n`)
-    expect(() => pinFor({ digest: ours, name: THROWAWAY })).toThrow(Refusal)
+    // Of several parts, as Node writes them and as `apksigner` may.
+    for (const named of [THROWAWAY, `O=x\n${THROWAWAY}`, `${THROWAWAY}, O=x`, `O=x,${THROWAWAY}`]) {
+      expect(() => pinFor({ digest: ours, name: named }), named).toThrow(Refusal)
+    }
     expect(text('caregiver/android/updates.sh')).toContain(`-dname ${THROWAWAY}\n`)
     expect(text('caregiver/scripts/release.ts')).not.toMatch(/trial\.ts|trialOf|onlyThrowaway/)
     expect(text('caregiver/package.json')).not.toMatch(/trial/)
   })
+})
+
+// Made as the guide has it made, by the tool itself. A computer with no JDK has none to make it with.
+const noJdk = spawnSync('keytool', ['-help'], { stdio: 'ignore' }).error !== undefined
+it.skipIf(noJdk)('is told whose a key is with no password, by one made for it, and by no other', () => {
+  const made = (name: string, ...open: string[]): string => {
+    const key = join(dir, name)
+    const args = ['-genkeypair', '-storetype', 'PKCS12', '-keystore', key, '-storepass', 'throwaway', '-alias', ALIAS, '-keyalg', 'EC', '-dname', THROWAWAY]
+    expect(spawnSync('keytool', [...open, ...args], { stdio: 'ignore' }).status).toBe(0)
+    return key
+  }
+  const open = /"(-J-D\S+)"/.exec(text('caregiver/RELEASING.md'))![1]!
+  expect(claimOf(made('open.p12', open))).toEqual({ digest: expect.stringMatching(/^[0-9a-f]{64}$/), name: THROWAWAY })
+  expect(claimOf(made('locked.p12'))).toBeUndefined()
+  // CI signs with one made the same way, by Android's own tool.
+  expect(text('caregiver/android/updates.sh')).toContain(`keytool ${open} -genkeypair`)
+}, 60_000)
+
+it('leaves no app that the wrong key signed, or that nothing was told of', () => {
+  const to = join(dir, 'out/kinvue-7.apk')
+  const by = { digest: 'a'.repeat(64), name: 'CN=Kinvue' }
+  const how = { sign: (file: string) => writeFileSync(file, 'an app'), signer: () => by, accepts: () => undefined }
+  const no = (): never => {
+    throw new Refusal('no')
+  }
+  for (const wrong of [{ accepts: no }, { signer: no }, { sign: (file: string) => (how.sign(file), no()) }]) {
+    expect(() => signed(to, { ...how, ...wrong })).toThrow('no')
+    expect(readdirSync(dirname(to))).toEqual([])
+  }
+  // Nor is it there under its own name while it is being asked about.
+  const seen: string[][] = []
+  expect(signed(to, { ...how, accepts: () => void seen.push(readdirSync(dirname(to))) })).toBe(by)
+  expect(seen).toEqual([['kinvue-7.signing.apk']])
+  expect(readdirSync(dirname(to))).toEqual(['kinvue-7.apk'])
+  // One that is there already stays as it was.
+  expect(() => signed(to, { ...how, sign: (file) => writeFileSync(file, 'another'), accepts: no })).toThrow('no')
+  expect(readFileSync(to, 'utf8')).toBe('an app')
+})
+
+it('builds as CI does, and leaves no Gradle running', () => {
+  expect(gradleArgs(712)).toEqual(expect.arrayContaining(['--no-daemon', 'assembleRelease', '-PkinvueBuild=712']))
+})
+
+it('takes a folder set to nothing for one that is not set', () => {
+  const studio = 'sdk.dir=/home/a/Sdk\n'
+  expect(sdkOf({ ANDROID_HOME: '' }, studio)).toBe('/home/a/Sdk')
+  expect(sdkOf({ ANDROID_HOME: '/sdk' }, studio)).toBe('/sdk')
+  expect(sdkOf({}, undefined)).toBeUndefined()
+  expect(jdksOf({ JAVA_HOME: '', PATH: ['/a', '', '/b'].join(delimiter) })).toEqual(['/a', '/b'])
+  expect(jdksOf({ JAVA_HOME: '/jdk', PATH: '/a' })).toEqual([join('/jdk', 'bin'), '/a'])
 })
 
 it('finds the newest build tools, where Android Studio put them', () => {
@@ -296,9 +430,10 @@ describe('the guide to releasing it', () => {
     expect(guide).toContain(`\`${/applicationId '([^']+)'/.exec(gradle)![1]!}\``)
     const script = text('caregiver/scripts/release.ts')
     expect(guide).toContain('caregiver\\android\\release\\kinvue-<number>.apk')
-    expect(script).toContain('release/kinvue-${String(number)}.apk')
+    expect(script).toContain("join(ANDROID, 'release')")
+    expect(script).toContain('`kinvue-${String(number)}.apk`')
     expect(guide).toContain('`caregiver/android/signer.txt`')
-    expect(script).toContain("'caregiver/android/signer.txt'")
+    expect(text('caregiver/scripts/signing.ts')).toContain("'caregiver/android/signer.txt'")
     const scripts = (JSON.parse(text('caregiver/package.json')) as { scripts: Record<string, string> }).scripts
     expect(scripts.release).toBe('node scripts/release.ts')
     // Every way it is typed is one that the script takes.

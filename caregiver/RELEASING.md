@@ -26,11 +26,13 @@ the key and you keep it.** It is never in this repository, which is public, and 
 With a JDK installed, in PowerShell:
 
 ```powershell
-keytool -genkeypair -storetype PKCS12 -keystore "$HOME\kinvue-caregiver.p12" -alias kinvue -keyalg RSA -keysize 4096 -validity 18250 -dname "CN=Kinvue"
+keytool "-J-Dkeystore.pkcs12.certProtectionAlgorithm=NONE" -genkeypair -storetype PKCS12 -keystore "$HOME\kinvue-caregiver.p12" -alias kinvue -keyalg RSA -keysize 4096 -validity 18250 -dname "CN=Kinvue"
 ```
 
 It asks for a new password twice. Take a long one from a password manager. The name in `-dname` can
-be read by anyone who has the app, so it is not yours.
+be read by anyone who has the app, so it is not yours. The first setting leaves the key's certificate
+readable without the password, as it is in every app the key signs. The key itself stays locked. A
+release then sees at once that it was given the wrong key.
 
 **Keep a second copy of the file somewhere other than this computer**, and the password in a password
 manager, not beside it. Nobody can make this key again: not you, not Google.
@@ -86,7 +88,17 @@ git fetch origin
 git worktree add --detach ..\kinvue-release origin/main
 ```
 
-Then, each time, in that folder:
+Then, each time, **see that `main` passed on the emulators**: nothing else opens the app as the family
+gets it, and a PR that did not touch it is merged without them. A phone that has a release that will
+not open can take only a newer one. This has to say `success`, for the newest commit:
+
+```powershell
+git fetch origin
+gh run list --workflow ci.yml --commit (git rev-parse origin/main)
+```
+
+If anything is merged after that, look again: the release says at the end which commit it was built
+from. Then, in the folder for releases:
 
 ```powershell
 git fetch origin
@@ -96,13 +108,16 @@ npm run release -w caregiver -- "$HOME\kinvue-caregiver.p12"
 ```
 
 It installs the app's packages again, builds it, and then Android's own tool asks for the key's
-password. Nothing of this project's sees it or keeps it. Which key it was can be told only then, so a
-wrong one costs you the whole wait. An app signed by another key than `main` names is deleted, and
-there is nothing to hand out.
+password. Nothing of this project's sees it or keeps it. An app signed by another key than `main` names
+is deleted, and there is nothing to hand out.
 
-**That folder is for releases only.** The desktop app and the relay do not run from it, since their
-packages are not installed there. No package that is may run a script of its own, on the computer
-that is about to be told the password.
+**That folder is for releases only**, and nothing is released anywhere else. The desktop app and the
+relay do not run from it, since their packages are not installed there. No package that is may run a
+script of its own, on the computer that is about to be told the password. A file there that is not on
+`main` stops the release: delete it, or move it out.
+
+**Keep the releases that are in it.** They are how a release knows that its number is higher than the
+last one's.
 
 The app is written to `caregiver\android\release\kinvue-<number>.apk`. The number is how many commits
 `main` has, so it goes up with every change merged, and a phone shows it under Settings, at the end
@@ -111,6 +126,9 @@ of the app's version. To find the commit that release 712 was built from:
 ```powershell
 git rev-list --reverse origin/main | Select-Object -Index (712 - 1)
 ```
+
+If it says that `main` has fewer commits than it had, its history was written again. **Hand nothing
+out, and let nobody remove the app.** Open a ticket: the number has to be raised past the last one.
 
 If `git switch` says that `signer.txt` "would be overwritten", the copy that `--first` left is in the
 way of the merged one. Delete it and switch again.

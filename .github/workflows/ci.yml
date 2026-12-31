@@ -66,8 +66,6 @@ jobs:
     name: Caregiver app on Android (tests + build)
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    env:
-      ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -79,7 +77,8 @@ jobs:
           distribution: temurin
           java-version: 21
           cache: gradle
-      - run: npm ci
+      # As `release.ts` installs them for a real one: this app's alone, and no package's own script.
+      - run: npm ci --ignore-scripts --workspace caregiver --include-workspace-root --no-audit --no-fund
       # The page first: Gradle refuses to pack an app without one.
       - run: npm run build -w caregiver
       - run: ./gradlew --no-daemon testDebugUnitTest assembleDebug assembleRelease
@@ -136,7 +135,7 @@ jobs:
           distribution: temurin
           java-version: 21
           cache: gradle
-      # As `release.ts` installs them for a real one: this app's alone, and no package's own script.
+      # As above, and as `release.ts` does.
       - run: npm ci --ignore-scripts --workspace caregiver --include-workspace-root --no-audit --no-fund
       - run: npm run build -w caregiver
       - run: ./gradlew --no-daemon assembleDebug assembleDebugAndroidTest
