@@ -517,8 +517,9 @@ caregiver/               `@kinvue/caregiver`: the caregiver's client (#42), for 
   tests/                 against the real relay and the check-in device's own code, and
                          bundled as a webview loads it
 
-tests/                   the repo's: the lint guards, the lockfile, the pins, and the
-                         workspaces themselves (KV-38)
+tests/                   the repo's: the lint guards, the lockfile, the pins, the
+                         workspaces themselves (KV-38), and what is run by its path,
+                         through a linked folder (KV-369)
 ```
 
 ---

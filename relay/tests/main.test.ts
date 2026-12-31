@@ -36,7 +36,8 @@ vi.mock('node:fs/promises', async (importOriginal) => {
 
 /**
  * Running the relay (KV-39): its configuration, and starting it, in-process. The built
- * bundle as its own process is checked by hand in the PR, against the same code.
+ * bundle as its own process is checked by hand in the PR, against the same code, but for its
+ * `status`, which `tests/linked-folder.test.ts` runs.
  */
 
 describe('the configuration', () => {

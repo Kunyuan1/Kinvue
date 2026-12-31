@@ -295,7 +295,8 @@ async function runtime(base: string): Promise<void> {
   }
 }
 
-if (process.argv[1] !== undefined && fileURLToPath(import.meta.url) === process.argv[1]) {
+// Not a path of our own to compare: through a linked folder that checked nothing and passed (KV-369).
+if (import.meta.main !== false) {
   const [command, base] = process.argv.slice(2)
   if (base === undefined || base === '' || (command !== 'gate' && command !== 'runtime')) {
     console.error('Usage: node app/scripts/bump-check.ts gate|runtime <base commit>')
