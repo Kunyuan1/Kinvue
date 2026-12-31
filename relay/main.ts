@@ -1,4 +1,3 @@
-import { realpathSync } from 'node:fs'
 import { link, mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { uptime } from 'node:os'
 import { dirname, isAbsolute, join } from 'node:path'
@@ -6,7 +5,6 @@ import { createInterface } from 'node:readline'
 import { type Readable, Writable } from 'node:stream'
 import { BlockList, isIP } from 'node:net'
 import type { AddressInfo } from 'node:net'
-import { pathToFileURL } from 'node:url'
 import { ENROL_TOKEN_TTL_MS } from '@kinvue/core/sync/protocol'
 import {
   BACKUP_DIR_WANTED,
@@ -697,9 +695,10 @@ async function main(): Promise<void> {
   }
 }
 
-// Run only as the program, not when a test imports this file. Its real path, since that is what
-// `import.meta.url` has: through a linked folder nothing would run, and exit 0 (KV-369).
-if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
+// Run only as the program, not when a test imports this file. Node says which, since a path of our
+// own to compare did nothing through a linked folder, and exited 0 (KV-369). A Node too old to say
+// leaves it undefined, and then this runs.
+if (import.meta.main !== false) {
   main().catch((err: unknown) => {
     process.stderr.write(`${err instanceof Error ? err.message : String(err)}\n`)
     process.exitCode = 1
