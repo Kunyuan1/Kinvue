@@ -1313,6 +1313,11 @@ a push to it (KV-54).
   comment `@dependabot unignore @types/node`; `@dependabot show @types/node ignore
   conditions` lists what is held back, when a bump never arrives (see the comment in
   `dependabot.yml`).
+- **No package runs a script when it is installed** (KV-147; `.npmrc`). When a bump or a new
+  package brings one, `tests/install-scripts.test.ts` fails: read the script, and add the package
+  to the list there with why it works without it. On a Dependabot PR that takes a PR of your own.
+  If it does not work without, `ARCHITECTURE.md` says what allowing one would mean. A `pre…` or
+  `post…` script in a `package.json` of ours would not run either.
 - **A red Capacitor bump from Dependabot is a notice, not a PR to fix** (KV-327).
   `caregiver/tests/shell.test.ts` fails when the new release builds with other versions than
   `caregiver/android/variables.gradle` and `caregiver/android/build.gradle` have, and
