@@ -17,6 +17,6 @@
   },
   "devDependencies": {
     "@kinvue/core": "*",
-    "@types/react": "^19.3.0"
+    "@types/react": "^19.3.4"
   }
 }
