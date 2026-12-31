@@ -15,7 +15,10 @@ const seen = (): boolean => document.visibilityState === 'visible'
 export interface OnScreen extends ShareState {
   ask: () => Promise<void>
   toldCalledOff: () => Promise<void>
+  lookAgain: () => Promise<void>
   ended: boolean
+  /** With `ended`: the caregiver stopped following, and nothing says that sharing ended. */
+  left: boolean
 }
 
 /**
@@ -26,6 +29,7 @@ export function useShare(client: CaregiverClient, states: ShareStates, share: Sh
   const { id } = share
   const state = useSyncExternalStore(states.subscribe, () => states.of(id))
   const ended = share.ended || state.held?.ended === true
+  const left = share.left ?? (state.held?.ended === true && state.held.left === true)
 
   // Reading an ended share is what deletes check-ins an app killed as it ended left behind
   // (T12, review of #319), and tries again a removal that failed. Nothing of it is drawn.
@@ -77,5 +81,6 @@ export function useShare(client: CaregiverClient, states: ShareStates, share: Sh
 
   const ask = useCallback(() => states.ask(id), [states, id])
   const toldCalledOff = useCallback(() => states.toldCalledOff(id), [states, id])
-  return { ...state, ask, toldCalledOff, ended }
+  const lookAgain = useCallback(() => states.lookAgain(id), [states, id])
+  return { ...state, ask, toldCalledOff, lookAgain, ended, left }
 }

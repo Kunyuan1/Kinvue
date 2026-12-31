@@ -18,6 +18,7 @@ import {
   gapWords,
   inUseWords,
   latestDay,
+  lostWords,
   notToday,
   startWords,
   storageWords,
@@ -48,6 +49,32 @@ describe('what is said when something is wrong', () => {
     for (const words of said) {
       expect(words).toMatch(/what this phone already had|No newer check-ins come while/)
     }
+  })
+
+  it('has the check-in computer opened before anyone pairs again, when the relay does not know the phone (KV-364)', () => {
+    const words = answerWords({ kind: 'not-known' }) ?? ''
+    expect(words.indexOf('opened at their check-in computer')).toBeGreaterThan(0)
+    expect(words.indexOf('paired again')).toBeGreaterThan(words.indexOf('opened at their check-in computer'))
+  })
+
+  it('says which it is when something answers, and to check this phone when nothing does (review of #366)', () => {
+    const [since, now] = [Date.parse('2026-09-12T12:00:00Z'), Date.parse('2026-09-20T12:00:00Z')]
+    for (const answer of [null, { kind: 'unreachable' }] as const) {
+      const words = lostWords(since, now, answer).join(' ')
+      expect(words).toContain('check first that its internet connection works')
+      expect(words).not.toContain('does answer')
+    }
+    for (const answer of [{ kind: 'not-known' }, { kind: 'refused', status: 404 }] as const) {
+      const words = lostWords(since, now, answer).join(' ')
+      expect(words).toContain('it is not that this phone is offline')
+      expect(words).not.toContain('check first')
+    }
+  })
+
+  it('gives the year only when that was another one (review of #366)', () => {
+    const since = Date.parse('2026-12-28T12:00:00Z')
+    expect(lostWords(since, Date.parse('2027-01-04T12:00:00Z'), null)[0]).toContain('2026')
+    expect(lostWords(since, Date.parse('2026-12-31T12:00:00Z'), null)[0]).not.toContain('2026')
   })
 
   it('says nothing of a delivery that went well, or was only not acknowledged yet', () => {
@@ -313,5 +340,6 @@ describe('a recovery card (KV-344)', () => {
       'Being read. Sharing is no longer set to end, with a message to close',
     )
     expect(atAGlance({ ...nothing, held: { ended: true }, card: inUse }, 0)).toBe('Sharing has ended')
+    expect(atAGlance({ ...nothing, held: { ended: true, left: true } }, 0)).toBe('No longer followed here')
   })
 })

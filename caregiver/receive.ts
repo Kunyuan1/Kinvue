@@ -14,6 +14,7 @@ import {
   isRefusal,
   newlyVoid,
   type RelayAnswer,
+  standingOf,
   type ViewerRelay,
 } from './relay-client'
 import type { Cards, LiveShare } from './shares'
@@ -135,16 +136,22 @@ async function cardsAfter(
   return { voidCards, countdown: (await endingSoon(answer, { ...whose, voidCards })) ?? countdown }
 }
 
+/** The relay will not go by a request's time: this phone's clock and its own are too far apart. */
+const isClock = (answer: RelayAnswer | null): boolean =>
+  answer !== null && isRefusal(answer, 401, 'clock')
+
 export async function receiveOnce(steps: {
   share: LiveShare
   relay: ViewerRelay
   store: CheckInStore
   /** Keeps what the share now knows of the recovery cards. */
   heardOfCards: (cards: Cards) => Promise<void>
+  /** Told whether the relay's answer was any use to this phone (KV-364). */
+  relayLost: (lost: boolean) => Promise<void>
   /** This phone's clock, in milliseconds. */
   now: () => number
 }): Promise<Received> {
-  const { share, relay, store, heardOfCards, now } = steps
+  const { share, relay, store, heardOfCards, relayLost, now } = steps
   // First, so a file that will not open stops here with nothing fetched: fetched and not
   // kept, a delivery would be in the person's list of them and nowhere on this phone. But a
   // file nobody can read is still a copy, so it goes if sharing has ended (T12), which the
@@ -164,6 +171,8 @@ export async function receiveOnce(steps: {
     held = await store.load(whose)
   } catch (err) {
     const said = await relay.standing()
+    const stands = standingOf(said)
+    if (stands !== 'ended' && !isClock(said)) await relayLost(stands !== 'viewer')
     // Told of cards here too, void ones (review of #339) and one in use (KV-344), since the
     // mailbox is not asked for while the file stays shut.
     if (said !== null) await learnOfCards(said)
@@ -173,12 +182,14 @@ export async function receiveOnce(steps: {
   }
 
   const answer = await relay.mailbox()
-  if (answer === null || answer.status >= 500) return { kind: 'unreachable' }
-  const over = await endedBy(answer, whose, now())
+  const over = answer === null ? null : await endedBy(answer, whose, now())
   if (over !== null) return { kind: over }
+  // Neither this nor an ending says the relay is lost: it knows this phone, or may.
+  if (isClock(answer)) return { kind: 'clock' }
+  const waiting = answer?.status === 200 ? mailboxOf(answer.body) : null
+  await relayLost(waiting === null)
+  if (answer === null || answer.status >= 500) return { kind: 'unreachable' }
   if (isRefusal(answer, 401, 'notEnrolled')) return { kind: 'not-known' }
-  if (isRefusal(answer, 401, 'clock')) return { kind: 'clock' }
-  const waiting = answer.status === 200 ? mailboxOf(answer.body) : null
   if (waiting === null) return { kind: 'refused', status: answer.status }
   await learnOfCards(answer)
   // Nothing waits, which says nothing about what stopped the last one.

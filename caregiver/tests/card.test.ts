@@ -143,6 +143,7 @@ describe('the whole way, over the relay', () => {
       filesKey: await random32(),
       voidCards: [],
       countdown: null,
+      lost: null,
     }
     me = await publicKeys(secrets)
     await createShareStore(kept.secrets).add(share)

@@ -309,6 +309,7 @@ export function createViewerPairing(options: {
       filesKey: await random32(),
       voidCards: [],
       countdown: null,
+      lost: null,
     })
     await keeping.remove(NAME)
     last = { step: 'paired', share: h.share }

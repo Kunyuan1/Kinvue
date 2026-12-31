@@ -57,6 +57,7 @@ it('deletes, on the next opening, what an app killed as sharing ended left behin
     filesKey: await random32(),
     voidCards: [],
     countdown: null,
+    lost: null,
   }
   await createShareStore(kept.secrets).add(share)
   await home.relay.enrolViewer(key, receiveKey, home.clock.at)
@@ -149,7 +150,7 @@ it('says when a recovery card will end sharing, that it was called off, and then
   const { key, receiveKey } = await publicKeys(secrets)
   await createShareStore(kept.secrets).add({
     id: '11111111-2222-4333-8444-555555555555', ended: false, name: NAME, pairedAt: null, address: home.base,
-    device: home.keys, secrets, filesKey: await random32(), voidCards: [], countdown: null,
+    device: home.keys, secrets, filesKey: await random32(), voidCards: [], countdown: null, lost: null,
   })
   await home.relay.enrolViewer(key, receiveKey, home.clock.at)
   const messages = history(1).map((r) => checkInMessage(toShared(r, { shareId: 's', painNote: false })!))

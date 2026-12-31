@@ -2,6 +2,7 @@ import { checkName, type NameProblem } from '@kinvue/core/session/people'
 import { isKey, isObject, isPairingValue, type Keys } from '@kinvue/core/sync/protocol'
 import type { Secrets } from './crypto'
 import { type Keeping, oneAtATime, readKept, UnreadableKeptError } from './keeping'
+import { type Lost, lostOf } from './lost'
 import { type CardInUse, relayAddress } from './relay-client'
 
 /**
@@ -52,6 +53,8 @@ export interface LiveShare {
    * (KV-332), or null. Kept so that its being called off can be said, after a restart too.
    */
   countdown: CardInUse | null
+  /** That the relay has been no use of late (KV-364), or null while it is. */
+  lost: Lost | null
 }
 
 /** What a share knows of the household's recovery cards. */
@@ -65,6 +68,11 @@ export interface EndedShare {
   id: string
   ended: true
   name: string | null
+  /**
+   * The caregiver stopped following (KV-317, KV-364), which was cut short of taking it off the
+   * list: nothing says that sharing ended, and it may not have (review of #366).
+   */
+  left?: true
 }
 
 export type Share = LiveShare | EndedShare
@@ -82,8 +90,13 @@ export interface ShareStore {
   rename(id: string, typed: string): Promise<NameProblem | null>
   /** Keeps what a share now knows of the recovery cards. Nothing, for one that has ended. */
   heardOfCards(id: string, cards: Cards): Promise<void>
-  /** Ends a share: its keys go in the same write that says so. */
-  end(id: string): Promise<void>
+  /** Keeps how long the relay has been no use. Nothing, for one that has ended. */
+  relayLost(id: string, lost: Lost | null): Promise<void>
+  /**
+   * Ends a share here: its keys go in the same write that says so. `left` when the caregiver
+   * stopped following, which is no word that sharing ended (review of #366).
+   */
+  end(id: string, left?: true): Promise<void>
   /** Takes an ended share off the list, once the caregiver has been told. */
   forget(id: string): Promise<void>
 }
@@ -92,7 +105,9 @@ const NAME = 'shares'
 /**
  * The list's shape. 2 since KV-336, which keeps what each share knows of recovery cards: a build
  * from before would read it as its own and write it back without them, so it has to refuse it
- * (review of #339). A 1 is read as one that knows of none (`shareOf`).
+ * (review of #339). A 1 is read as one that knows of none (`shareOf`). Not 3 for `lost` (KV-364):
+ * a build that drops it only has it counted again, so going back to one and forward again puts the
+ * offer to stop following off by up to a week.
  */
 export const SHARES_VERSION = 2
 const WHAT = 'The list of who this phone receives check-ins from'
@@ -130,7 +145,7 @@ function shareOf(value: unknown): Share {
   const { id, ended, address, device, secrets, filesKey } = value
   const [name, pairedAt] = [orNull(value.name), orNull(value.pairedAt)]
   if (!isName(name)) throw unreadable('an entry has a name that is not one')
-  if (ended === true) return { id, ended, name }
+  if (ended === true) return { id, ended, name, ...(value.left === true ? { left: true } : {}) }
   if (pairedAt !== null && !isInstant(pairedAt)) throw unreadable('an entry has a date that is not one')
   if (ended !== false) throw unreadable('an entry does not say whether it ended')
   // An address one could have been typed as. Whether this app may use it, `createViewerRelay` says.
@@ -148,7 +163,8 @@ function shareOf(value: unknown): Share {
   if (countdown !== null && !isCountdown(countdown)) {
     throw unreadable('an entry has a card in use that is not one')
   }
-  return { id, ended, name, pairedAt, address, device, secrets, filesKey, voidCards, countdown }
+  const lost = lostOf(value.lost)
+  return { id, ended, name, pairedAt, address, device, secrets, filesKey, voidCards, countdown, lost }
 }
 
 export function createShareStore(secrets: Keeping): ShareStore {
@@ -193,10 +209,16 @@ export function createShareStore(secrets: Keeping): ShareStore {
           shares.map((s) => (s.id === id && !s.ended ? { ...s, voidCards, countdown } : s)),
         )
       }),
-    end: (id) =>
+    relayLost: (id, lost) =>
       exclusive(async () => {
         const shares = await load()
-        await save(shares.map((s) => (s.id === id ? { id, ended: true, name: s.name } : s)))
+        await save(shares.map((s) => (s.id === id && !s.ended ? { ...s, lost } : s)))
+      }),
+    end: (id, left) =>
+      exclusive(async () => {
+        const shares = await load()
+        const over = { id, ended: true, ...(left ? { left } : {}) } as const
+        await save(shares.map((s) => (s.id === id ? { ...over, name: s.name } : s)))
       }),
     forget: (id) =>
       exclusive(async () => {

@@ -74,7 +74,7 @@ export default function History({
 
       {on.ended ? (
         <div className="mt-6">
-          <Ended client={client} heading={`${WHOSE}-ended`} id={share.id} name={share.name} onChanged={onChanged} />
+          <Ended client={client} heading={`${WHOSE}-ended`} id={share.id} name={share.name} left={on.left} onChanged={onChanged} />
         </div>
       ) : (
         <>

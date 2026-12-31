@@ -69,7 +69,8 @@ function stand() {
     toldCalledOff: vi.fn<CaregiverClient['toldCalledOff']>(async () => undefined),
     forget: vi.fn<(id: string) => Promise<void>>(async () => undefined),
     saidEnded: vi.fn<(id: string) => boolean>(() => false),
-    stopFollowing: vi.fn<(id: string) => Promise<void>>(async () => undefined),
+    lostSince: vi.fn<(id: string) => Promise<number | null>>(async () => null),
+    stopFollowing: vi.fn<(id: string) => Promise<boolean>>(async () => true),
   }
 }
 
@@ -166,7 +167,10 @@ describe('sharing the relay says has ended, unsigned (KV-317)', () => {
     await press('Stop following')
     expect(screen.getByText(/they cannot be fetched again/)).toBeTruthy()
     expect(client.stopFollowing).not.toHaveBeenCalled()
-    client.stopFollowing.mockImplementation(async () => void (shares = []))
+    client.stopFollowing.mockImplementation(async () => {
+      shares = []
+      return true
+    })
     await press('Delete them and stop following')
     expect(client.stopFollowing).toHaveBeenCalledExactlyOnceWith(MUM.id)
     expect(screen.queryByText('Looks normal')).toBeNull()
@@ -187,6 +191,97 @@ describe('sharing the relay says has ended, unsigned (KV-317)', () => {
     client.receive.mockResolvedValue({ kind: 'unreachable' })
     client.saidEnded.mockReturnValue(false)
     await open()
+    expect(screen.queryByRole('button', { name: 'Stop following' })).toBeNull()
+  })
+})
+
+describe('a relay that has been no use for a week (KV-364)', () => {
+  const SINCE = Date.parse('2026-09-12T09:00:00Z')
+  beforeEach(() => {
+    client.receive.mockResolvedValue({ kind: 'unreachable' })
+    client.lostSince.mockResolvedValue(SINCE)
+  })
+
+  it('says since when, keeps the cards, and offers to stop, before the relay is heard from', async () => {
+    client.receive.mockReturnValue(new Promise(() => undefined))
+    await open()
+    expect(screen.getByText('Looks normal')).toBeTruthy()
+    const day = new Date(SINCE).toLocaleDateString(undefined, { day: 'numeric', month: 'long' })
+    expect(document.body.textContent).toContain(`nothing from the relay since ${day}`)
+    expect(screen.getByRole('button', { name: 'Stop following' })).toBeTruthy()
+  })
+
+  it('says that nobody is told and sharing goes on, and deletes only when asked twice', async () => {
+    await open()
+    await press('Stop following')
+    const said = document.body.textContent
+    expect(said).toContain('Nobody is told, and it does not end sharing')
+    expect(said).toContain('until someone removes it there')
+    // It may be gone, with all it had.
+    expect(said).not.toContain('keeps its own')
+    expect(client.stopFollowing).not.toHaveBeenCalled()
+    await press('Delete them and stop following')
+    expect(client.stopFollowing).toHaveBeenCalledExactlyOnceWith(MUM.id)
+  })
+
+  it.each<[string, () => void]>([
+    ['on the screen', () => client.read.mockResolvedValue({ ended: true, left: true })],
+    ['after the app was closed', () => void (shares = [{ ...MUM, ended: true, left: true }])],
+  ])('never says that sharing ended when leaving was cut short %s (review of #366)', async (_when, cut) => {
+    cut()
+    await open()
+    expect(document.body.textContent).toContain('Mum: you stopped following them on this phone.')
+    expect(document.body.textContent).not.toMatch(/sharing .*has ended/i)
+    expect(screen.getByRole('button', { name: 'Take this off the list' })).toBeTruthy()
+  })
+
+  it('says that the relay answered, and not to try again, when leaving was refused for that (review of #366)', async () => {
+    await open()
+    await press('Stop following')
+    client.stopFollowing.mockImplementation(async () => {
+      client.lostSince.mockResolvedValue(null)
+      return false
+    })
+    await press('Delete them and stop following')
+    expect(screen.getByText(/The relay has answered this phone again.*Nothing was deleted/).getAttribute('role')).toBe('alert')
+    expect(document.body.textContent).not.toContain('Try again')
+    expect(screen.queryByRole('button', { name: 'Stop following' })).toBeNull()
+    expect(screen.getByText('Looks normal')).toBeTruthy()
+  })
+
+  it('goes by what the relay last answered (review of #366)', async () => {
+    await open()
+    expect(document.body.textContent).toContain('check first that its internet connection works')
+    client.receive.mockResolvedValue({ kind: 'not-known' })
+    await press('Ask for new check-ins')
+    expect(document.body.textContent).not.toContain('check first that its internet')
+    expect(document.body.textContent).toContain('it is not that this phone is offline')
+  })
+
+  it('takes the offer back once the relay answers', async () => {
+    await open()
+    client.receive.mockResolvedValue(RECEIVED)
+    client.lostSince.mockResolvedValue(null)
+    await press('Ask for new check-ins')
+    expect(screen.queryByRole('button', { name: 'Stop following' })).toBeNull()
+    expect(document.body.textContent).not.toContain('nothing from the relay since')
+  })
+
+  it('goes by the relay’s own word that sharing ended, where there is that too', async () => {
+    client.receive.mockResolvedValue({ kind: 'ended-unconfirmed' })
+    client.saidEnded.mockReturnValue(true)
+    await open()
+    await press('Stop following')
+    expect(document.body.textContent).not.toContain('nothing from the relay since')
+    expect(document.body.textContent).toContain('keeps its own')
+    expect(screen.getAllByRole('button', { name: 'Stop following' })).toHaveLength(1)
+  })
+
+  it('shows the check-ins all the same when it cannot be read', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    client.lostSince.mockRejectedValue(new Error('busy'))
+    await open()
+    expect(screen.getByText('Looks normal')).toBeTruthy()
     expect(screen.queryByRole('button', { name: 'Stop following' })).toBeNull()
   })
 })

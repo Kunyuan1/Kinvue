@@ -308,10 +308,13 @@ sending false check-ins from it, or seeing when phones fetch.
 ### Phones that are never told
 
 A phone paired through a relay that is gone, or that was started again without the computer it was
-paired with, goes on trying and keeps what it has. The app cannot let go of it yet
-([#364](https://github.com/Kunyuan1/Kinvue/issues/364)). Ask each caregiver to clear the app's
-storage in the phone's settings, or to remove the app, and then to pair again. That takes everyone
-else they follow on that phone with it, so those have to be paired again too.
+paired with, goes on trying and keeps what it has. **Tell each caregiver.** Once the phone has had
+nothing from the relay for about a week, and has asked on three days or more, the app offers *Stop
+following* under that person. It deletes their check-ins and keys from the phone, and leaves
+everyone else followed there as they are.
+
+To follow the same person again, they can pair at once, and need not wait for that. Until the old
+one is gone its name is taken, so the new one needs another for now.
 
 ### What to tell them
 

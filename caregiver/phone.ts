@@ -1,10 +1,11 @@
 import { NAME_PROBLEM } from '@kinvue/core/session/people'
 import { createCheckInStore, type Shown, shownIn, type Trouble, whoseOf } from './check-ins'
 import { oneAtATime, type Phone } from './keeping'
+import { type Lost, lostAgain, lostSince } from './lost'
 import { createViewerPairing, type ViewerPairing } from './pairing'
 import { type Received, receiveOnce } from './receive'
 import { createViewerRelay } from './relay-client'
-import { type Cards, createShareStore } from './shares'
+import { type Cards, createShareStore, type LiveShare } from './shares'
 
 /**
  * The caregiver's client, without its screens (KV-315, #42): pairing, receiving, and
@@ -19,7 +20,8 @@ import { type Cards, createShareStore } from './shares'
  * **It has ended when the check-in device signed that it did** (KV-317), or a recovery card it
  * vouched for did (KV-332), never because the relay says so. Said without that signature,
  * everything stays, and whether to go on holding it is the caregiver's to say
- * (`stopFollowing`).
+ * (`stopFollowing`). So is a share whose relay has been no use for a week (KV-364), which nobody
+ * may ever sign the end of.
  */
 
 /** A share, as a screen lists it. */
@@ -31,11 +33,13 @@ export interface ShareListed {
   pairedAt: string | null
   /** Sharing has ended: this is all that is said of it (KV-31). */
   ended: boolean
+  /** Or the caregiver stopped following, here only, and it could not all be deleted then. */
+  left?: true
 }
 
 /** What a share holds. An ended one holds nothing. */
 export type ShareShown =
-  | { ended: true }
+  | { ended: true; left?: true }
   | ({ ended: false; trouble: Trouble | null } & Shown)
 
 /** What there is to tell the caregiver of the household's recovery card (KV-344). */
@@ -87,11 +91,19 @@ export interface CaregiverClient {
   saidEnded(share: string): boolean
   /**
    * The caregiver's own choice to hold nothing more of a share: its keys, its check-ins and
-   * its place in the list all go. Only for one that `saidEnded`, or that ended: the check-in
-   * device is not told, and would go on listing them and sending to a phone that left a share
-   * still live (review of #324). Asks nobody.
+   * its place in the list all go. Only for one that `saidEnded`, or that ended, or whose relay
+   * has long been no use (`lostSince`): the check-in device is not told, and would go on listing
+   * them and sending to a phone that left a share still live (review of #324). Asks nobody.
+   *
+   * False, and nothing deleted, when it is none of those by now: the relay may have answered
+   * while this waited its turn (review of #366).
    */
-  stopFollowing(share: string): Promise<void>
+  stopFollowing(share: string): Promise<boolean>
+  /**
+   * Since when the relay has been no use to this phone, once that is about a week (KV-364,
+   * `lost.ts`), or null. Kept with the share, so it is known after a restart. Asks nobody.
+   */
+  lostSince(share: string): Promise<number | null>
 }
 
 export function createCaregiverClient(options: {
@@ -114,6 +126,15 @@ export function createCaregiverClient(options: {
   }
   /** The shares `saidEnded` is true of. */
   const unsigned = new Set<string>()
+  /**
+   * What is known of a lost relay but could not be written. It goes before what is kept: a share
+   * that receives would otherwise go on being offered to be deleted (review of #366).
+   */
+  const unwritten = new Map<string, Lost | null>()
+  const lostOf = ({ id, lost }: LiveShare): Lost | null => {
+    const known = unwritten.get(id)
+    return known === undefined ? lost : known
+  }
   const found = async (id: string) => {
     const share = await shares.get(id)
     if (share === null) throw new Error('This phone has no such share.')
@@ -126,6 +147,7 @@ export function createCaregiverClient(options: {
     await shares.forget(id)
     queues.delete(id)
     unsigned.delete(id)
+    unwritten.delete(id)
   }
 
   return {
@@ -142,6 +164,7 @@ export function createCaregiverClient(options: {
         name: s.name,
         pairedAt: s.ended ? null : s.pairedAt,
         ended: s.ended,
+        ...(s.ended && s.left ? { left: s.left } : {}),
       })),
     rename: async (id, typed) => {
       const problem = await shares.rename(id, typed)
@@ -164,6 +187,16 @@ export function createCaregiverClient(options: {
             relay,
             store,
             heardOfCards: (cards) => shares.heardOfCards(id, cards),
+            relayLost: async (lost) => {
+              const known = lost ? lostAgain(lostOf(share), now()) : null
+              if (known === share.lost) return void unwritten.delete(id)
+              // Tried again at the next ask, and hides no answer.
+              unwritten.set(id, known)
+              await shares.relayLost(id, known).then(
+                () => unwritten.delete(id),
+                () => undefined,
+              )
+            },
             now,
           })
           if (received.kind === 'ended-unconfirmed') unsigned.add(id)
@@ -181,7 +214,7 @@ export function createCaregiverClient(options: {
           // Left by an app killed before it deleted them (T12, review of #316). That it ended
           // is said either way: a removal that fails is tried again the next time.
           await store.remove(id).catch(() => undefined)
-          return { ended: true }
+          return { ended: true, ...(share.left ? { left: share.left } : {}) }
         }
         const held = await store.load(await whoseOf(share))
         return { ended: false, trouble: held.trouble, ...shownIn(held) }
@@ -206,13 +239,17 @@ export function createCaregiverClient(options: {
     saidEnded: (id) => unsigned.has(id),
     stopFollowing: (id) =>
       inTurn(id, async () => {
-        const { ended } = await found(id)
-        if (!ended && !unsigned.has(id)) {
-          throw new Error('Only a share the relay says has ended is left from here.')
-        }
+        const share = await found(id)
+        if (!share.ended && !unsigned.has(id) && lostSince(lostOf(share)) === null) return false
         // Marked first, as when it ends, so an app killed here never shows them again.
-        if (!ended) await shares.end(id)
+        if (!share.ended) await shares.end(id, true)
         await takeOff(id)
+        return true
       }),
+    // Not in its turn, which an ask that hangs would hold up: `stopFollowing` looks again in its own.
+    lostSince: async (id) => {
+      const share = await found(id)
+      return share.ended ? null : lostSince(lostOf(share))
+    },
   }
 }
