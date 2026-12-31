@@ -79,20 +79,36 @@ Then, each time, in that folder:
 ```powershell
 git fetch origin
 git switch --detach origin/main
-npm ci
 $env:ANDROID_HOME = "$env:LOCALAPPDATA\Android\Sdk"
 npm run release -w caregiver -- "$HOME\kinvue-caregiver.p12"
 ```
 
-Android's own tool asks for the key's password. Nothing of this project's sees it or keeps it.
+**The very first one** is asked for by name, and only once:
+
+```powershell
+npm run release -w caregiver -- --first "$HOME\kinvue-caregiver.p12"
+```
+
+It installs the packages again, builds the app, and then Android's own tool asks for the key's
+password. Nothing of this project's sees it or keeps it. Which key it was can be told only then, so a
+wrong one costs you the whole wait.
 
 The app is written to `caregiver\android\release\kinvue-<number>.apk`. The number is how many commits
 `main` has, so it goes up with every change merged, and a phone shows it under Settings, at the end
-of the app's version.
+of the app's version. To find the commit that release 712 was built from:
+
+```powershell
+git rev-list --reverse origin/main | Select-Object -Index (712 - 1)
+```
 
 **After the first release, commit `caregiver/android/signer.txt`** from that folder, on a branch, in
-a PR as usual. It holds the key's fingerprint, which is public. Every later release is compared with it, and one signed by another
-key is refused before there is an app to hand out.
+a PR as usual, and **merge it before anything else**. It holds the key's fingerprint, which is
+public. Every later release is compared with what `main` says there, and one signed by another key is
+refused before there is an app to hand out. Until `main` has it, only `--first` makes a release, and
+in another folder that would take any key.
+
+If `git switch` then says that `signer.txt` "would be overwritten", the copy that the first release
+left is in the way of the merged one. Delete it and switch again.
 
 ## Putting it on a phone
 
@@ -135,7 +151,8 @@ reason:
 Look for the second copy first. With neither, the phones keep working as they are and can never be
 updated. Only then is removing the app the way on, and it costs each phone what is said at the top:
 
-1. [Make a new key](#make-the-key), and delete `signer.txt` in a PR.
+1. [Make a new key](#make-the-key), and delete `signer.txt` in a PR. The next release is a first one
+   again.
 2. Remove each phone at the check-in computer, so nothing more is sent to it.
 3. Install the new app on it and pair it again.
 

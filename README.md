@@ -510,7 +510,8 @@ caregiver/               `@kinvue/caregiver`: the caregiver's client (#42), for 
                          `updates.sh` the signed app's opening and updating (KV-367)
   RELEASING.md           for whoever makes the app and puts it on the family's phones: its
                          key, Google's rules, installing, updating (KV-367)
-  scripts/release.ts     builds it from `main`, has it signed, and refuses another key
+  scripts/               `release.ts` builds it from `main`, has it signed, and refuses another
+                         key; `trial.ts` is CI's, and takes only a throwaway one
   dev/                   those screens in a browser on this computer, for trying them. It
                          keeps keys where a page's scripts can read them: never shipped
   tests/                 against the real relay and the check-in device's own code, and

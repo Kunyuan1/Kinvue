@@ -3752,9 +3752,22 @@ no backup to come back from (T12). So both are settled before there is a file to
 - **The number is how many commits `main` has**, so nobody has to remember to raise it. A release is
   therefore built from the newest `main` and nothing else: a branch may have as many commits and
   another app. Squash merges only ever add one. It would go down if `main`'s history were rewritten.
+  *Not a tag* (review of #368): pushing one is a step to forget after an app has been handed out,
+  and in a public repository it says when this household updates. The count leads back to its commit,
+  as the guide shows. An older commit cannot be built again, on purpose, since no phone would take
+  it; a fix goes through `main` like any change.
 - **The key is compared, not trusted to be the right one.** `caregiver/android/signer.txt` holds its
   fingerprint, written by the first release and committed. An app signed by any other is deleted
-  before the command ends.
+  before the command ends. **It is read from `main` and never from the folder** (review of #368),
+  where it could be edited or deleted, and a release with none there is refused unless it is asked
+  for as the first. *Left:* until that first file is merged, `--first` in another checkout takes any
+  key.
+- **CI's way in takes no real key.** `trial.ts` builds and signs the same way, numbered as told and
+  from any branch. Signed by the family's key, such an app would keep every release off the phone it
+  reached, so it takes only a key whose certificate says `CN=throwaway`, and `npm run release` does
+  not lead to it.
+- **The packages are installed again for each**, since git ignores `node_modules` and would not say
+  that one there was old, or patched. The page and Capacitor's Java are built from it.
 - **The first install is checked against nothing.** The phone holds updates to the key of the app it
   has, so whoever hands over the first one is trusted with it. The guide has the owner do it.
 - **Updates are carried by hand, and nobody is told of one.** An update channel is one more way in
@@ -3767,12 +3780,15 @@ no backup to come back from (T12). So both are settled before there is a file to
   Whether a debug build counts as seen, Google does not say.
 
 *Tested on an emulator in CI*, at 11 and at 17, by `updates.sh`, with throwaway keys and the same
-command. The release takes no tests, being shrunk, so it is opened, given the PIN, and read off the
+building and signing. The release takes no tests, being shrunk, so it is opened, given the PIN, and read off the
 screen. An earlier build is left following someone, with a check-in; a release goes over it, and a
 newer one over that, and each has to show both the person and the check-in. That is the shrunk app
 unlocking, reading what the Keystore sealed and drawing it. Then an older release and one signed by
 another key are refused, by Android and for that reason, and nothing is lost. At 11 the webview is
-too old for the page (KV-327), so there it says only that the release opens and installs.
+too old for the page (KV-327), so there it says only that the release opens and installs. **The two
+releases are the same code** but for the number. What stands for an older version is the phone they
+find, whose files were made on 2026-12-30 and are kept (`phone.json`): made again with each change,
+they would say nothing about reading what an earlier version wrote.
 
 *Not seen:* a real key, a real phone, Google's registration or its check, and an install from a file
 rather than over a cable. *Left out:* moving to a new key while the old one is held, which Android

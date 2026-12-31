@@ -19,6 +19,8 @@ const text = (path: string): string => readFileSync(resolve(__dirname, '../andro
  * What `updates.sh` looks for on an emulator is what the screen shows of what `UpdateTest.java`
  * leaves there (KV-367): Rosa from the phone's secure storage, and her check-in from its files.
  * So a change that no longer reads what an earlier version kept fails here, and not only there.
+ * **Those files are not to be made again** when this fails: they are the phone that has not been
+ * updated yet, and it is the app that has to read them.
  */
 it('shows what an earlier version kept, by the words the emulator’s run waits for', async () => {
   const left = JSON.parse(text('app/src/androidTest/assets/phone.json')) as Record<'secrets' | 'files', Record<string, string>>

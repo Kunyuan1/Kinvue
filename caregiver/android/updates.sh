@@ -6,7 +6,8 @@
 #     updates.sh make <folder>          after `./gradlew assembleDebug assembleDebugAndroidTest`
 #     updates.sh run <folder> <adb…>    from `emulator.sh`, on an emulator already up
 #
-# `make` signs with throwaway keys, by the command that signs a real release.
+# `make` signs with throwaway keys, by `trial.ts`, which builds and signs as `release.ts` does and
+# takes no other key.
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -16,14 +17,15 @@ app=app.kinvue.caregiver
 
 if [ "$what" = make ]; then
   mkdir -p "$dir"
-  signs=$(ls -d "$ANDROID_HOME"/build-tools/*/ | sort -V | tail -1)apksigner
+  # The one that `signing.ts` takes, which is never a preview.
+  signs=$ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | grep -E '^[0-9]+(\.[0-9]+)*$' | sort -V | tail -1)/apksigner
   for key in ours another; do
     keytool -genkeypair -storetype PKCS12 -keystore "$dir/$key.p12" -storepass throwaway \
       -alias kinvue -keyalg RSA -keysize 2048 -validity 30 -dname CN=throwaway
   done
   # Typed at the prompt that a person gets, as far as a script can.
   for build in 2 3; do
-    echo throwaway | node "$here/../scripts/release.ts" --trial $build "$dir/ours.p12" "$dir/release-$build.apk"
+    echo throwaway | node "$here/../scripts/trial.ts" $build "$dir/ours.p12" "$dir/release-$build.apk"
   done
   sign() { "$signs" sign --ks "$dir/$1.p12" --ks-pass pass:throwaway --v4-signing-enabled false --out "$dir/$2" "$3"; }
   sign another another-key.apk "$dir/release-3.apk"

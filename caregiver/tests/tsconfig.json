@@ -1,5 +1,7 @@
 {
   // The tests run on Node, beside the real relay and the check-in device's own code.
   "extends": "../../tsconfig.base.json",
+  // The scripts name each other as Node, which runs them as they are, finds them.
+  "compilerOptions": { "allowImportingTsExtensions": true },
   "include": ["**/*.ts", "**/*.tsx", "../scripts/*.ts", "../dev/vite.config.ts", "../shell/vite.config.ts"]
 }
