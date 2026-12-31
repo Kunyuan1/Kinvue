@@ -426,7 +426,7 @@ export default tseslint.config(
      * checks every group fires.
      */
     files: ['caregiver/**/*.ts', 'caregiver/**/*.tsx'],
-    ignores: ['caregiver/tests/**', 'caregiver/dev/vite.config.ts', 'caregiver/shell/vite.config.ts'],
+    ignores: ['caregiver/tests/**', 'caregiver/scripts/**', 'caregiver/dev/vite.config.ts', 'caregiver/shell/vite.config.ts'],
     rules: {
       'no-restricted-imports': [
         'error',

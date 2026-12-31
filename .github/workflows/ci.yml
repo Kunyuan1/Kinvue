@@ -112,13 +112,15 @@ jobs:
         run: caregiver/android/changed.sh HEAD^1 | tee /dev/stderr | tail -1 >> "$GITHUB_OUTPUT"
 
   # The same app's Java where it has to work: on Android, at the oldest version the app takes and
-  # the one it is built for (KV-329). A debug build, and the tests are an app of their own.
+  # the one it is built for (KV-329). A debug build, and the tests are an app of their own. Then the
+  # app as the family installs it, signed with a throwaway key: that it opens, and updates with
+  # nothing lost (KV-367).
   android-emulator:
     needs: android-changed
     if: needs.android-changed.outputs.run == 'true'
     name: Caregiver app on an emulator (Android ${{ matrix.api }})
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
@@ -140,9 +142,10 @@ jobs:
       - run: npm run build -w caregiver
       - run: ./gradlew --no-daemon assembleDebug assembleDebugAndroidTest
         working-directory: caregiver/android
+      - run: caregiver/android/updates.sh make "$RUNNER_TEMP/releases"
       # The runner has the hardware for it, and leaves it to root.
       - run: sudo chmod 666 /dev/kvm
-      - run: caregiver/android/emulator.sh ${{ matrix.api }}
+      - run: caregiver/android/emulator.sh ${{ matrix.api }} "$RUNNER_TEMP/releases"
 
   # Every other job skips the Electron binary, so a green check on an Electron or
   # SDK bump proved nothing about the app starting (KV-127). This one boots the

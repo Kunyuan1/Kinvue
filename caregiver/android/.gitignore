@@ -12,6 +12,7 @@ local.properties
 # A key that signs releases is never kept in the repo (#179)
 *.jks
 *.keystore
+*.p12
 
 # The page, written here by `npm run build -w caregiver`. The configuration beside it is
 # committed, and nothing generates it (KV-327).

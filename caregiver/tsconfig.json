@@ -9,5 +9,5 @@
     "types": []
   },
   "include": ["**/*.ts", "**/*.tsx"],
-  "exclude": ["node_modules", "tests", "dev", "android", "shell/vite.config.ts"]
+  "exclude": ["node_modules", "tests", "dev", "android", "scripts", "shell/vite.config.ts"]
 }
