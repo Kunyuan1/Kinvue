@@ -35,12 +35,14 @@ export default function WhoIsReading({
       {/* The press on a name opens the camera, so it is said here (review of #373). */}
       <MeterNote className="mt-3 text-center" />
       <ul className="mt-6 space-y-3">
-        {people.map((person) => (
+        {people.map((person, at) => (
           <li key={person.id}>
             <button
               type="button"
               onClick={() => onChoose(person)}
-              aria-describedby={METER_NOTE_ID}
+              // The first only: Tab reaches it before the others, and said with each, the note
+              // is heard again for every name on the way to one's own (review of #373).
+              aria-describedby={at === 0 ? METER_NOTE_ID : undefined}
               className={`${PERSON_CHOICE} border-(--color-control) hover:border-(--color-muted)`}
             >
               {/* Named by the time this is shown: an unnamed person sends the

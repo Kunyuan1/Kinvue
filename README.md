@@ -1023,12 +1023,12 @@ them checkable:
   the whole system measured (ARCHITECTURE.md, T8).
 - **The SDK itself contacts Presage during a capture, and a capture cannot run without
   it.** Measured, not assumed, with the SDK's own telemetry switched off. What goes out
-  is a licence meter — session times and, per metric, how many readings were taken, not
-  the readings or the video — established from the runtime's own schema and matched by
-  the traffic volume, not by decrypting it (KV-65). The person measured is told so on
-  screen, where a reading is started and while the camera runs, and whoever registers the
-  key is told with the key (KV-232). This app is not offline and does not claim to be.
-  Details and the remaining gap are under Architecture & Flow.
+  is a licence meter — session times and, per metric, how many measurements were taken —
+  established from the runtime's own schema and matched by the traffic volume, not by
+  decrypting it (KV-65). The video is not being uploaded. The person measured is told so
+  on screen, where a reading is started and while the camera runs, and whoever registers
+  the key is told with the key (KV-232). This app is not offline and does not claim to
+  be. Details and the remaining gap are under Architecture & Flow.
 - **The API key stays in the main process.** The preload surface exposes named calls only
   — no generic `invoke(channel, ...)` — so a compromised renderer cannot read it. The
   page can hand main a new key and ask where the key stands; it is never given the key.

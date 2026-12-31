@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { cleanup, render, screen } from '@testing-library/react'
 import CaptureScreen from '@renderer/components/CaptureScreen'
 import KeySettings from '@renderer/components/KeySettings'
-import { KEY_METER, MeterNote } from '@renderer/components/LicenceMeter'
+import { KEY_METER, METER_NOTE_ID, MeterNote } from '@renderer/components/LicenceMeter'
 import SetupScreen from '@renderer/components/SetupScreen'
 import { confirmationDialog } from '../main/confirmation'
 import type { KeyStatus } from '../shared/api-key'
@@ -71,6 +71,7 @@ describe('where it is said (KV-232)', () => {
   it('is under Stop while the camera runs, and not announced over the advice', () => {
     capture(null)
     const note = screen.getByText(TOLD)
+    expect(document.querySelectorAll(`[id="${METER_NOTE_ID}"]`)).toHaveLength(1)
     const stop = screen.getByRole('button', { name: 'Stop' })
     expect(stop.compareDocumentPosition(note) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0)
     expect(note.closest('[aria-live], [role="status"], [role="alert"]')).toBeNull()

@@ -6,15 +6,15 @@ import { PERSON_NOTE } from './person'
  * the README. What may be said of it, and why no more, is in `shared/licence-meter.ts`.
  */
 
-/** The note, where a button that opens the camera is described by it. One is on screen at a time. */
+/** The note's id, for the button described by it. One is on screen at a time, which the tests hold. */
 export const METER_NOTE_ID = 'licence-meter'
 
 /**
  * For the person measured, who agreed to nobody's terms. Wherever a press opens the camera, while
  * not pressing is still open to them: beside *Take a reading*, and above the names where more than
- * one person takes readings, since there it is the name that opens it. Every such button is
- * described by it too (`METER_NOTE_ID`), as going from one to the next by Tab passes text by
- * (review of #373). And under *Stop* while it runs, since someone else may have pressed. Every
+ * one person takes readings, since there it is the name that opens it. The first such button that
+ * focus reaches is described by it too (`METER_NOTE_ID`), as going from one to the next by Tab
+ * passes text by (review of #373). And under *Stop* while it runs, since someone else may have pressed. Every
  * time, as the next reading may be another person's.
  */
 export function MeterNote({ className }: { className: string }): React.JSX.Element {

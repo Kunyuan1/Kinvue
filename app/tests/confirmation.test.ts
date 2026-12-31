@@ -192,6 +192,10 @@ describe('the dialog', () => {
     expect(box.detail).not.toContain(key.slice(0, -KEY_ENDING_LENGTH))
     // Review of #297: the field hid the key, so the person is told what to compare it with.
     expect(box.detail).toContain('Check that this matches the end of the key on your SmartSpectra page.')
+    // What to check and when to refuse, before what the key's account is told (review of #373).
+    const at = ['The key ends in', 'Check that', 'Keep it only if', 'Presage'].map((words) => box.detail.indexOf(words))
+    expect(at).not.toContain(-1)
+    expect(at).toEqual([...at].sort((a, b) => a - b))
   })
 
   it('names the ending of the key it would replace', () => {

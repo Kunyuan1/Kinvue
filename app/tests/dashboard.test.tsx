@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, within, waitFor } from '@testing-library/react'
 import App from '@renderer/App'
 import SectionBoundary from '@kinvue/ui/SectionBoundary'
+import { METER_NOTE_ID } from '@renderer/components/LicenceMeter'
 import SinceLast, { DAY_CHECK_MS } from '@renderer/components/SinceLast'
 import { deviceDay, replacing } from '@renderer/components/HistoryPanel'
 import {
@@ -3518,6 +3519,11 @@ describe('what a reading reports, where one is started (KV-232)', () => {
   /** What a screen reader says of a button after its name, as focus reaches it. */
   const described = (button: HTMLElement): string =>
     document.getElementById(button.getAttribute('aria-describedby') ?? '')?.textContent ?? ''
+  /** One note, so the id a button names is that one, and the lines are not on screen twice. */
+  const oneNote = (): HTMLElement => {
+    expect(document.querySelectorAll(`[id="${METER_NOTE_ID}"]`)).toHaveLength(1)
+    return screen.getByText(/tells Presage/)
+  }
 
   // Review of #373. Each press that opens the camera, by the way there.
   it('is above the names where there is more than one, since a name opens the camera', async () => {
@@ -3529,15 +3535,16 @@ describe('what a reading reports, where one is started (KV-232)', () => {
     Object.assign(window.kinvue, { capture })
     render(<App />)
     const take = await screen.findByRole('button', { name: 'Take a reading' })
-    expect(described(take)).toMatch(/tells Presage/)
+    expect(described(take)).toBe(oneNote().textContent)
     fireEvent.click(take)
     await screen.findByRole('heading', { name: 'Who is taking the reading?' })
-    const note = screen.getByText(/tells Presage/)
-    for (const name of ['Ann', 'Bill']) {
-      const button = screen.getByRole('button', { name })
-      expect(note.compareDocumentPosition(button) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0)
-      expect(described(button)).toBe(note.textContent)
-    }
+    const note = oneNote()
+    const first = screen.getByRole('button', { name: 'Ann' })
+    expect(note.compareDocumentPosition(first) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0)
+    // The first button there is, and not again with each name after it.
+    expect(document.querySelector('button')).toBe(first)
+    expect(described(first)).toBe(note.textContent)
+    expect(described(screen.getByRole('button', { name: 'Bill' }))).toBe('')
     expect(capture).not.toHaveBeenCalled()
     fireEvent.click(screen.getByRole('button', { name: 'Bill' }))
     await vi.waitFor(() => expect(capture).toHaveBeenCalledTimes(1))
@@ -3555,9 +3562,8 @@ describe('what a reading reports, where one is started (KV-232)', () => {
     Object.assign(window.kinvue, { capture })
     render(<App />)
     fireEvent.click(await screen.findByRole('button', { name: 'Take a reading' }))
-    expect(described(await screen.findByRole('button', { name: 'Try the camera again' }))).toMatch(/tells Presage/)
-    // One note, said of both: not the same three lines twice on one screen.
-    expect(screen.getAllByText(/tells Presage/)).toHaveLength(1)
+    const again = await screen.findByRole('button', { name: 'Try the camera again' })
+    expect(described(again)).toBe(oneNote().textContent)
   })
 })
 
