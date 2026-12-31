@@ -1,7 +1,6 @@
 import { execFileSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
-import { pathToFileURL } from 'node:url'
 
 /**
  * What the finished Android app asks for and lets in (KV-327): every permission, and every part
@@ -41,8 +40,13 @@ export function mergedIn(tree: string): string[] {
   return lines.sort()
 }
 
-if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const [aapt2 = '', apk = ''] = process.argv.slice(2)
+// Not a path of our own to compare: through a linked folder that checked nothing and passed (KV-369).
+if (import.meta.main !== false) {
+  const [aapt2, apk] = process.argv.slice(2)
+  if (!aapt2 || !apk) {
+    console.error('Usage: node caregiver/tests/merged.ts <aapt2> <app.apk>')
+    process.exit(2)
+  }
   const tree = execFileSync(aapt2, ['dump', 'xmltree', '--file', 'AndroidManifest.xml', apk], {
     encoding: 'utf8',
     maxBuffer: 64 * 1024 * 1024,
