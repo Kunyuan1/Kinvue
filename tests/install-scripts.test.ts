@@ -1,6 +1,8 @@
 import { spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
-import { join, resolve } from 'node:path'
+import { createRequire } from 'node:module'
+import { dirname, join, resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import pkg from '../package.json'
 import lock from '../package-lock.json'
@@ -11,57 +13,104 @@ import lock from '../package-lock.json'
  * and npm 11 runs each one nobody has decided on, and warns.
  *
  * So a package that needs its script is installed broken, and nothing says so at the time. That is
- * what this is for: one with a script that is not in the list below fails, until someone has read
- * the script and written down why it is not needed.
+ * what this is for: a package that has a script and is not below fails, and so does one below that
+ * runs its script by another command, until someone has read it and written why it is not needed.
  *
- * By name and not by version, since no version's script runs. What is written here can stop being
- * true with a bump all the same, so each says what would show it.
+ * The command says little of what is in the script, and a bump can change that alone. For koffi,
+ * without which the app does not start, the script itself is held too (review of #371). For the
+ * others, `why` says what would show it.
  */
-const DECIDED: Record<string, string> = {
-  koffi:
-    'Loads its prebuilt binary, and compiles one if it cannot. The SDK loads its runtime through it, so the tests below ask for the binary, and load it.',
-  protobufjs:
-    'Changes nothing: warns when the folder it is installed in asks for it by a loose range. Plain JavaScript, which the app’s tests decode the SDK’s messages with.',
-  esbuild:
-    'Checks its binary, fetches one if npm left it out, and off Windows puts it in the place of `bin/esbuild`, which only starts faster. The build fails without one.',
-  '@swc/core':
-    'Loads its binary, and installs another package if it cannot. electron-vite takes it for decorators, and there are none: nothing here loads it.',
-  'electron-winstaller':
-    'Copies the 7-Zip for this processor. For Squirrel installers, and ours is NSIS (KV-19).',
-  fsevents: 'Compiles for macOS, where it comes with a binary. Only tells vite that a file has changed.',
+const DECIDED: Record<string, { runs: Record<string, string>; script?: string; why: string }> = {
+  koffi: {
+    runs: { install: 'node src/cnoke/cnoke.js -P . -D src/koffi --prebuild' },
+    script: '5b3d0525e29308f8585f160099a3c49c8df7ef58214698a92200897a80680cc7',
+    why: 'Loads its prebuilt binary, and compiles one if it cannot. The SDK loads its runtime through it, so the tests below ask for the binary, and load it.',
+  },
+  protobufjs: {
+    runs: { postinstall: 'node scripts/postinstall' },
+    why: 'Changes nothing: warns when the folder it is installed in asks for it by a loose range. Plain JavaScript, which the app’s tests decode the SDK’s messages with.',
+  },
+  esbuild: {
+    runs: { postinstall: 'node install.js' },
+    why: 'Checks its binary, fetches one if npm left it out, and off Windows puts it in the place of `bin/esbuild`, which only starts faster. The build fails without one.',
+  },
+  'electron-winstaller': {
+    runs: { install: 'node ./script/select-7z-arch.js' },
+    why: 'Copies the 7-Zip for this processor. For Squirrel installers, and ours is NSIS (KV-19): nothing here would show it, or need it.',
+  },
+  fsevents: {
+    runs: { install: 'node-gyp rebuild' },
+    why: 'Compiles for macOS, where it comes with a binary. Only tells vite that a file has changed, and only a Mac would show it.',
+  },
 }
 
 const ROOT = resolve(import.meta.dirname, '..')
-const packages = lock.packages as Record<string, { name?: string; hasInstallScript?: boolean }>
+const packages = lock.packages as Record<string, { name?: string; hasInstallScript?: boolean; dependencies?: Record<string, string> }>
 const nameOf = (path: string): string => packages[path]!.name ?? path.slice(path.lastIndexOf('node_modules/') + 'node_modules/'.length)
+const having = Object.keys(packages).filter((path) => packages[path]!.hasInstallScript === true)
+
+type Manifest = { scripts?: Record<string, string>; cnoke?: unknown }
+const manifestIn = (folder: string): Manifest => JSON.parse(readFileSync(join(folder, 'package.json'), 'utf8')) as Manifest
+
+// As the app reaches them, wherever npm put them: the SDK from the app, and koffi from the SDK.
+const sdk = createRequire(join(ROOT, 'app/package.json')).resolve('@smartspectra/node-sdk')
+const koffi = dirname(createRequire(sdk).resolve('koffi'))
+
+/** What koffi runs when it is installed: the program, and what its manifest tells it. */
+function koffiScript(): string {
+  const hash = createHash('sha256').update(JSON.stringify(manifestIn(koffi).cnoke))
+  const program = join(koffi, 'src/cnoke')
+  for (const file of ['cnoke.js', ...readdirSync(join(program, 'src')).sort().map((name) => `src/${name}`)]) {
+    hash.update(`\n${file}\n`).update(readFileSync(join(program, file)))
+  }
+  return hash.digest('hex')
+}
 
 describe('scripts that packages run when they are installed', () => {
-  it('are off for everyone, whatever npm they have', () => {
+  it('are off for everyone who installs from here', () => {
     const settings = readFileSync(join(ROOT, '.npmrc'), 'utf8').split(/\r?\n/)
-    expect(settings.filter((line) => line !== '' && !line.startsWith('#'))).toEqual(['ignore-scripts=true'])
+    const said = settings.map((line) => /^\s*ignore-scripts\s*(?:=\s*(.*?)\s*)?$/.exec(line)).filter((m) => m !== null)
+    // Every line that says so, since npm goes by the last.
+    expect(said.map(([, value]) => value)).toEqual(['true'])
   })
+
+  it('are off for npm on this computer, whatever else it is told', () => {
+    // A setting in the shell goes before the file, and would turn them on without a word.
+    const { stdout, stderr } = spawnSync('npm config get ignore-scripts', { cwd: ROOT, shell: true, encoding: 'utf8' })
+    expect(stdout.trim(), stderr).toBe('true')
+  }, 30_000)
 
   it('are each read and decided on, and none is that is not here', () => {
-    const has = Object.keys(packages).filter((path) => packages[path]!.hasInstallScript === true)
-    // Read its script, then say above why it works without. If it does not, it cannot be installed so.
-    expect([...new Set(has.map(nameOf))].sort()).toEqual(Object.keys(DECIDED).sort())
+    // Read its script, then say above why it works without. If it does not, see ARCHITECTURE.md.
+    expect([...new Set(having.map(nameOf))].sort()).toEqual(Object.keys(DECIDED).sort())
   })
 
-  it.runIf(process.env.CI)('did not run in what CI has just installed', () => {
-    // The copy its script makes. Not asked here at home, where an older install may have made it,
-    // which does no harm.
-    const tools = readdirSync(join(ROOT, 'node_modules/electron-winstaller/vendor')).filter((name) => name.startsWith('7z'))
-    expect(tools).toContain('7z-x64.exe')
-    expect(tools).not.toContain('7z.exe')
+  it('are run by the commands that were read', () => {
+    // npm leaves one out where it does not run: fsevents, anywhere but on a Mac.
+    const here = having.filter((path) => existsSync(join(ROOT, path)))
+    expect(here.map(nameOf)).toContain('koffi')
+    for (const path of here) {
+      const runs = Object.entries(manifestIn(join(ROOT, path)).scripts ?? {}).filter(([name]) => /^(?:pre|post)?install$/.test(name))
+      expect(Object.fromEntries(runs), path).toEqual(DECIDED[nameOf(path)]?.runs)
+    }
+  })
+
+  it.runIf(process.env.CI === 'true')('did not run in what CI has just installed', () => {
+    // On Linux, as CI is, esbuild's puts its binary here, over a script for Node. Not asked at
+    // home, where an older install may have done so, which does no harm.
+    const starts = readFileSync(join(ROOT, 'node_modules/esbuild/bin/esbuild')).subarray(0, 2).toString('latin1')
+    expect(starts, 'esbuild’s install script has run').toBe('#!')
   })
 
   it('are none of our own, which the same setting would leave out and not say', () => {
+    // What npm runs by itself, and what it runs beside a command that has a meaning without a script.
+    const itself = ['install', 'prepare', 'prepublish', 'prepublishOnly', 'publish', 'version', 'dependencies']
+    const beside = ['install', 'prepare', 'pack', 'publish', 'version', 'start', 'stop', 'restart', 'test']
     for (const folder of ['.', ...pkg.workspaces]) {
-      const { scripts = {} } = JSON.parse(readFileSync(join(ROOT, folder, 'package.json'), 'utf8')) as { scripts?: Record<string, string> }
-      const names = Object.keys(scripts)
+      const names = Object.keys(manifestIn(join(ROOT, folder)).scripts ?? {})
       const hooks = names.filter((name) => {
         const of = /^(?:pre|post)(.+)$/.exec(name)?.[1]
-        return ['install', 'prepare', 'prepublish'].includes(name) || (of !== undefined && ['install', 'prepare', 'pack', 'publish', ...names].includes(of))
+        return itself.includes(name) || (of !== undefined && [...beside, ...names].includes(of))
       })
       expect(hooks, folder).toEqual([])
     }
@@ -69,16 +118,25 @@ describe('scripts that packages run when they are installed', () => {
 })
 
 describe('koffi, which compiles its binary when it brings none', () => {
+  it('has the script that was read', () => {
+    // Read `src/cnoke` in the new one: does it still only load what is there? Then put its hash above.
+    expect(koffiScript()).toBe(DECIDED.koffi!.script)
+  })
+
   it('brings one for every platform the SDK runs on', () => {
-    const platforms = Object.keys(packages).flatMap((path) => /node-sdk-([a-z0-9]+)-([a-z0-9]+)$/.exec(path)?.slice(1).join('_') ?? [])
-    expect(platforms).toContain('win32_x64')
-    expect(platforms.filter((one) => !existsSync(join(ROOT, 'node_modules/koffi/build/koffi', one, 'koffi.node')))).toEqual([])
+    const runtime = '@smartspectra/node-sdk-'
+    const path = Object.keys(packages).find((one) => one.endsWith('node_modules/@smartspectra/node-sdk'))!
+    const platforms = Object.keys(packages[path]!.dependencies ?? {}).filter((name) => name.startsWith(runtime))
+    expect(platforms).toContain(`${runtime}win32-x64`)
+    // koffi's plain `linux_` is for glibc, as the SDK's runtimes are. A platform named in some new
+    // way finds no folder, and is named here.
+    const missing = platforms.filter((name) => !existsSync(join(koffi, 'build/koffi', name.slice(runtime.length).replaceAll('-', '_'), 'koffi.node')))
+    expect(missing).toEqual([])
   })
 
   it('loads the one for this computer', () => {
     // What its script does before it compiles one, and in a process of its own as there.
-    const { status, stderr } = spawnSync(process.execPath, ['-e', 'require("koffi")'], { cwd: ROOT, encoding: 'utf8' })
-    expect(stderr).toBe('')
-    expect(status).toBe(0)
+    const { status, stderr } = spawnSync(process.execPath, ['-e', 'require("koffi")'], { cwd: dirname(sdk), encoding: 'utf8' })
+    expect(status, stderr).toBe(0)
   })
 })

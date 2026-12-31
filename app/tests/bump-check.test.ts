@@ -109,6 +109,8 @@ describe('which packages boot Electron when they move', () => {
   it('runs itself when the job or what it runs changes, and each of those exists', () => {
     // A rename would leave the job checking for a file no PR ever changes.
     for (const file of CHECK_FILES) expect(existsSync(join(ROOT, file)), file).toBe(true)
+    // How koffi and the runtimes are installed, which no version says (review of #371).
+    expect(CHECK_FILES).toContain('.npmrc')
   })
 })
 

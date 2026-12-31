@@ -778,35 +778,44 @@ what its manual says. It does not. Tried on 11.19: it runs it and then warns tha
 yet covered", and only a package that is *denied* is skipped. npm 10, which Node 22 brings,
 runs them all and says nothing. So they had been running, here and in CI, from the start.
 
-Each of the six packages that has one was read, and none needs it:
+Each of the packages that has one was read, and none needs it:
 
 | Package | What its script does | Why it is not needed |
 |---|---|---|
 | `koffi`, under the SDK | Loads its prebuilt binary, and compiles one if that fails | It brings a binary for every platform the SDK runs on |
 | `protobufjs`, under the SDK | Warns about how another package asks for it | It changes nothing |
 | `esbuild` | Checks its binary, and fetches one if npm left it out | npm installs it as a package of its own |
-| `@swc/core` | Loads its binary, and installs another package if that fails | Nothing loads it |
 | `electron-winstaller` | Copies one of its two 7-Zips | For Squirrel installers; ours is NSIS (KV-19) |
 | `fsevents` | Compiles, on a Mac | It brings a binary |
 
-Installed both ways on Windows, 16,100 files and 16,098 were the same: the two that were
-missing are that copy of 7-Zip. Without the scripts the installer builds, what it packs
-opens its window, and Electron loads the SDK's runtime through koffi.
+A sixth, `@swc/core`, was used by nothing, and is gone. Installed both ways on Windows,
+16,100 files and 16,098 were the same: the two that were missing are that copy of 7-Zip.
+Without the scripts the installer builds, what it packs opens its window, and Electron loads
+the SDK's runtime through koffi.
 
 - **All off, and not a list of the denied.** npm's own list (`allowScripts`) is not read by
   npm 10, and a script that is new and on no list runs before any check of ours can see it.
 - **What it costs is silence**, about a package that does need its script. So
-  `tests/install-scripts.test.ts` holds the six and why, and fails when the lockfile has
-  another. It also asks for koffi's binary on each of the SDK's platforms and loads this
-  computer's, since without one the app does not start. In CI it asks that none has run.
+  `tests/install-scripts.test.ts` holds each, the command npm would run for it and why it is not
+  needed, and fails on another package or another command. koffi, without which the app does not
+  start, is held to the script itself, so any change in it is read (review of #371), and is asked
+  for its binary on each of the SDK's platforms and to load this computer's. In CI the test asks
+  that none has run, and a change to `.npmrc` boots Electron with the SDK. *Left:* a script that
+  changes under the same command in one of the others. The build shows it for esbuild and the
+  tests for protobufjs; for the last two nothing does.
 - **Our own hooks are off too**: npm passes over a `prebuild` or a `postinstall` of ours as
   quietly. There are none, and the same test keeps it so.
 - *Not covered:* a package's code when it is used. The build runs vite, esbuild and
   electron-builder, and each could do as much (T9). Nor what someone installs elsewhere,
   with `npx` or `-g`.
+- **Electron fetches its program the first time it is used**, by code of its own that npm has no
+  part in, so this does not stop it. What it fetches, or finds in its cache, is held to the
+  `checksums.json` in the package, and the package to the hash in the lockfile. A setting in the
+  shell (`electron_use_remote_checksums`) would have it fetch the checksums too.
 
-If one ever does need its script, the setting has to become npm's list, with the others
-denied by name, and Node 22's npm would then run them all again.
+If one ever does need its script, that one alone can be run after each install, here and in CI,
+with `npm rebuild <package> --ignore-scripts=false`. Tried on npm 11.19: it ran that package's and
+no other's. The setting stays as it is.
 
 ---
 
