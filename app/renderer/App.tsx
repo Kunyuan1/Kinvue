@@ -27,6 +27,7 @@ import QuestionFlow from './components/QuestionFlow'
 import SectionBoundary from '@kinvue/ui/SectionBoundary'
 import SetupScreen, { setupNeeded } from './components/SetupScreen'
 import KeySettings from './components/KeySettings'
+import { METER_NOTE_ID, MeterNote } from './components/LicenceMeter'
 import AccessReview from './components/AccessReview'
 import { CardUsed, useRecoveryCard } from './components/RecoveryCard'
 import RelayHealth from './components/RelayHealth'
@@ -99,7 +100,14 @@ function ReadingSummary({
   const tooOld = useTooOld(result.capturedAt)
   const heading = useFocusWhenShown<HTMLHeadingElement>()
   const retake = (
-    <button key="retake" type="button" onClick={onRetake} className={PERSON_BUTTON}>
+    // The note is above, by Take a reading, and focus lands below it on this card.
+    <button
+      key="retake"
+      type="button"
+      onClick={onRetake}
+      aria-describedby={METER_NOTE_ID}
+      className={PERSON_BUTTON}
+    >
       {measuredSomething && tooOld ? 'Take a new reading' : 'Try the camera again'}
     </button>
   )
@@ -1163,12 +1171,18 @@ function Dashboard(): React.JSX.Element {
       {/* Where the cared-for person's path starts, so sized as the rest of it
           is (KV-20), on a dashboard that is otherwise the caregiver's. */}
       <div className="mb-8 flex flex-wrap items-center gap-x-4 gap-y-2">
-        <button type="button" onClick={takeReading} className={PERSON_PRIMARY}>
+        <button
+          type="button"
+          onClick={takeReading}
+          aria-describedby={METER_NOTE_ID}
+          className={PERSON_PRIMARY}
+        >
           Take a reading
         </button>
         <span className={PERSON_NOTE}>
           Up to {captureSeconds} seconds in front of the camera.
         </span>
+        <MeterNote className="basis-full" />
       </div>
 
       {reading !== null && (

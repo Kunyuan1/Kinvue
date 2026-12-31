@@ -2,6 +2,7 @@ import { useState } from 'react'
 import type { KeyStatus } from '../../shared/api-key'
 import ForgetKey from './ForgetKey'
 import KeyField, { KEPT } from './KeyField'
+import { KEY_METER } from './LicenceMeter'
 
 const BUTTON =
   'rounded-lg border border-(--color-line) px-4 py-2' +
@@ -63,6 +64,7 @@ export default function KeySettings({
         The SmartSpectra key
       </h2>
       <p className="mt-2 text-(--color-muted)">{LINE[status]}</p>
+      <p className="mt-2 text-(--color-muted)">{KEY_METER}</p>
       {suspect && (
         <p className="mt-2 text-(--color-elevated)">
           The last reading was not accepted by the service. If it happens again, the key may be

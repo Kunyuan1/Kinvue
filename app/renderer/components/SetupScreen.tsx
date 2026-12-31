@@ -3,6 +3,7 @@ import type { CameraAccess } from '../../shared/camera-access'
 import { keyMissing, type KeyStatus } from '../../shared/api-key'
 import ForgetKey from './ForgetKey'
 import KeyField from './KeyField'
+import { KEY_METER } from './LicenceMeter'
 import NameField from './NameField'
 import UseCard from './UseCard'
 import type { PersonShown } from '../../shared/people'
@@ -208,6 +209,7 @@ export default function SetupScreen({
             The SmartSpectra key
           </h2>
           <p className="mt-2 text-base leading-relaxed">{KEY_SAYS[keyStatus]}</p>
+          <p className="mt-2 text-sm text-(--color-muted)">{KEY_METER}</p>
           {keyStatus === 'locked' && <ForgetKey onForgot={onKeyKept} />}
           {keyStatus !== 'locked' && (
             <>

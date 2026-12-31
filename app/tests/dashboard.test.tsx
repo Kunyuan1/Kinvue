@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, within, waitFor } from '@testing-library/react'
 import App from '@renderer/App'
 import SectionBoundary from '@kinvue/ui/SectionBoundary'
+import { METER_NOTE_ID } from '@renderer/components/LicenceMeter'
 import SinceLast, { DAY_CHECK_MS } from '@renderer/components/SinceLast'
 import { deviceDay, replacing } from '@renderer/components/HistoryPanel'
 import {
@@ -3498,6 +3499,71 @@ describe('more than one person: who is taking the reading, and whose check-ins a
     fireEvent.click(screen.getByRole('button', { name: 'The demo' }))
     await screen.findByRole('heading', { level: 1, name: /^The demo:/ })
     expect(screen.queryByRole('button', { name: /^Rename/ })).toBeNull()
+  })
+})
+
+describe('what a reading reports, where one is started (KV-232)', () => {
+  it('is beside Take a reading before the camera opens, at the path’s sizes, whoever is shown', async () => {
+    const ANN = { id: 'p-ann', name: 'Ann' }
+    listPeople.mockResolvedValue({ people: [ANN], demo: true, checkedIn: true })
+    listSessions.mockResolvedValue([])
+    render(<App />)
+    const started = (await screen.findByRole('button', { name: 'Take a reading' })).parentElement!
+    expect(within(started).getByText(/tells Presage/)).toBeDefined()
+    expectPersonSized(started)
+    fireEvent.click(screen.getByRole('button', { name: 'The demo' }))
+    await screen.findByRole('heading', { level: 1, name: /^The demo/ })
+    expect(screen.getByText(/tells Presage/)).toBeDefined()
+  })
+
+  /** What a screen reader says of a button after its name, as focus reaches it. */
+  const described = (button: HTMLElement): string =>
+    document.getElementById(button.getAttribute('aria-describedby') ?? '')?.textContent ?? ''
+  /** One note, so the id a button names is that one, and the lines are not on screen twice. */
+  const oneNote = (): HTMLElement => {
+    expect(document.querySelectorAll(`[id="${METER_NOTE_ID}"]`)).toHaveLength(1)
+    return screen.getByText(/tells Presage/)
+  }
+
+  // Review of #373. Each press that opens the camera, by the way there.
+  it('is above the names where there is more than one, since a name opens the camera', async () => {
+    listPeople.mockResolvedValue({
+      people: [{ id: 'p-ann', name: 'Ann' }, { id: 'p-bill', name: 'Bill' }], demo: false, checkedIn: true,
+    })
+    listSessions.mockResolvedValue([])
+    const capture = vi.fn(() => new Promise<never>(() => undefined))
+    Object.assign(window.kinvue, { capture })
+    render(<App />)
+    const take = await screen.findByRole('button', { name: 'Take a reading' })
+    expect(described(take)).toBe(oneNote().textContent)
+    fireEvent.click(take)
+    await screen.findByRole('heading', { name: 'Who is taking the reading?' })
+    const note = oneNote()
+    const first = screen.getByRole('button', { name: 'Ann' })
+    expect(note.compareDocumentPosition(first) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0)
+    // The first button there is, and not again with each name after it.
+    expect(document.querySelector('button')).toBe(first)
+    expect(described(first)).toBe(note.textContent)
+    expect(described(screen.getByRole('button', { name: 'Bill' }))).toBe('')
+    expect(capture).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: 'Bill' }))
+    await vi.waitFor(() => expect(capture).toHaveBeenCalledTimes(1))
+  })
+
+  it('is said with the button that takes it again, since focus lands on the card below the note', async () => {
+    listPeople.mockResolvedValue({ people: [{ id: 'p-ann', name: 'Ann' }], demo: false, checkedIn: true })
+    listSessions.mockResolvedValue([])
+    const capture = vi.fn(() =>
+      Promise.resolve({
+        captureId: 'c-1', capturedAt: new Date().toISOString(),
+        vitals: { pulseRateBpm: null, breathingRateBrpm: null, hrvRmssdMs: null },
+      }),
+    )
+    Object.assign(window.kinvue, { capture })
+    render(<App />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Take a reading' }))
+    const again = await screen.findByRole('button', { name: 'Try the camera again' })
+    expect(described(again)).toBe(oneNote().textContent)
   })
 })
 
