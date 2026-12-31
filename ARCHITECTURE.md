@@ -667,6 +667,15 @@ written against the type definitions and got this wrong:
   exposure complaints have to hold for seconds before they are believed, framing advice
   only for a moment. A wall-clock window would have had to be calibrated against how long
   one particular camera takes to open, and would quietly stop working on a slower one.
+- **It reports one code with each frame, `kOk` included**, 30 a second. Recorded in KV-234 from
+  one capture of 64 seconds, by someone who sat too close and then moved. With more than one
+  thing wrong it sent one of them for seconds at a time, and did not alternate from frame to
+  frame. The most it changed in a second was four times.
+- **The "too dark" burst is the camera's own doing, and not only at the start.** In that capture
+  it came 28 seconds in, as 57 reports again, over two seconds. At that moment the runtime
+  logged that locking the exposure had collapsed the picture's brightness, that the driver has no
+  exposure lock, and that it went back to automatic. A shorter one, of 15, came later. So the
+  picture can go nearly black under someone who has done nothing wrong.
 - **The metrics arrive at different times.** In that capture the first breathing rate
   appeared at ~13s, the first pulse at ~20s, and the first HRV at ~34s. A 30-second
   capture can therefore end before HRV exists at all, which matters because HRV is the
@@ -677,6 +686,35 @@ The reduction lives in `app/main/metrics.ts`, apart from the SDK plumbing, becau
 importing `@smartspectra/node-sdk` loads its native runtime through koffi at import time.
 Splitting them keeps the reduction testable on any machine, including ones with no
 runtime for their platform.
+
+### Which advice the person is shown (KV-234)
+
+`core/capture/guidance.ts` picks one line. It used to need one code without a break, and to
+act only when a report came. Two problems reported in turn would have kept each other from ever
+being said, and left whatever was on screen there. The screenshot that raised it, a nearly black
+picture with "Sit back a little" under it, was most likely not that: a recorded capture did the
+same while the camera darkened the picture itself, and the advice was still true. What that
+capture did show was a line swapped for another for half a second, and back.
+
+- **Each problem is timed on its own**, whatever is reported in between. It is over once it has
+  gone unreported for 600 ms, even if the camera stalls and reports nothing:
+  `app/main/advice-feed.ts` asks as time passes, and not only when the SDK speaks.
+- **The camera's own dark takes no line down.** Exposure trouble says nothing of the framing,
+  which cannot be judged in the dark, so until it has lasted 2.5 s that time is left out. A line
+  can therefore outlast its problem by that long, if it was put right in the dark.
+- **The line on screen stays while its problem goes on**, unless another is reported three times
+  as much. Two in turn are about even, so one is said, and the other once it is put right: one
+  thing to do at a time. A fixed order between kinds, such as light before framing, was not
+  chosen. Which one matters more is not known, and how much each is reported is.
+- **With nothing on screen, the one reported most of late is said**, of those that have gone on
+  long enough. Exposure still needs 2.5 s, so the settling burst is not shown.
+- **A shot that is mostly fine is left alone.** Without that rule, a problem in one frame of
+  ten changed the line 48 times a minute.
+
+The numbers were set against made-up streams, each frame drawn at random, which is harsher than
+anyone moves: at worst, with a problem in about a third of the frames, the line changes some
+four times a minute. The recorded capture is replayed in `core/tests/guidance.test.ts`. *Left:*
+it is one person, one camera and one room.
 
 ### Capture stays in the main process (KV-1, settled on hardware)
 

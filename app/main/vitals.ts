@@ -147,6 +147,11 @@ const SETTLING_CODES: ReadonlySet<ValidationCodeValue> = new Set([
   ValidationCode.kCameraTuning,
 ])
 
+/** The SDK's own name for each code, for the log. */
+const VALIDATION_NAMES: ReadonlyMap<number, string> = new Map(
+  Object.entries(ValidationCode).map(([name, code]) => [code, name]),
+)
+
 export interface CaptureOptions {
   /**
    * The SmartSpectra key to capture with, chosen in `app/main/index.ts` (KV-19):
@@ -169,6 +174,8 @@ export interface CaptureOptions {
    * decided by `core/capture/guidance.ts`, not here.
    */
   onGuidance?: (advice: CaptureGuidance | null) => void
+  /** Called with the SDK's own name for each report, `kOk` included, for the log (KV-234). */
+  onValidation?: (name: string) => void
   /**
    * Fired once, when every metric has arrived and the capture is running out
    * its settle margin (KV-63).
@@ -216,6 +223,7 @@ export async function captureVitals(options: CaptureOptions): Promise<Measured> 
     durationSec = DEFAULT_CAPTURE_SECONDS,
     onProgress,
     onGuidance,
+    onValidation,
     onFrame,
     onSettling,
     signal,
@@ -406,6 +414,7 @@ export async function captureVitals(options: CaptureOptions): Promise<Measured> 
       sdk.on('validationStatus', (code: ValidationCodeValue, _ts: number) => {
         firstFrameAt ??= Date.now()
         framesJudged = true
+        onValidation?.(VALIDATION_NAMES.get(code) ?? `code ${code}`)
         if (code === ValidationCode.kOk) {
           onGuidance?.(null)
           return

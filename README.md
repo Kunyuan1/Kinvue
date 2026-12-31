@@ -175,7 +175,9 @@ app/                     the desktop app (its package is still named `kinvue`, b
     camera-access.ts     whether Windows's camera switches let Kinvue use it (KV-19)
     runtime-path.ts      where a packaged install keeps the SDK's runtime (KV-19)
     device.ts            what the device can honestly say about its time zone
+    advice-feed.ts       the camera's hints → the line on screen, and down again (KV-234)
     frames.ts            camera frames → a small picture a screen can show
+    validation-log.ts    what the SDK said of the shot, printed when asked for (KV-234)
     env.ts               loads .env into process.env before anything reads it
     history-file.ts      reads and names an exported history; no Electron (KV-21)
     protected-restore.ts a restore's file held in main while the screen asks: for a
@@ -390,7 +392,7 @@ core/                    `@kinvue/core`. Plain TypeScript, no dependencies: no E
   scoring/
     rules.ts             every rule, each independently testable
     index.ts             the engine: severity sum → flag + explanation
-  capture/guidance.ts    which of the camera's hints are worth showing the person
+  capture/guidance.ts    which of the camera's hints are worth showing the person, and until when
   capture/failure.ts     telling apart the ways a check-in fails to happen
   capture/length.ts      how long a capture runs: the ceiling, the settle, the floor
   seed/persona.ts        the demo persona's invented history (KV-8, disclosed)
@@ -920,7 +922,7 @@ Everything is env-driven and read in the main process only.
 |---|---|---|
 | `SMARTSPECTRA_API_KEY` | — | SmartSpectra SDK key, **development builds only**. Free from the [Presage portal](https://physiology.presagetech.com/auth/register). Read in `app/main` and never exposed to the renderer. When set, it is used over the key saved on the setup screen. A packaged build ignores it: an installed copy uses only the household's own key, asked for on first run (KV-19). |
 | `KINVUE_CAPTURE_SECONDS` | `90` (`DEFAULT_CAPTURE_SECONDS`) | The **longest** a capture runs. A capture ends once every scorable metric has reported, plus `SETTLE_AFTER_COMPLETE_SECONDS`, so this is the ceiling for the run where something is slow, not the length of every capture (KV-63). Clamped to `SHORTEST_USEFUL_SECONDS`–`LONGEST_REASONABLE_SECONDS` (30–180); a value outside that, or one that cannot be read, is replaced and the replacement is printed at startup. The countdown and the sentence under the button both follow it. Generous on purpose: HRV did not arrive at 43s of capture and did at 58s. |
-| `KINVUE_LOG_CAPTURE` | unset | Any non-empty value prints how long the camera took to close after each capture — `[capture] camera release: released in 340ms`. That figure is what `DEVICE_RELEASE_TIMEOUT_MS` is guessing at, and #63 is where it gets settled. A release that failed or outran the wait prints whether or not this is set. |
+| `KINVUE_LOG_CAPTURE` | unset | Any non-empty value prints how long the camera took to close after each capture — `[capture] camera release: released in 340ms`. That figure is what `DEVICE_RELEASE_TIMEOUT_MS` is guessing at, and #63 is where it gets settled. A release that failed or outran the wait prints whether or not this is set. It also prints, second by second, what the SDK said was wrong with the shot and which line the person was shown (KV-234): the SDK's names and times, never a picture or a reading. |
 
 `app/main/env.ts` loads `.env` into `process.env` at startup, **in development only**,
 from the **repo root**, beside `.env.example` — found from the app's own path (`app/`),
@@ -967,9 +969,16 @@ Tuned constants live in code, not env, because changing one changes what the app
 | `HRV_DROP_FIRES_AT` | `core/scoring/rules.ts` | `0.25` — fractional drop from baseline HRV |
 | `DEMO_DAY_CEILING` | `core/seed/persona.ts` | `0.5` — a seeded demo day whose rules reach this is drawn again (KV-101) |
 | `PENDING_CAPTURE_TTL_MS` | `core/session/checkin.ts` | `15 min` — past this, a reading is not kept with answers given now: the answers are stored without it, and the card says so (KV-347) |
-| `GUIDANCE_PERSIST_MS` | `core/capture/guidance.ts` | `400 ms` — how long advice must hold before the person is shown it |
-| `SETTLING_PERSIST_MS` | `core/capture/guidance.ts` | `2.5 s` — the same, for exposure advice a settling camera produces on its own (KV-1) |
+| `GUIDANCE_PERSIST_MS` | `core/capture/guidance.ts` | `400 ms` — how long a problem must have been reported before the person is told, however much else is reported in between (KV-234) |
+| `GUIDANCE_OVER_MS` | `core/capture/guidance.ts` | `600 ms` — how long a problem must have gone unreported to be over. Set against a recorded capture, where half a second of another problem swapped the line and swapped it back (KV-234) |
+| `SETTLING_PERSIST_MS` | `core/capture/guidance.ts` | `2.5 s` — how long it must have been reported for exposure advice, which a camera produces on its own while it settles or locks its exposure (KV-1). Until then it takes no line down either: framing cannot be judged in the dark |
 | `GUIDANCE_REPEAT_MS` | `core/capture/guidance.ts` | `4 s` — a line already on screen is not re-sent more often than this |
+| `GUIDANCE_WINDOW_MS` | `core/capture/guidance.ts` | `1 s` — how far back the gate looks to see which problem was reported most. This and the five below were set against made-up streams, and checked against one recorded capture (KV-234) |
+| `GUIDANCE_SAY_SHARE` | `core/capture/guidance.ts` | `0.3` — of the time the problems going on were reported for, how much one needs to be said |
+| `GUIDANCE_DROP_SHARE` | `core/capture/guidance.ts` | `0.1` — a line comes down once its problem has less of the window than this |
+| `GUIDANCE_TAKEOVER` | `core/capture/guidance.ts` | `3` — how many times longer another problem must have been reported to take the line's place while both go on |
+| `REPORT_STANDS_MS` | `core/capture/guidance.ts` | `200 ms` — how long one report counts when no other follows, so silence is not taken for a problem that goes on |
+| `GUIDANCE_TICK_MS` | `core/capture/guidance.ts` | `100 ms` — how often a line is looked at again when no report comes |
 | `FRAME_INTERVAL_MS` | `app/main/frames.ts` | `100 ms` — how often a self-view frame is sent, against the camera's ~30/s |
 | `FRAME_WIDTH` | `app/main/frames.ts` | `320 px` — frames are sampled down to this during conversion, not after |
 | `DEVICE_RELEASE_TIMEOUT_MS` | `app/main/release.ts` | `2 s` — how long a capture waits for the camera to actually close before dropping its lock. Measured releases on one machine ran 416–593 ms; the bound is unmeasured elsewhere and #63 owns it. Set `KINVUE_LOG_CAPTURE` to see the real figure. |
