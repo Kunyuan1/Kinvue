@@ -2,6 +2,8 @@ package app.kinvue.caregiver;
 
 import androidx.test.platform.app.InstrumentationRegistry;
 import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.io.Reader;
 import java.nio.charset.StandardCharsets;
 import java.util.Iterator;
 import org.json.JSONObject;
@@ -14,15 +16,19 @@ import org.junit.Test;
  */
 public class UpdateTest {
 
-    /** Rosa and one check-in, made by the app's own code; `caregiver/tests/release.test.ts` reads it. */
+    /** Rosa and one check-in, made by the app's own code; `caregiver/tests/updates.test.tsx` reads it. */
     private static final String PHONE = "phone.json";
 
     @Test
     public void leaves() throws Exception {
-        JSONObject phone;
-        try (InputStream in = InstrumentationRegistry.getInstrumentation().getContext().getAssets().open(PHONE)) {
-            phone = new JSONObject(new String(in.readAllBytes(), StandardCharsets.UTF_8));
+        // Not `readAllBytes`, which a stream has only from Android 13.
+        StringBuilder text = new StringBuilder();
+        InputStream asset = InstrumentationRegistry.getInstrumentation().getContext().getAssets().open(PHONE);
+        try (Reader in = new InputStreamReader(asset, StandardCharsets.UTF_8)) {
+            char[] some = new char[8192];
+            for (int n; (n = in.read(some)) != -1; ) text.append(some, 0, n);
         }
+        JSONObject phone = new JSONObject(text.toString());
         leave(phone.getJSONObject("secrets"), Phone.app().places().secrets);
         leave(phone.getJSONObject("files"), Phone.app().places().files);
     }
