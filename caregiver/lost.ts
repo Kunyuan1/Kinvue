@@ -32,6 +32,8 @@ export const APART_MS = 20 * 60 * 60 * 1000
 /** What is known once another ask, at `now`, has come to nothing. The same object if it adds nothing. */
 export function lostAgain(before: Lost | null, now: number): Lost {
   // Counted by a clock that was ahead, and has been put right: it says nothing of how long.
+  // One put forward is not told from somebody who opens the app once a month, so it does shorten
+  // the week. It takes three asks still, and where a relay does answer it says the clock is out.
   if (before === null || before.last - now > APART_MS) return { since: now, last: now, times: 1 }
   if (now - before.last < APART_MS) return before
   return { ...before, last: now, times: before.times + 1 }
@@ -44,7 +46,7 @@ export const lostSince = (lost: Lost | null): number | null =>
 /** As kept. Anything else is nothing known: it is counted again, and must not cost the list. */
 export function lostOf(value: unknown): Lost | null {
   if (!isObject(value)) return null
-  const { since, last, times } = value
+  const { since, last, times } = value as Record<keyof Lost, number>
   if (![since, last, times].every(Number.isSafeInteger)) return null
-  return { since, last, times } as Lost
+  return since >= 0 && last >= since && times >= 1 ? { since, last, times } : null
 }

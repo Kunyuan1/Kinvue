@@ -45,7 +45,10 @@ describe('a relay that is no use', () => {
   it('is nothing known, when what was kept is not one', () => {
     const lost = askedOn(0, 1)
     expect(lostOf(JSON.parse(JSON.stringify(lost)))).toEqual(lost)
-    for (const not of [undefined, null, 3, {}, { since: 1, last: 2 }, { since: '1', last: 2, times: 3 }]) {
+    for (const not of [undefined, null, 3, {}, { since: 1, last: 2 }, { since: '1', last: 2, times: 3 },
+      // Whole numbers, and none that this app would have written (review of #366).
+      { since: 1, last: 2, times: 0 }, { since: 3, last: 2, times: 3 }, { since: -1, last: 2, times: 3 },
+    ]) {
       expect(lostOf(not)).toBeNull()
     }
   })

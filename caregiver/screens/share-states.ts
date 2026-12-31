@@ -37,6 +37,8 @@ export interface ShareStates {
   /** Reads what is held, unless it has been. */
   open(share: string): void
   ask(share: string): Promise<void>
+  /** Reads again since when the relay has been no use, once leaving was refused (review of #366). */
+  lookAgain: (share: string) => Promise<void>
   /** The caregiver has closed that a card was called off. Rejects when that could not be kept. */
   toldCalledOff(share: string): Promise<void>
   /** How long until this share is next to be asked after: 0 or less when it is due. */
@@ -138,6 +140,7 @@ export function createShareStates(client: CaregiverClient, now: () => number): S
       running.set(share, asked)
       return asked
     },
+    lookAgain: readLost,
     async toldCalledOff(share) {
       await client.toldCalledOff(share)
       // It is closed, whatever becomes of reading it again (review of #345): the next ask does.

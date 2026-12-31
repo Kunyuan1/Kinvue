@@ -169,13 +169,29 @@ export function answerWords(answer: Received): string | null {
   }
 }
 
-/** Why leaving is offered with no word that sharing ended (KV-364). The cause is not known, so is not said. */
-export const lostWords = (since: number): string =>
-  `This phone has got nothing from the relay since ${new Date(since).toLocaleDateString(undefined, {
+/**
+ * Why leaving is offered with no word that sharing ended (KV-364). The first paragraph holds for
+ * every cause. The second goes by the last answer (review of #366): with none, this phone may have
+ * been offline each time, which it cannot tell from a relay that is gone.
+ */
+export function lostWords(since: number, now: number, answer: Received | null): string[] {
+  const [day, today] = [new Date(since), new Date(now)]
+  const when = day.toLocaleDateString(undefined, {
     day: 'numeric',
     month: 'long',
-  })}. It keeps asking. If whoever looks after the relay says that this will not come right, you can ` +
-  'stop following them here.'
+    ...(day.getFullYear() === today.getFullYear() ? {} : { year: 'numeric' }),
+  })
+  const answered = answer?.kind === 'not-known' || answer?.kind === 'refused'
+  return [
+    `This phone has got nothing from the relay since ${when}. It keeps asking.`,
+    (answered
+      ? 'Something does answer at the relay’s address, so it is not that this phone is offline. '
+      : 'That may be the relay, or this phone may have been offline each time it asked: check ' +
+        'first that its internet connection works. ') +
+      'If whoever looks after the relay says that this will not come right, you can stop ' +
+      'following them here.',
+  ]
+}
 
 /** What leaving does. With the relay `lost`, nobody hears of it, and their computer may be gone too. */
 export const leavingWords = (lost: boolean): string[] =>
@@ -190,6 +206,13 @@ export const leavingWords = (lost: boolean): string[] =>
         'This deletes their check-ins from this phone, and they cannot be fetched again. Their ' +
           'check-in computer keeps its own. To follow them again, this phone has to be paired again.',
       ]
+
+/** All that is said of a share that is over: that sharing ended, or that they `left` (review of #366). */
+export function endedWords(name: string | null, left: boolean): string {
+  const whose = name === null ? '' : `${name}: `
+  const what = left ? 'you stopped following them on this phone.' : 'sharing with this phone has ended.'
+  return whose === '' ? what.charAt(0).toUpperCase() + what.slice(1) : whose + what
+}
 
 /** The messages held aside, one line for each kind, with how many. */
 export function asideWords(aside: readonly Aside[]): string[] {
@@ -388,7 +411,7 @@ export function atAGlance(
   state: Pick<ShareState, 'held' | 'answer' | 'failed' | 'card'>,
   now: number,
 ): string {
-  if (state.held?.ended === true) return 'Sharing has ended'
+  if (state.held?.ended === true) return state.held.left ? 'No longer followed here' : 'Sharing has ended'
   const { card } = state
   return `${dayAtAGlance(state, now)}${card === null ? '' : `. ${cardAtAGlance(card, state, now)}`}`
 }

@@ -47,7 +47,11 @@ export default function Followed({
   }, [ended, id, onEnded])
   const [naming, setNaming] = useState(false)
 
-  if (ended) return <Ended client={client} heading={heading} id={id} name={share.name} onChanged={onChanged} />
+  if (ended) {
+    return (
+      <Ended client={client} heading={heading} id={id} name={share.name} left={on.left} onChanged={onChanged} />
+    )
+  }
 
   const cards = held === null || held.ended ? null : latestDay(held.checkIns)
   const latest = cards?.[0]
@@ -116,15 +120,17 @@ export default function Followed({
           </button>
         )}
       </div>
-      {(on.saidEnded || on.lostSince !== null) && (
-        <StopFollowing
-          client={client}
-          share={id}
-          about={heading}
-          lostSince={on.saidEnded ? null : on.lostSince}
-          onStopped={onChanged}
-        />
-      )}
+      <StopFollowing
+        client={client}
+        share={id}
+        about={heading}
+        offered={on.saidEnded || on.lostSince !== null}
+        lostSince={on.saidEnded ? null : on.lostSince}
+        answer={on.answer?.was ?? null}
+        now={now}
+        onStopped={onChanged}
+        onRefused={on.lookAgain}
+      />
       <LastAnswered on={on} />
     </section>
   )

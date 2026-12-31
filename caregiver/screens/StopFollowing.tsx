@@ -1,5 +1,6 @@
 import { useId, useState } from 'react'
 import type { CaregiverClient } from '../phone'
+import type { Received } from '../receive'
 import { BUTTON, NOTE } from './sizes'
 import { leavingWords, lostWords } from './words'
 
@@ -14,24 +15,65 @@ export default function StopFollowing({
   client,
   share,
   about,
+  offered,
   lostSince,
+  answer,
+  now,
   onStopped,
+  onRefused,
 }: {
   client: CaregiverClient
   share: string
   /** The heading that names whose. */
   about: string
+  /** Whether it is. Drawn all the same, so that an offer taken back as it was taken up is said. */
+  offered: boolean
   /** Since when the relay has been no use, or null when it says that sharing has ended. */
   lostSince: number | null
+  /** What the relay last answered, or null before it has been asked. */
+  answer: Received | null
+  now: () => number
   onStopped: () => void
-}): React.JSX.Element {
+  /** The relay answered after all, and nothing was deleted: looks again at what to offer. */
+  onRefused: () => Promise<void>
+}): React.JSX.Element | null {
   const panel = useId()
   const [asking, setAsking] = useState(false)
   const [busy, setBusy] = useState(false)
   const [failed, setFailed] = useState(false)
+  const [refused, setRefused] = useState(false)
+  if (!offered) {
+    if (!refused) return null
+    return (
+      <p role="alert" className="mt-4">
+        The relay has answered this phone again, so you are still following them. Nothing was
+        deleted.
+      </p>
+    )
+  }
+  const stop = async (): Promise<void> => {
+    setBusy(true)
+    setFailed(false)
+    try {
+      if (await client.stopFollowing(share)) return onStopped()
+      setRefused(true)
+      setAsking(false)
+      await onRefused()
+    } catch (e) {
+      console.error('Could not stop following a share.', e)
+      setFailed(true)
+    }
+    setBusy(false)
+  }
   return (
     <div className="mt-4">
-      {lostSince !== null && <p className="mb-3">{lostWords(lostSince)}</p>}
+      {lostSince !== null && (
+        <div className="mb-3 space-y-3">
+          {lostWords(lostSince, now(), answer).map((words) => (
+            <p key={words}>{words}</p>
+          ))}
+        </div>
+      )}
       <button
         type="button"
         aria-expanded={asking}
@@ -56,15 +98,7 @@ export default function StopFollowing({
           type="button"
           disabled={busy}
           aria-describedby={about}
-          onClick={() => {
-            setBusy(true)
-            setFailed(false)
-            client.stopFollowing(share).then(onStopped, (e: unknown) => {
-              console.error('Could not stop following a share.', e)
-              setBusy(false)
-              setFailed(true)
-            })
-          }}
+          onClick={() => void stop()}
           className={`mt-4 text-(--color-ink) ${BUTTON}`}
         >
           Delete them and stop following

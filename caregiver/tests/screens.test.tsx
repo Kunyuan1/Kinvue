@@ -70,7 +70,7 @@ function stand() {
     forget: vi.fn<(id: string) => Promise<void>>(async () => undefined),
     saidEnded: vi.fn<(id: string) => boolean>(() => false),
     lostSince: vi.fn<(id: string) => Promise<number | null>>(async () => null),
-    stopFollowing: vi.fn<(id: string) => Promise<void>>(async () => undefined),
+    stopFollowing: vi.fn<(id: string) => Promise<boolean>>(async () => true),
   }
 }
 
@@ -167,7 +167,10 @@ describe('sharing the relay says has ended, unsigned (KV-317)', () => {
     await press('Stop following')
     expect(screen.getByText(/they cannot be fetched again/)).toBeTruthy()
     expect(client.stopFollowing).not.toHaveBeenCalled()
-    client.stopFollowing.mockImplementation(async () => void (shares = []))
+    client.stopFollowing.mockImplementation(async () => {
+      shares = []
+      return true
+    })
     await press('Delete them and stop following')
     expect(client.stopFollowing).toHaveBeenCalledExactlyOnceWith(MUM.id)
     expect(screen.queryByText('Looks normal')).toBeNull()
@@ -219,6 +222,40 @@ describe('a relay that has been no use for a week (KV-364)', () => {
     expect(client.stopFollowing).not.toHaveBeenCalled()
     await press('Delete them and stop following')
     expect(client.stopFollowing).toHaveBeenCalledExactlyOnceWith(MUM.id)
+  })
+
+  it.each<[string, () => void]>([
+    ['on the screen', () => client.read.mockResolvedValue({ ended: true, left: true })],
+    ['after the app was closed', () => void (shares = [{ ...MUM, ended: true, left: true }])],
+  ])('never says that sharing ended when leaving was cut short %s (review of #366)', async (_when, cut) => {
+    cut()
+    await open()
+    expect(document.body.textContent).toContain('Mum: you stopped following them on this phone.')
+    expect(document.body.textContent).not.toMatch(/sharing .*has ended/i)
+    expect(screen.getByRole('button', { name: 'Take this off the list' })).toBeTruthy()
+  })
+
+  it('says that the relay answered, and not to try again, when leaving was refused for that (review of #366)', async () => {
+    await open()
+    await press('Stop following')
+    client.stopFollowing.mockImplementation(async () => {
+      client.lostSince.mockResolvedValue(null)
+      return false
+    })
+    await press('Delete them and stop following')
+    expect(screen.getByText(/The relay has answered this phone again.*Nothing was deleted/).getAttribute('role')).toBe('alert')
+    expect(document.body.textContent).not.toContain('Try again')
+    expect(screen.queryByRole('button', { name: 'Stop following' })).toBeNull()
+    expect(screen.getByText('Looks normal')).toBeTruthy()
+  })
+
+  it('goes by what the relay last answered (review of #366)', async () => {
+    await open()
+    expect(document.body.textContent).toContain('check first that its internet connection works')
+    client.receive.mockResolvedValue({ kind: 'not-known' })
+    await press('Ask for new check-ins')
+    expect(document.body.textContent).not.toContain('check first that its internet')
+    expect(document.body.textContent).toContain('it is not that this phone is offline')
   })
 
   it('takes the offer back once the relay answers', async () => {

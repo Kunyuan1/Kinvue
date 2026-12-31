@@ -574,7 +574,7 @@ describe('sharing that has ended (T5, T12)', () => {
 
     it('is the only live share the caregiver can leave from here (review of #324)', async () => {
       await give()
-      await expect(client.stopFollowing(SHARE)).rejects.toThrow('says has ended')
+      await expect(client.stopFollowing(SHARE)).resolves.toBe(false)
       expect(await client.read(SHARE)).toMatchObject({ ended: false })
     })
 
@@ -595,7 +595,10 @@ describe('sharing that has ended (T5, T12)', () => {
       }
       await expect(client.stopFollowing(SHARE)).rejects.toThrow('killed')
       expect(kept.secrets.kept.get('shares')).not.toContain(share.filesKey)
-      expect(await client.read(SHARE)).toEqual({ ended: true })
+      // That they left, and not that sharing ended, after a restart too (review of #366).
+      client = open()
+      expect(await client.read(SHARE)).toEqual({ ended: true, left: true })
+      expect(await client.shares()).toEqual([{ id: SHARE, ended: true, left: true, name: null, pairedAt: null }])
       kept.files.before = () => undefined
       await client.stopFollowing(SHARE)
       expect(kept.files.kept.size).toBe(0)
@@ -624,7 +627,7 @@ describe('sharing that has ended (T5, T12)', () => {
       const first = home.clock.at + DAY
       await daily(7)
       expect(await client.lostSince(SHARE)).toBeNull()
-      await expect(client.stopFollowing(SHARE)).rejects.toThrow('whose relay is lost')
+      await expect(client.stopFollowing(SHARE)).resolves.toBe(false)
       expect((await held()).envelopes).toHaveLength(4)
       await daily(1)
       client = open()
@@ -635,6 +638,68 @@ describe('sharing that has ended (T5, T12)', () => {
       expect(JSON.stringify([...kept.secrets.kept])).not.toContain(share.filesKey)
     })
 
+    it('does nothing when the relay answers while it waits its turn (review of #366)', async () => {
+      await give()
+      meddle = lost
+      await daily(8)
+      // Nothing is meddled with now: this ask is answered.
+      meddle = () => undefined
+      const asking = client.receive(SHARE)
+      expect(await client.stopFollowing(SHARE)).toBe(false)
+      expect(await asking).toEqual(received(0))
+      expect(await client.shares()).toMatchObject([{ id: SHARE, ended: false }])
+      expect((await held()).envelopes).toHaveLength(4)
+    })
+
+    it('is not offered while it receives, though that cannot be written (review of #366)', async () => {
+      await give()
+      meddle = lost
+      await daily(8)
+      kept.secrets.before = () => {
+        throw new Error('disk full')
+      }
+      meddle = () => undefined
+      expect(await client.receive(SHARE)).toEqual(received(0))
+      expect(await client.lostSince(SHARE)).toBeNull()
+      expect(await client.stopFollowing(SHARE)).toBe(false)
+      // Written at the next ask that can be, with nothing new to say.
+      kept.secrets.before = () => undefined
+      await client.receive(SHARE)
+      expect(await open().lostSince(SHARE)).toBeNull()
+    })
+
+    it('counts on from what could not be written', async () => {
+      kept.secrets.before = () => {
+        throw new Error('disk full')
+      }
+      meddle = lost
+      await daily(8)
+      expect(await client.lostSince(SHARE)).not.toBeNull()
+      expect(await open().lostSince(SHARE)).toBeNull()
+      // And lets go of it, with nothing kept to change.
+      meddle = () => undefined
+      await client.receive(SHARE)
+      expect(await client.lostSince(SHARE)).toBeNull()
+    })
+
+    it('is known while an ask of the relay hangs (review of #366)', async () => {
+      meddle = lost
+      await daily(8)
+      let giveUp = (_why: Error): void => undefined
+      let asking: Promise<unknown> | undefined
+      await new Promise<void>((begun) => {
+        meddle = () =>
+          new Promise<Response>((_answer, fail) => {
+            giveUp = fail
+            begun()
+          })
+        asking = client.receive(SHARE)
+      })
+      expect(await client.lostSince(SHARE)).not.toBeNull()
+      giveUp(new Error('gave up'))
+      expect(await asking).toEqual({ kind: 'unreachable' })
+    })
+
     it('takes it back at the first mailbox, and counts from the beginning', async () => {
       await give()
       meddle = lost
@@ -643,7 +708,7 @@ describe('sharing that has ended (T5, T12)', () => {
       meddle = () => undefined
       expect(await client.receive(SHARE)).toEqual(received(0))
       expect(await client.lostSince(SHARE)).toBeNull()
-      await expect(client.stopFollowing(SHARE)).rejects.toThrow('whose relay is lost')
+      await expect(client.stopFollowing(SHARE)).resolves.toBe(false)
       meddle = lost
       await daily(7)
       expect(await client.lostSince(SHARE)).toBeNull()

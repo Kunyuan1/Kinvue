@@ -3878,17 +3878,32 @@ good, and only clearing the app would free it, with everyone else followed there
 - **Counted by the asks** (`caregiver/lost.ts`): at least three, each most of a day after the
   one before, and a week from the first to the last. Two failures a fortnight apart, both with
   no signal, are not a fortnight's silence. The phone cannot tell its own lack of signal from a
-  relay that is gone, so the words say only that it has got nothing, and since when.
+  relay that is gone, so with no answer the words say so, and to check its connection first.
+  With one, they say that something is there (review of #366). No answer still counts, and on
+  the same week: it is all that a relay gone for good ever gives.
+- **A clock put forward shortens the week**, since it cannot be told from somebody who opens the
+  app once a month. Three asks are needed still.
 - **Any mailbox ends the count.** An ending nobody signed, and a clock too far out, neither add
   to it nor end it: both come from a relay, and the first has a way out of its own.
+- **Not sooner for somebody paired with again.** Another share with the same check-in device's
+  key is no sign of it: the key is the computer's, and two people followed on one computer have
+  the same. One failed ask would have offered to delete the other.
+- **Taken back while it is pressed**, it deletes nothing and says that the relay answered. Cut
+  short, it says that the caregiver stopped following, never that sharing ended (review of
+  #366).
 - **Kept with the share**, so a restart does not lose it, and written at most about once a day.
-  The list's version is unchanged: an older build that drops the count only has it begun again.
+  What cannot be written is held until it can, or until the app is closed. The list's version is
+  unchanged: an older build that drops the count only has it begun again.
 - **What it cannot do:** tell anyone. If the share is still live, the check-in device goes on
-  listing the phone until somebody removes it there, and the phone says to ask for that. A relay
-  can bring the offer about by not answering, and deletes nothing by it.
+  listing the phone until somebody removes it there, and the phone says to ask for that. Until
+  then, a relay that works goes on taking what is sealed to it: at most `MAX_WAITING_PER_VIEWER`
+  (256), each for 14 days, that nobody can open, the key being gone. The list there shows that
+  nothing has been fetched. A relay can bring the offer about by not answering, and deletes
+  nothing by it.
 
 *Seen outside the tests:* at 360 wide in Chromium, with no relay behind it: offered for the one
-of two whose count had run a week, and then only that one was gone. Not on a phone.
+of two whose count had run a week, and then only that one was gone. Seen again after the review
+of #366, with the year and what a stop cut short says. Not on a phone.
 
 **The recovery card, beneath its screens (KV-332).** Built 2026-12-28, the first of two for
 #45's card: what is on it, what it signs, and what the relay, the check-in device and a phone do
