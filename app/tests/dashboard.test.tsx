@@ -3501,6 +3501,21 @@ describe('more than one person: who is taking the reading, and whose check-ins a
   })
 })
 
+describe('what a reading reports, where one is started (KV-232)', () => {
+  it('is beside Take a reading before the camera opens, at the path’s sizes, whoever is shown', async () => {
+    const ANN = { id: 'p-ann', name: 'Ann' }
+    listPeople.mockResolvedValue({ people: [ANN], demo: true, checkedIn: true })
+    listSessions.mockResolvedValue([])
+    render(<App />)
+    const started = (await screen.findByRole('button', { name: 'Take a reading' })).parentElement!
+    expect(within(started).getByText(/tells Presage/)).toBeDefined()
+    expectPersonSized(started)
+    fireEvent.click(screen.getByRole('button', { name: 'The demo' }))
+    await screen.findByRole('heading', { level: 1, name: /^The demo/ })
+    expect(screen.getByText(/tells Presage/)).toBeDefined()
+  })
+})
+
 describe('sharing on the dashboard (KV-298)', () => {
   it('is its own section, after the people it is for and before the key', async () => {
     const ANN = { id: 'p-ann', name: 'Ann' }

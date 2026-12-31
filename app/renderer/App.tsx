@@ -27,6 +27,7 @@ import QuestionFlow from './components/QuestionFlow'
 import SectionBoundary from '@kinvue/ui/SectionBoundary'
 import SetupScreen, { setupNeeded } from './components/SetupScreen'
 import KeySettings from './components/KeySettings'
+import { MeterNote } from './components/LicenceMeter'
 import AccessReview from './components/AccessReview'
 import { CardUsed, useRecoveryCard } from './components/RecoveryCard'
 import RelayHealth from './components/RelayHealth'
@@ -1169,6 +1170,7 @@ function Dashboard(): React.JSX.Element {
         <span className={PERSON_NOTE}>
           Up to {captureSeconds} seconds in front of the camera.
         </span>
+        <MeterNote className="basis-full" />
       </div>
 
       {reading !== null && (

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import type { CaptureFailure } from '@kinvue/core/capture/failure'
+import { MeterNote } from './LicenceMeter'
 import { PERSON_BUTTON, PERSON_NOTE, useFocusWhenShown } from './person'
 
 /**
@@ -318,6 +319,8 @@ export default function CaptureScreen({
       <button type="button" onClick={onCancel} className={`mt-6 ${PERSON_BUTTON}`}>
         Stop
       </button>
+      {/* Last, and announced by nothing: the advice above is what the person needs first. */}
+      <MeterNote className="mt-6" />
     </section>
   )
 }
