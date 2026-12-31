@@ -1,3 +1,4 @@
+import { realpathSync } from 'node:fs'
 import { link, mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { uptime } from 'node:os'
 import { dirname, isAbsolute, join } from 'node:path'
@@ -696,8 +697,9 @@ async function main(): Promise<void> {
   }
 }
 
-// Run only as the program, not when a test imports this file.
-if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href) {
+// Run only as the program, not when a test imports this file. Its real path, since that is what
+// `import.meta.url` has: through a linked folder nothing would run, and exit 0 (KV-369).
+if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
   main().catch((err: unknown) => {
     process.stderr.write(`${err instanceof Error ? err.message : String(err)}\n`)
     process.exitCode = 1

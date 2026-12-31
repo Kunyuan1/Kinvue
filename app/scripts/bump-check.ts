@@ -15,7 +15,7 @@
  * and fails when the Node it vendors is not the one `tests/pins.test.ts` records.
  */
 import { execFileSync } from 'node:child_process'
-import { appendFileSync, readFileSync } from 'node:fs'
+import { appendFileSync, readFileSync, realpathSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -295,7 +295,8 @@ async function runtime(base: string): Promise<void> {
   }
 }
 
-if (process.argv[1] !== undefined && fileURLToPath(import.meta.url) === process.argv[1]) {
+// The real path, or through a linked folder this would check nothing and pass (KV-369).
+if (process.argv[1] !== undefined && fileURLToPath(import.meta.url) === realpathSync(process.argv[1])) {
   const [command, base] = process.argv.slice(2)
   if (base === undefined || base === '' || (command !== 'gate' && command !== 'runtime')) {
     console.error('Usage: node app/scripts/bump-check.ts gate|runtime <base commit>')
