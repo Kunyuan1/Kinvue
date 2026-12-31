@@ -1,5 +1,7 @@
 import { execFileSync, type StdioOptions } from 'node:child_process'
-import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync } from 'node:fs'
+import { X509Certificate } from 'node:crypto'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { delimiter, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
@@ -16,6 +18,12 @@ export const ROOT = resolve(import.meta.dirname, '../..')
 export const ANDROID = join(ROOT, 'caregiver/android')
 /** The key's name in its file, as `RELEASING.md` has it made. */
 export const ALIAS = 'kinvue'
+/**
+ * The name in a key that is made to be thrown away, as `updates.sh` makes them. **A key is for
+ * trials or for releases, and never both** (review of #368): `trial.ts` takes no other, and
+ * `release.ts` takes none of these, so the family's can be in no trial, whatever it was named.
+ */
+export const THROWAWAY = 'CN=throwaway'
 export const GUIDE = 'See caregiver/RELEASING.md.'
 
 /** Something the person running this can put right: said without a stack. */
@@ -68,14 +76,14 @@ function apksigner(): string {
   return join(tools, newest, 'lib/apksigner.jar')
 }
 
-function java(): string {
-  const name = process.platform === 'win32' ? 'java.exe' : 'java'
+function jdk(program: 'java' | 'keytool'): string {
+  const name = process.platform === 'win32' ? `${program}.exe` : program
   const folders = [
     ...(process.env.JAVA_HOME === undefined ? [] : [join(process.env.JAVA_HOME, 'bin')]),
     ...(process.env.PATH ?? '').split(delimiter),
   ]
   const found = folders.map((folder) => join(folder, name)).find((path) => existsSync(path))
-  if (found === undefined) throw new Refusal(`Java was not found. Install a JDK, or set JAVA_HOME. ${GUIDE}`)
+  if (found === undefined) throw new Refusal(`${program} was not found. Install a JDK, or set JAVA_HOME. ${GUIDE}`)
   return found
 }
 
@@ -89,11 +97,33 @@ export function failed(e: unknown): Error {
   if (typeof status !== 'number') return e instanceof Error ? e : new Error(String(e))
   // Kept from the screen when it was read here, so said now.
   const kept = typeof stdout === 'string' && stdout.trim() !== '' ? `\n${stdout.trim()}` : ''
-  return new Refusal(`${kept}\nThat failed (${String(status)}), as said above. There is no new app.`)
+  return new Refusal(`${kept}\nThat failed (${String(status)}), as said above.`)
 }
 
 /** Java and Android's tools, found before there is anything to wait for. */
-export const tools = (): { jvm: string; signs: string } => ({ jvm: java(), signs: apksigner() })
+export const tools = (): { jvm: string; signs: string } => ({ jvm: jdk('java'), signs: apksigner() })
+
+/** Whose key a certificate is, told as `signerIn` tells it of an app that the key signed. */
+export function signerOf(certificate: Buffer): Signer {
+  const { fingerprint256, subject } = new X509Certificate(certificate)
+  return { digest: fingerprint256.replaceAll(':', '').toLowerCase(), name: subject }
+}
+
+/** Whose key this is, before it has signed anything. `keytool` asks for the password itself. */
+export function ownerOf(key: string): Signer {
+  const keytool = jdk('keytool')
+  const dir = mkdtempSync(join(tmpdir(), 'kinvue-key-'))
+  // To a file: with its output read here, `keytool` would show the password as it is typed.
+  const file = join(dir, 'certificate')
+  try {
+    execFileSync(keytool, ['-exportcert', '-keystore', key, '-alias', ALIAS, '-file', file], { stdio: 'inherit' })
+    return signerOf(readFileSync(file))
+  } catch (e) {
+    throw failed(e)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+}
 
 /** From wherever npm was asked, which is not where it runs a workspace's script. */
 export const from = (path: string): string => resolve(process.env.INIT_CWD ?? process.cwd(), path)
@@ -137,9 +167,14 @@ export async function build(
   }
 }
 
-/** Runs a script's `main`, unless a test is importing it. A refusal is said without a stack. */
+/**
+ * Runs a script's `main`, unless a test is importing it. A refusal is said without a stack.
+ *
+ * Node names a module by where its file really is, and `argv` by the way it was reached. Through a
+ * linked folder the two differ, and the script would build nothing and say nothing (review of #368).
+ */
 export async function start(module: string, main: (args: string[]) => Promise<void>): Promise<void> {
-  if (process.argv[1] === undefined || module !== pathToFileURL(process.argv[1]).href) return
+  if (process.argv[1] === undefined || module !== pathToFileURL(realpathSync(process.argv[1])).href) return
   try {
     await main(process.argv.slice(2))
   } catch (e) {

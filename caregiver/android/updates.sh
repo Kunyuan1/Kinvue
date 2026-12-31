@@ -18,7 +18,13 @@ app=app.kinvue.caregiver
 if [ "$what" = make ]; then
   mkdir -p "$dir"
   # The one that `signing.ts` takes, which is never a preview.
-  signs=$ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | grep -E '^[0-9]+(\.[0-9]+)*$' | sort -V | tail -1)/apksigner
+  tools=${ANDROID_HOME:?has to say where the Android SDK is}/build-tools
+  newest=$(ls "$tools" | grep -E '^[0-9]+(\.[0-9]+)*$' | sort -V | tail -1 || true)
+  if [ -z "$newest" ]; then
+    echo "FAILED: no build tools in $tools, or only previews of them (ANDROID_HOME)"
+    exit 1
+  fi
+  signs=$tools/$newest/apksigner
   for key in ours another; do
     keytool -genkeypair -storetype PKCS12 -keystore "$dir/$key.p12" -storepass throwaway \
       -alias kinvue -keyalg RSA -keysize 2048 -validity 30 -dname CN=throwaway

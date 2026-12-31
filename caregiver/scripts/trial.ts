@@ -1,4 +1,4 @@
-import { build, from, keyAt, Refusal, start, tools, type Signer } from './signing.ts'
+import { build, from, keyAt, Refusal, start, THROWAWAY, tools, type Signer } from './signing.ts'
 
 /**
  * CI's, for `updates.sh` (KV-367): the app as `release.ts` builds it, numbered as told and from
@@ -11,9 +11,6 @@ import { build, from, keyAt, Refusal, start, tools, type Signer } from './signin
  * takes only a key whose certificate says that it is thrown away. That holds before there is a first
  * release too, when there is no `signer.txt` to know the family's by.
  */
-
-/** The name `updates.sh` puts in its keys, and `RELEASING.md` in no key. */
-export const THROWAWAY = 'CN=throwaway'
 
 export function trialOf(args: readonly string[]): { number: number; key: string; to: string } {
   const [number = '', key, to, ...more] = args

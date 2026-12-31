@@ -1,11 +1,11 @@
-import { execFileSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { execFileSync, spawnSync } from 'node:child_process'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
-import { askedOf, installs, numberOf, pinOf, sameKey } from '../scripts/release'
-import { ALIAS, failed, keyAt, newestOf, Refusal, sdkIn, signerIn } from '../scripts/signing'
-import { onlyThrowaway, THROWAWAY, trialOf } from '../scripts/trial'
+import { askedOf, installs, numberOf, pinFor, pinOf, sameKey } from '../scripts/release'
+import { ALIAS, failed, keyAt, newestOf, Refusal, sdkIn, signerIn, signerOf, THROWAWAY } from '../scripts/signing'
+import { onlyThrowaway, trialOf } from '../scripts/trial'
 
 /**
  * What `npm run release -w caregiver` refuses before anything is built or handed to anyone
@@ -95,25 +95,33 @@ describe('the number of a release', () => {
   })
 
   it('leaves the key to `main`, and to nothing beside it', () => {
-    const [ours, another] = ['a'.repeat(64), 'b'.repeat(64)]
+    const ours = 'a'.repeat(64)
     const merged = git({ 'show HEAD:caregiver/android/signer.txt': `${ours}\r\n` }).ask
-    // Whatever was done to the file here: edited, deleted, or left alone.
-    for (const left of [another, null, ours]) expect(pinOf(merged, false, left)).toBe(ours)
-    // Emptied on `main` is not "none yet": the next key along would be taken for the first.
-    const emptied = pinOf(git({ 'show HEAD:caregiver/android/signer.txt': '' }).ask, false, null)
-    expect(() => sameKey(ours, emptied)).toThrow(Refusal)
-    expect(() => pinOf(merged, true, null)).toThrow(/not the first release/)
+    expect(pinOf(merged, false)).toBe(ours)
+    expect(() => pinOf(merged, true)).toThrow(/says already/)
+    // Emptied on `main` is not "none yet": no key is that one.
+    const emptied = pinOf(git({ 'show HEAD:caregiver/android/signer.txt': '' }).ask, false)
+    expect(emptied).toBe('')
+    expect(() => sameKey(ours, emptied!)).toThrow(Refusal)
 
+    // With none there, no app: only the file, to be merged.
     const { ask } = git()
-    expect(() => pinOf(ask, false, null)).toThrow(/--first/)
-    // One left by a first release that nobody has merged yet is not enough to go by, and too much to ignore.
-    expect(() => pinOf(ask, false, ours)).toThrow(/merge/)
-    expect(pinOf(ask, true, `${ours}\n`)).toBe(ours)
-    expect(pinOf(ask, true, null)).toBeNull()
+    expect(() => pinOf(ask, false)).toThrow(/--first/)
+    expect(pinOf(ask, true)).toBeNull()
+    const script = text('caregiver/scripts/release.ts')
+    const first = script.slice(script.indexOf('if (pin === null) {'), script.indexOf('const found = tools()'))
+    expect(first).toMatch(/pinFor\(ownerOf\(key\)\)[\s\S]*return\n {2}}\n {2}$/)
+    expect(first).not.toContain('build(')
   })
 
   it('is built from packages installed again, which git would not see were changed', () => {
     expect(installs('npm-cli.js').slice(0, 2)).toEqual(['npm-cli.js', 'ci'])
+    // None of them with a script to run, on the computer that is about to be told the password.
+    expect(installs('npm-cli.js')).toContain('--ignore-scripts')
+    // And it is what CI builds the emulators' releases from.
+    const jobs = text('.github/workflows/ci.yml')
+    const emulator = jobs.slice(jobs.indexOf('\n  android-emulator:'), jobs.indexOf('updates.sh make'))
+    expect([...emulator.matchAll(/run: npm (ci.*)$/gm)].map(([, args]) => args!.trim().split(' '))).toEqual([installs('npm-cli.js').slice(1)])
     vi.stubEnv('npm_execpath', undefined)
     expect(() => installs()).toThrow(/npm run release/)
     vi.unstubAllEnvs()
@@ -175,10 +183,17 @@ describe('who signed it', () => {
     expect(() => signerIn(`${printed(ours)}\n${printed(ours).replace('CN=Kinvue', THROWAWAY)}`)).toThrow(/cannot tell/)
   })
 
+  // `--first` reads the certificate, and a release is told by `apksigner`. A key told two ways would
+  // be another key. These two are what `keytool -list -v` prints of the certificate kept here.
+  it('is told of a key as it is of an app', () => {
+    const { digest, name } = signerOf(readFileSync(resolve(__dirname, 'throwaway-key.pem')))
+    expect(digest).toBe('79ce26ac3c1a60c96fc90d38bf664e731af134aa8e04d242032e56f417e1a17d')
+    expect(name).toBe(THROWAWAY)
+  })
+
   it('is the key that signed the ones before, or there is no app to hand to anyone', () => {
-    expect(() => sameKey(ours, null)).not.toThrow()
     expect(() => sameKey(ours, ours)).not.toThrow()
-    expect(() => sameKey(another, ours)).toThrow(/not the key that signed the releases before/)
+    expect(() => sameKey(another, ours)).toThrow(/not the key that `main` names/)
   })
 
   // Numbered as anyone likes and built from anything, one signed by the family's key would keep every
@@ -189,8 +204,11 @@ describe('who signed it', () => {
     expect(() => onlyThrowaway({ digest: ours, name })).toThrow(Refusal)
     expect(() => onlyThrowaway({ digest: ours, name: `${THROWAWAY}, O=x` })).toThrow(Refusal)
     expect(() => onlyThrowaway({ digest: ours, name: THROWAWAY })).not.toThrow()
+    // And the other way: named as they are, it could be in one, so it signs no release.
+    expect(pinFor({ digest: ours, name })).toBe(`${ours}\n`)
+    expect(() => pinFor({ digest: ours, name: THROWAWAY })).toThrow(Refusal)
     expect(text('caregiver/android/updates.sh')).toContain(`-dname ${THROWAWAY}\n`)
-    expect(text('caregiver/scripts/release.ts')).not.toMatch(/trial/)
+    expect(text('caregiver/scripts/release.ts')).not.toMatch(/trial\.ts|trialOf|onlyThrowaway/)
     expect(text('caregiver/package.json')).not.toMatch(/trial/)
   })
 })
@@ -201,6 +219,21 @@ it('finds the newest build tools, where Android Studio put them', () => {
   expect(sdkIn('# made by Android Studio\r\nsdk.dir=C\\:\\\\Users\\\\a b\\\\Sdk\r\n')).toBe('C:\\Users\\a b\\Sdk')
   expect(sdkIn('sdk.dir=/home/a/Sdk\n')).toBe('/home/a/Sdk')
 })
+
+it('runs through a linked folder too, where it would have done nothing and said so to nobody', () => {
+  const link = join(dir, 'linked')
+  symlinkSync(ROOT, link, 'junction')
+  try {
+    for (const script of ['release', 'trial']) {
+      const { status, stderr } = spawnSync(process.execPath, [join(link, `caregiver/scripts/${script}.ts`)], { encoding: 'utf8' })
+      expect(stderr, script).toMatch(/Usage: /)
+      expect(status, script).toBe(1)
+    }
+  } finally {
+    // The link, and nothing it leads to.
+    unlinkSync(link)
+  }
+}, 30_000)
 
 it('says why a program failed, where the program has not', () => {
   const ran = (script: string, options: object = {}): unknown => {
@@ -270,7 +303,7 @@ describe('the guide to releasing it', () => {
     expect(scripts.release).toBe('node scripts/release.ts')
     // Every way it is typed is one that the script takes.
     const typed = [...guide.matchAll(/^npm run release -w caregiver -- (.+?)\r?$/gm)].map(([, args]) => args!.replaceAll('"', '').split(' '))
-    expect(typed.map((args) => askedOf(args).first)).toEqual([false, true])
+    expect(typed.map((args) => askedOf(args).first)).toEqual([true, false])
     // The reasons Android gives, which the emulator's run has it give.
     const reasons = [...new Set([...guide.matchAll(/INSTALL_\w+/g)].map(([reason]) => reason))]
     expect(reasons).toHaveLength(2)

@@ -35,6 +35,18 @@ be read by anyone who has the app, so it is not yours.
 **Keep a second copy of the file somewhere other than this computer**, and the password in a password
 manager, not beside it. Nobody can make this key again: not you, not Google.
 
+### Say whose key it is
+
+Every release is compared with the key that `main` names, and with none named there is no release, the
+first one included. Set up [the folder for releases](#making-a-release), and in it:
+
+```powershell
+npm run release -w caregiver -- --first "$HOME\kinvue-caregiver.p12"
+```
+
+It asks for the key's password, writes the key's fingerprint to `caregiver/android/signer.txt`, and
+makes no app. Commit that file on a branch, and merge it in a PR as usual. A fingerprint is public.
+
 ### Tell Google about the app
 
 As read on 2026-12-30, and worth reading again before you do it:
@@ -83,15 +95,14 @@ $env:ANDROID_HOME = "$env:LOCALAPPDATA\Android\Sdk"
 npm run release -w caregiver -- "$HOME\kinvue-caregiver.p12"
 ```
 
-**The very first one** is asked for by name, and only once:
-
-```powershell
-npm run release -w caregiver -- --first "$HOME\kinvue-caregiver.p12"
-```
-
-It installs the packages again, builds the app, and then Android's own tool asks for the key's
+It installs the app's packages again, builds it, and then Android's own tool asks for the key's
 password. Nothing of this project's sees it or keeps it. Which key it was can be told only then, so a
-wrong one costs you the whole wait.
+wrong one costs you the whole wait. An app signed by another key than `main` names is deleted, and
+there is nothing to hand out.
+
+**That folder is for releases only.** The desktop app and the relay do not run from it, since their
+packages are not installed there. No package that is may run a script of its own, on the computer
+that is about to be told the password.
 
 The app is written to `caregiver\android\release\kinvue-<number>.apk`. The number is how many commits
 `main` has, so it goes up with every change merged, and a phone shows it under Settings, at the end
@@ -101,14 +112,8 @@ of the app's version. To find the commit that release 712 was built from:
 git rev-list --reverse origin/main | Select-Object -Index (712 - 1)
 ```
 
-**After the first release, commit `caregiver/android/signer.txt`** from that folder, on a branch, in
-a PR as usual, and **merge it before anything else**. It holds the key's fingerprint, which is
-public. Every later release is compared with what `main` says there, and one signed by another key is
-refused before there is an app to hand out. Until `main` has it, only `--first` makes a release, and
-in another folder that would take any key.
-
-If `git switch` then says that `signer.txt` "would be overwritten", the copy that the first release
-left is in the way of the merged one. Delete it and switch again.
+If `git switch` says that `signer.txt` "would be overwritten", the copy that `--first` left is in the
+way of the merged one. Delete it and switch again.
 
 ## Putting it on a phone
 
@@ -151,8 +156,8 @@ reason:
 Look for the second copy first. With neither, the phones keep working as they are and can never be
 updated. Only then is removing the app the way on, and it costs each phone what is said at the top:
 
-1. [Make a new key](#make-the-key), and delete `signer.txt` in a PR. The next release is a first one
-   again.
+1. [Make a new key](#make-the-key), delete `signer.txt` in a PR, and
+   [say whose key it is](#say-whose-key-it-is) again.
 2. Remove each phone at the check-in computer, so nothing more is sent to it.
 3. Install the new app on it and pair it again.
 
