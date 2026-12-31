@@ -322,7 +322,8 @@ app/                     the desktop app (its package is still named `kinvue`, b
                          where to turn it on, and the household's key (KV-19)
       KeyField.tsx       the key, typed in; KeySettings.tsx replaces it from the dashboard
       LicenceMeter.tsx   what each reading reports to Presage: told to the person measured,
-                         and to whoever registers the key (KV-232)
+                         and to whoever registers the key (KV-232); its facts are in
+                         app/shared/licence-meter.ts
       SharingSettings.tsx
                          sharing, from the dashboard: where it stands, the relay and
                          enrolment, a pairing from its code to the person's decision,
@@ -1021,12 +1022,13 @@ them checkable:
   every route there is: one nobody has found yet is not covered, nor was a proxy set for
   the whole system measured (ARCHITECTURE.md, T8).
 - **The SDK itself contacts Presage during a capture, and a capture cannot run without
-  it.** Measured, not assumed, with the SDK's own telemetry switched off. What goes out is
-  a licence meter — session times and, per metric, how many readings were taken, not
+  it.** Measured, not assumed, with the SDK's own telemetry switched off. What goes out
+  is a licence meter — session times and, per metric, how many readings were taken, not
   the readings or the video — established from the runtime's own schema and matched by
   the traffic volume, not by decrypting it (KV-65). The person measured is told so on
   screen, where a reading is started and while the camera runs, and whoever registers the
-  key is told with the key (KV-232). This app is not offline and does not claim to be. Details and the remaining gap are under Architecture & Flow.
+  key is told with the key (KV-232). This app is not offline and does not claim to be.
+  Details and the remaining gap are under Architecture & Flow.
 - **The API key stays in the main process.** The preload surface exposes named calls only
   — no generic `invoke(channel, ...)` — so a compromised renderer cannot read it. The
   page can hand main a new key and ask where the key stands; it is never given the key.

@@ -3514,6 +3514,51 @@ describe('what a reading reports, where one is started (KV-232)', () => {
     await screen.findByRole('heading', { level: 1, name: /^The demo/ })
     expect(screen.getByText(/tells Presage/)).toBeDefined()
   })
+
+  /** What a screen reader says of a button after its name, as focus reaches it. */
+  const described = (button: HTMLElement): string =>
+    document.getElementById(button.getAttribute('aria-describedby') ?? '')?.textContent ?? ''
+
+  // Review of #373. Each press that opens the camera, by the way there.
+  it('is above the names where there is more than one, since a name opens the camera', async () => {
+    listPeople.mockResolvedValue({
+      people: [{ id: 'p-ann', name: 'Ann' }, { id: 'p-bill', name: 'Bill' }], demo: false, checkedIn: true,
+    })
+    listSessions.mockResolvedValue([])
+    const capture = vi.fn(() => new Promise<never>(() => undefined))
+    Object.assign(window.kinvue, { capture })
+    render(<App />)
+    const take = await screen.findByRole('button', { name: 'Take a reading' })
+    expect(described(take)).toMatch(/tells Presage/)
+    fireEvent.click(take)
+    await screen.findByRole('heading', { name: 'Who is taking the reading?' })
+    const note = screen.getByText(/tells Presage/)
+    for (const name of ['Ann', 'Bill']) {
+      const button = screen.getByRole('button', { name })
+      expect(note.compareDocumentPosition(button) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0)
+      expect(described(button)).toBe(note.textContent)
+    }
+    expect(capture).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: 'Bill' }))
+    await vi.waitFor(() => expect(capture).toHaveBeenCalledTimes(1))
+  })
+
+  it('is said with the button that takes it again, since focus lands on the card below the note', async () => {
+    listPeople.mockResolvedValue({ people: [{ id: 'p-ann', name: 'Ann' }], demo: false, checkedIn: true })
+    listSessions.mockResolvedValue([])
+    const capture = vi.fn(() =>
+      Promise.resolve({
+        captureId: 'c-1', capturedAt: new Date().toISOString(),
+        vitals: { pulseRateBpm: null, breathingRateBrpm: null, hrvRmssdMs: null },
+      }),
+    )
+    Object.assign(window.kinvue, { capture })
+    render(<App />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Take a reading' }))
+    expect(described(await screen.findByRole('button', { name: 'Try the camera again' }))).toMatch(/tells Presage/)
+    // One note, said of both: not the same three lines twice on one screen.
+    expect(screen.getAllByText(/tells Presage/)).toHaveLength(1)
+  })
 })
 
 describe('sharing on the dashboard (KV-298)', () => {

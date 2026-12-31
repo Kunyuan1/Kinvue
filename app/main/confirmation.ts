@@ -34,6 +34,7 @@
  * Only the words are built here, with no Electron import, so the plain suite tests them;
  * `index.ts` shows them with Electron's `dialog`, over the window that asked.
  */
+import { METER_REPORTS, VIDEO_NOT_UPLOADED } from '../shared/licence-meter'
 
 /** What is about to be kept, or ended, as main holds it. */
 export type Confirmation =
@@ -322,8 +323,9 @@ export function confirmationDialog(asked: Confirmation): ConfirmationDialog {
         `The key ends in ${asked.ending}.` +
           (asked.replacing === null ? '' : ` It replaces the key ending in ${asked.replacing}.`) +
           '\n\nCheck that this matches the end of the key on your SmartSpectra page. Readings ' +
-          'run under the SmartSpectra account this key belongs to, and that account is told ' +
-          "when each reading runs. Keep it only if it is your household's own key.",
+          'run under the SmartSpectra account this key belongs to: for each one, Presage, the ' +
+          `company behind SmartSpectra, is told ${METER_REPORTS}. ${VIDEO_NOT_UPLOADED}\n\n` +
+          "Keep it only if it is your household's own key.",
         [
           ["Don't keep it", 'no'],
           ['Keep this key', 'yes'],

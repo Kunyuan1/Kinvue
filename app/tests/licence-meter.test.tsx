@@ -5,7 +5,9 @@ import CaptureScreen from '@renderer/components/CaptureScreen'
 import KeySettings from '@renderer/components/KeySettings'
 import { KEY_METER, MeterNote } from '@renderer/components/LicenceMeter'
 import SetupScreen from '@renderer/components/SetupScreen'
+import { confirmationDialog } from '../main/confirmation'
 import type { KeyStatus } from '../shared/api-key'
+import { METER_REPORTS, VIDEO_NOT_UPLOADED } from '../shared/licence-meter'
 
 /**
  * What the SDK reports for each reading, said on screen (KV-232). Where a reading is started is the
@@ -29,20 +31,35 @@ describe('what is said of the licence meter (KV-232)', () => {
   const wordings: [string, () => string][] = [
     ['to the person measured', () => said(render(<MeterNote className="" />).container)],
     ['to whoever registers the key', () => KEY_METER],
+    // The one of the three a page that has been taken over cannot change (KV-296).
+    ['by main, before a key is kept', () =>
+      confirmationDialog({ kind: 'key', ending: 'WXYZ', replacing: null }).box.detail],
   ]
   it.each(wordings)('says who is told, when and how much, and no more than was found, %s', (_, words) => {
     const text = words()
     expect(text).toContain('Presage')
-    expect(text).toMatch(/started and ended/)
-    expect(text).toMatch(/how many measurements/)
-    expect(text).toContain('The video is not being uploaded.')
-    // KV-65 read a schema and measured traffic. It did not show that nothing else goes.
-    expect(text).not.toMatch(/\b(nothing|never|only|offline|private|cannot|no one|nobody)\b/i)
+    expect(text).toContain(METER_REPORTS)
+    expect(text).toContain(VIDEO_NOT_UPLOADED)
+    // KV-65 read a schema and measured traffic. It did not show that nothing else goes, nor that
+    // the readings do not, so the video is all that is said not to (review of #373).
+    const rest = text.replace(VIDEO_NOT_UPLOADED, '').replace("Keep it only if it is your household's own key.", '')
+    expect(rest).not.toMatch(/\b(nothing|never|only|offline|private|cannot|no one|nobody|none)\b/i)
+    expect(rest).not.toMatch(/\b(is|are|was|were|does|do|will)(n[’']t| not)\b/i)
+    expect(rest).not.toMatch(/\b(stays?|remains?|kept|leaves?|locally|on this computer)\b/i)
+  })
+
+  it('has facts that are the ones KV-65 found', () => {
+    expect(METER_REPORTS).toMatch(/started and ended/)
+    expect(METER_REPORTS).toMatch(/how many measurements/)
+    expect(VIDEO_NOT_UPLOADED).toBe('The video is not being uploaded.')
   })
 
   it('tells whoever registers that it goes under their account, and what that shows', () => {
     expect(KEY_METER).toMatch(/under the account/)
-    expect(KEY_METER).toMatch(/when each check-in was taken/)
+    // Every reading is reported: one taken again, one that measured nothing, one not kept.
+    expect(KEY_METER).toMatch(/when each reading was taken, whether or not it became a check-in/)
+    // Shown where there is no key yet too, so never "this key".
+    expect(KEY_METER).not.toMatch(/this key/)
   })
 })
 
