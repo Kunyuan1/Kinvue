@@ -3,8 +3,8 @@
  *
  * How the advice under the self-view is chosen (`core/capture/guidance.ts`)
  * rests on how the SDK reports a problem: whether two at once arrive in turn or
- * as one, how fast, and what comes once the shot is fine. One capture on one
- * machine has been recorded this way, and is replayed in the gate's tests. This
+ * as one, how fast, and what comes once the shot is fine. Two captures on one
+ * machine have been recorded this way, and are replayed in the gate's tests. This
  * is how to see another. Printed only when `KINVUE_LOG_CAPTURE` asks for it.
  *
  * Each code is printed once it gives way to another, with how many reports it

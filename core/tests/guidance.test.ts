@@ -436,3 +436,54 @@ describe('a recorded capture (KV-234)', () => {
     expect(seen.map(({ line }) => line)).not.toContain(TOO_DARK.message)
   })
 })
+
+/**
+ * A second capture the same evening, by the same person on the same machine, on
+ * the gate as it now is. The log prints exact runs, so this is as it came: what
+ * was said, how many times, and from when, in milliseconds.
+ *
+ * It has both kinds of dark. The 339 are a room with the light off. The 57 came
+ * once the light was on, with the runtime logging the same failed exposure lock.
+ */
+const SECOND: [CaptureGuidance | null, number, number][] = [
+  [null, 1, 1_702], [NO_FACE, 260, 1_703], [SIT_BACK, 265, 10_363], [TOO_LOW, 1, 19_210],
+  [SIT_BACK, 1, 19_241], [TOO_LOW, 6, 19_292], [TOO_DARK, 339, 19_480], [TOO_LOW, 87, 30_826],
+  [null, 4, 33_774], [TOO_DARK, 57, 33_866], [null, 69, 35_775], [MOTION, 30, 38_083],
+  [null, 1_526, 39_091],
+]
+const SECOND_END = 90_467
+
+describe('a second recorded capture, as it came (KV-234)', () => {
+  const reports = SECOND.flatMap(([said, count, from], i) => {
+    const to = SECOND[i + 1]?.[2] ?? SECOND_END
+    return Array.from({ length: count }, (_, n) => ({ said, at: Math.round(from + (n * (to - from)) / count) }))
+  })
+  const at = new Map(reports.map(({ said, at }) => [at, said]))
+  const gate = createGuidanceGate()
+  const seen: { at: number; line: string | null }[] = []
+  for (let ms = 0; ms < SECOND_END; ms++) {
+    const updates = [at.has(ms) ? gate.offer(at.get(ms)!, ms) : null, ms % GUIDANCE_TICK_MS === 0 ? gate.tick(ms) : null]
+    for (const update of updates) {
+      if (update !== null) seen.push({ at: ms, line: 'show' in update ? update.show : null })
+    }
+  }
+  const first = (line: string): number => seen.find((one) => one.line === line)!.at
+
+  it('shows what the person was shown that evening', () => {
+    expect(read(seen)).toEqual([
+      NO_FACE.message,
+      SIT_BACK.message,
+      TOO_DARK.message,
+      TOO_LOW.message,
+      null,
+      MOTION.message,
+      null,
+    ])
+  })
+
+  it('says the room is dark when it is, and not when the camera made it so', () => {
+    expect(first(TOO_DARK.message) - 19_480).toBeGreaterThanOrEqual(SETTLING_PERSIST_MS)
+    expect(first(TOO_DARK.message) - 19_480).toBeLessThan(SETTLING_PERSIST_MS + 100)
+    expect(seen.filter((one) => one.line === TOO_DARK.message && one.at >= 33_000)).toEqual([])
+  })
+})

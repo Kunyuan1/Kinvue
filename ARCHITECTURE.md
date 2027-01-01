@@ -668,14 +668,15 @@ written against the type definitions and got this wrong:
   only for a moment. A wall-clock window would have had to be calibrated against how long
   one particular camera takes to open, and would quietly stop working on a slower one.
 - **It reports one code with each frame, `kOk` included**, 30 a second. Recorded in KV-234 from
-  one capture of 64 seconds, by someone who sat too close and then moved. With more than one
-  thing wrong it sent one of them for seconds at a time, and did not alternate from frame to
+  two captures of 64 and 90 seconds, by someone who sat too close and then moved. With more than
+  one thing wrong it sent one of them for seconds at a time, and did not alternate from frame to
   frame. The most it changed in a second was four times.
-- **The "too dark" burst is the camera's own doing, and not only at the start.** In that capture
+- **The "too dark" burst is the camera's own doing, and not only at the start.** In the first
   it came 28 seconds in, as 57 reports again, in just under two seconds. At that moment the
   runtime logged that locking the exposure had collapsed the brightness, that the driver has no
-  exposure lock, and that it went back to automatic. A shorter one, of 15, came later. So
-  the picture can go nearly black under someone who has done nothing wrong.
+  exposure lock, and that it went back to automatic. A shorter one, of 15, came later. The
+  second had 57 again, 34 seconds in, with the same line in the log. So the picture can go
+  nearly black under someone who has done nothing wrong.
 - **The metrics arrive at different times.** In that capture the first breathing rate
   appeared at ~13s, the first pulse at ~20s, and the first HRV at ~34s. A 30-second
   capture can therefore end before HRV exists at all, which matters because HRV is the
@@ -717,8 +718,9 @@ capture did show was a line swapped for another for half a second, and back.
 An earlier version looked back over a second and compared each problem's share of it. It took
 four more tuned numbers, said the same of the recorded capture, and changed the line more often
 on frames drawn at random, which are harsher than anyone moves. There, this one changes it about
-once a minute. The recorded capture is replayed in `core/tests/guidance.test.ts`. *Left:* it is
-one person, one camera and one room.
+once a minute. Both recorded captures are replayed in `core/tests/guidance.test.ts`. The second
+ran on these rules: it said the room was dark while the light was off, and not during the
+camera's own burst after it came on. *Left:* it is one person, one camera and one room.
 
 ### Capture stays in the main process (KV-1, settled on hardware)
 
