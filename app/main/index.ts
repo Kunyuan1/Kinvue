@@ -33,10 +33,12 @@ import {
   protect,
 } from "@kinvue/core/session/protect";
 import { seedDemoHistory } from "@kinvue/core/seed/persona";
-import { createGuidanceGate } from "@kinvue/core/capture/guidance";
 import { deviceTimeZone } from "./device";
+import { createAdviceFeed } from "./advice-feed";
 import { createFrameThrottle, toPreview } from "./frames";
 import { createInFlightCapture } from "./in-flight";
+import { askedForCaptureLog } from "./release";
+import { createValidationLog } from "./validation-log";
 import {
   captureLengthLogLine,
   captureSeconds,
@@ -405,9 +407,16 @@ function registerIpc(
       if (!(await store.people()).some((p) => p.id === id)) {
         throw new Error("checkin:capture is only for someone on this computer's list.");
       }
-      // One gate per capture, so nothing carries over from the last one.
-      const guidance = createGuidanceGate();
       const sendFrame = createFrameThrottle();
+      const log = askedForCaptureLog(process.env)
+        ? createValidationLog(performance.now(), (line) => console.warn(line))
+        : null;
+      const advice = createAdviceFeed({
+        send: (line) => event.sender.send("checkin:guidance", line),
+        open: () => !event.sender.isDestroyed(),
+        now: () => performance.now(),
+        log,
+      });
       // Sent once, the first time a frame cannot be converted, so the screen can
       // say the picture is unavailable rather than sit on "starting the camera"
       // for the whole capture.
@@ -440,20 +449,8 @@ function registerIpc(
                 event.sender.send("checkin:settling");
               }
             },
-            onGuidance: (advice) => {
-              // Checked before the gate is consulted, not after: offering advice
-              // records it as shown, so asking a dead window afterwards would let
-              // the gate believe a line reached a screen that had gone.
-              if (event.sender.isDestroyed()) return;
-              // performance.now() rather than Date.now(): a wall clock stepped by
-              // NTP mid-capture would mute guidance or let the settling burst out.
-              const update = guidance.offer(advice, performance.now());
-              if (update === null) return;
-              event.sender.send(
-                "checkin:guidance",
-                "show" in update ? update.show : null,
-              );
-            },
+            onGuidance: advice.offer,
+            onValidation: (name) => log?.reported(name, performance.now()),
             // The self-view. Encoded here rather than in the renderer because
             // Electron's own nativeImage does it with no dependency, and because a
             // JPEG a tenth the size of raw pixels is what makes this affordable on
@@ -496,9 +493,12 @@ function registerIpc(
         // The preload turns it back into the rejection the screen reads.
         return await toCaptureReply(capture);
       } finally {
+        advice.stop();
         // Only when it is still ours: a refused capture must not release the
         // slot belonging to the capture that refused it.
         inFlight.release(controller);
+        // Last: nothing that only helps a developer may stand before the release.
+        log?.end(performance.now());
       }
     },
   );
