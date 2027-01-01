@@ -522,6 +522,8 @@ caregiver/               `@kinvue/caregiver`: the caregiver's client (#42), for 
   tests/                 against the real relay and the check-in device's own code, and
                          bundled as a webview loads it
 
+scripts/                 known-problems.ts: packages with a known security problem, and
+                         why those that are left can wait (KV-375)
 tests/                   the repo's: the lint guards, the lockfile, the pins, the
                          workspaces themselves (KV-38), and what is run by its path,
                          through a linked folder (KV-369)
@@ -1323,6 +1325,14 @@ a push to it (KV-54).
   comment `@dependabot unignore @types/node`; `@dependabot show @types/node ignore
   conditions` lists what is held back, when a bump never arrives (see the comment in
   `dependabot.yml`).
+- **Known security problems are looked for each Monday** (KV-375;
+  `.github/workflows/known-problems.yml`), and when the lockfile changes on `main`. A failed run
+  names each package. Update it within the major in use: `npm audit fix`, or a PR for what we
+  name ourselves. If nothing fixes it, find out what the package does here. If that makes it
+  harmless, add it to `JUDGED` in `scripts/known-problems.ts` with the reason; if not, that is a
+  ticket. It is not part of CI, where it would turn every open PR red for something published
+  that day. `node scripts/known-problems.ts` runs it here. GitHub stops a schedule in a public
+  repository after 60 days with no activity, and says so by mail.
 - **No package runs a script when it is installed** (KV-147; `.npmrc`). When a new package or a
   bump brings one, runs it by another command, or changes koffi's at all,
   `tests/install-scripts.test.ts` fails: read the script, and write it into the list there with
