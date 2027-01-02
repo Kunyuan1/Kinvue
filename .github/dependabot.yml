@@ -26,12 +26,13 @@ updates:
     # that room.
     open-pull-requests-limit: 11
     ignore:
-      # `@types/node` is held to the Node major Electron ships (24 on Electron
-      # 44), not the newest Node. Types a major ahead would let code compile
-      # against APIs that no runtime here has, and CI stays green until
-      # something uses one. So no major bumps: move it by hand when an Electron
-      # bump moves its Node major (read from its binary, see README), and with
-      # it `TYPES_NODE_MAJOR` in tests/pins.test.ts, which checks both.
+      # `@types/node` is held to the Node major Electron ships
+      # (`TYPES_NODE_MAJOR` in tests/pins.test.ts), not the newest Node. Types a
+      # major ahead would let code compile against APIs that no runtime here
+      # has, and CI stays green until something uses one. So no major bumps:
+      # move it by hand when an Electron bump moves its Node major (read from
+      # its binary, see README), and with it `TYPES_NODE_MAJOR`, which that test
+      # checks against both.
       #
       # What this does *not* buy (review of #150):
       # - **Node 22.** `engines.node` also claims 22, and `core/` runs there
@@ -70,6 +71,13 @@ updates:
       # is raised or removed in that PR.
       - dependency-name: "esbuild"
         versions: [">=0.26.0"]
+      # Electron is held below 46, which removes the `safeStorage` methods the
+      # history and keys are sealed with (KV-378). Dependabot proposes only the
+      # newest version this file allows, so without this it would offer 46, which
+      # cannot pass, and no patch of 45 (review of #379). tests/pins.test.ts fails
+      # if this goes before those methods do, or stays after them.
+      - dependency-name: "electron"
+        versions: [">=46.0.0"]
     labels: ["chore"]
     commit-message:
       prefix: "chore(deps)"

@@ -778,7 +778,7 @@ level is enough:
   Node-API binary per platform (`build/koffi/win32_x64/koffi.node`), stable across Node
   versions by design, and the SmartSpectra runtime beneath it is a plain shared library
   loaded over FFI, bound to no Node ABI. Electron's own module ABI
-  (`process.versions.modules`, 149 on 44.x) is set by Electron and is not in `DEPS`. So
+  (`process.versions.modules`, 150 on 45.x) is set by Electron and is not in `DEPS`. So
   `node_version` is not an ABI signal here. **If a non-Node-API native addon ever joins
   the tree, it becomes one**, and this rule must look at `process.versions.modules` too.
 - **A capture proves what a launch cannot: the calls, and the frame path.** Only a capture
@@ -807,9 +807,29 @@ level is enough:
   even an address it is given. The probe launches the built app on a scratch profile,
   tries each route it knows from the page, and exits 1 if any got out. It needs a window,
   so it is not in CI (review of #295).
+- **At the heavier level, `npm run dist` is run too**, and the app it packs opened. It ends
+  by reading the fuses back from that app (`app/scripts/fuses.ts`, review of #379): one that
+  was never flipped builds and opens just the same, and a major is where they would move.
 
-SDK bumps are outside this: every one gets a real capture, checked against the privacy
-claims, because a release can change what a capture sends.
+SDK bumps are outside these levels: every one gets a real capture, checked against the
+privacy claims, because a release can change what a capture sends.
+
+**45 is the last major this app can take as it is** (KV-377). Electron 46 removes the
+synchronous `safeStorage` methods. Two places call them: `cipher.ts`, which seals the
+history, the key and the sharing files, and `sealUntilItHolds` in `app/main/index.ts`,
+which seals a word to have Chromium make its key. Both have to move (KV-378). Until they
+do, 46 fails the typecheck, tried with the types of its ninth beta, and a test in
+`tests/pins.test.ts` that says why; and `dependabot.yml` holds Electron below 46, so that
+45's patches go on being offered (review of #379). That lasts only so long: Electron
+supports its newest three majors, and its schedule, read on 2027-01-01, has 46 out on
+2027-01-05 and 45's support ending on 2027-04-27. KV-378 has to be done before then.
+
+**A bump whose notes name `safeStorage` is tried on a store the last version sealed.** One
+that could not read it would lose a history with no check failing. Before 45 was taken, a
+store sealed under 44.10.2 was opened under it, and then under 44 again. On Windows only,
+which is all that is packaged: the Keychain, and Linux's keyrings with the `basic_text` and
+`unknown` cases `cipher.ts` allows for, seal by other code, and a build for either needs
+the same trial there.
 
 ### No package runs a script when it is installed (KV-147)
 
@@ -1021,7 +1041,7 @@ Electron's security checklist, item by item:
 | 16 | A current Electron | Done: pinned exactly, and each bump arrives alone and is launched before merge, with the page's network probe run on it (KV-131, KV-294; "How much to check before merging an Electron bump", KV-145). |
 | 17 | Validate the IPC sender | Done: every handler is registered through `handle()`, which answers only the main frame (by identity, `event.sender.mainFrame`) of Kinvue's own page. A lint rule over all of `app/main/` refuses any other use of `ipcMain` (`handle`, `handleOnce`, `on`, `once`, a renamed import, `electron.ipcMain`), and `tests/lint-main.test.ts` checks it still fires. |
 | 18 | Avoid `file://`, prefer a custom protocol | **Done (KV-19):** the built page is `app://kinvue/index.html`, registered as privileged (standard, secure), served from the built renderer and nothing else (`app/main/app-protocol.ts`), with the checks matching protocol, host and path rather than an origin Node cannot give it. Verified in the packaged app: the page cannot fetch `file://`, and a path climbing out of the renderer is a 404. |
-| 19 | Electron fuses | **Done (KV-19)** on the packaged binary, read back from it with `@electron/fuses`: run-as-node, `NODE_OPTIONS` and the inspector off; the app loaded only from its checked archive; cookies encrypted; no extra privileges for `file://`. The SDK's runtime sits outside that archive, which the check does not cover. |
+| 19 | Electron fuses | **Done (KV-19)** on the packaged binary, read back from it at the end of every `npm run dist` (`app/scripts/fuses.ts`), which fails on one that is not as the configuration asks or that it does not know: run-as-node, `NODE_OPTIONS` and the inspector off; the app loaded only from its checked archive; cookies encrypted; no extra privileges for `file://`. The SDK's runtime sits outside that archive, which the check does not cover. A ninth, WebAssembly's trap handlers, is left as Electron ships it: electron-builder cannot set it, and it trades speed, not safety. |
 | 20 | Do not expose Electron APIs to untrusted content | Done: the preload exposes named calls only (above), never `ipcRenderer` itself. |
 
 **The SDK is a different matter, and this was wrong until a capture was measured.** The
