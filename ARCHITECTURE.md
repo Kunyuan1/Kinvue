@@ -869,17 +869,27 @@ lint, which is still someone's computer and CI (T9). Seventeen went with an upda
 eight are one package and what it brings: electron-builder, whose newest release still asks
 for the same.
 
-- **What is left is judged by what the package does here**, and not problem by problem: `tar`
-  alone had 33. It unpacks the tools that make the installer, and electron-builder checks each
-  against a checksum it carries. `minimatch` and `semver` read our own patterns and version
-  numbers. Each reason is in `scripts/known-problems.ts`.
+- **What is left is judged by what the package does here.** `tar`, with 33 of them, unpacks
+  the tools that make the installer, and electron-builder checks each against a checksum it
+  carries. `minimatch` and `semver` read patterns and version numbers that are ours or
+  electron-builder's own. The reasons are in `scripts/known-problems.ts`. `tar`'s rests on two
+  settings, NSIS as the one target and `npmRebuild` off, and `app/tests/packaging.test.ts`
+  holds both.
+- **Each problem is read, and listed by its number.** At first a reason covered whatever came
+  next in the same package (review of #376). One of `tar`'s 33 was already of another kind,
+  about writing an archive, which the reason had not thought of. So a new one is open until
+  someone has held the reason against it.
 - **A reason covers only the copy electron-builder brings in.** The script follows the
   lockfile, and a copy that anything else can reach is not excused, since that is a use nobody
   judged.
+- **A reason that excuses nothing any more is said, and fails nothing.** It excuses no problem
+  that was not read, and failing would turn red the PR that fixed the last of them.
 - **Not overridden.** npm can be told to install a newer `tar` under electron-builder than it
   asks for. That would try a major it was never built with, to fix what cannot be reached.
-- **Each week, and not on each PR.** A problem is published on a day of its own. In CI it
-  would turn red whatever was open, for something that PR did not do.
+- **Each week, and on a PR that changes the lockfile.** Such a PR can bring a problem in, or a
+  second way to a copy that was judged. On any other, a problem published that day would turn
+  it red for something it did not do. *Left:* a PR that does change the lockfile can be red
+  for one of those too.
 - *Not covered:* a problem nobody has published, and anything npm does not install: Gradle's
   libraries, and the Chromium inside Electron beyond what is published against Electron
   itself. Electron is updated by hand (KV-145), and Dependabot offers only its newest major.

@@ -1326,13 +1326,16 @@ a push to it (KV-54).
   conditions` lists what is held back, when a bump never arrives (see the comment in
   `dependabot.yml`).
 - **Known security problems are looked for each Monday** (KV-375;
-  `.github/workflows/known-problems.yml`), and when the lockfile changes on `main`. A failed run
-  names each package. Update it within the major in use: `npm audit fix`, or a PR for what we
-  name ourselves. If nothing fixes it, find out what the package does here. If that makes it
-  harmless, add it to `JUDGED` in `scripts/known-problems.ts` with the reason; if not, that is a
-  ticket. It is not part of CI, where it would turn every open PR red for something published
-  that day. `node scripts/known-problems.ts` runs it here. GitHub stops a schedule in a public
-  repository after 60 days with no activity, and says so by mail.
+  `.github/workflows/known-problems.yml`), and on a PR or a push to `main` that changes the
+  lockfile. A failed run names each package and problem. Update the package within the major
+  in use: `npm audit fix`, or a PR for what we name ourselves. If nothing fixes it, read the
+  problem and find out what the package does here. If that makes it harmless, add its number
+  to `JUDGED` in `scripts/known-problems.ts`, with the reason if the package is new there; if
+  not, that is a ticket. On a Dependabot PR that takes a PR of your own, and the problem may
+  be one published since, and not its doing. The rest of CI does not ask, or every open PR
+  would be red for something published that day. `node scripts/known-problems.ts` runs it
+  here. GitHub stops a schedule in a public repository after 60 days with no activity, and
+  says so by mail.
 - **No package runs a script when it is installed** (KV-147; `.npmrc`). When a new package or a
   bump brings one, runs it by another command, or changes koffi's at all,
   `tests/install-scripts.test.ts` fails: read the script, and write it into the list there with

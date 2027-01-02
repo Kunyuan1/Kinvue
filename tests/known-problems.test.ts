@@ -1,6 +1,8 @@
+import { spawnSync } from 'node:child_process'
+import { resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import lock from '../package-lock.json'
-import { JUDGED, parseAudit, reachable, sort, type Audit, type Packages } from '../scripts/known-problems'
+import { ALL, JUDGED, parseAudit, reachable, sort, type Audit, type Packages } from '../scripts/known-problems'
 
 const problem = { title: 'It can be made to hang', url: 'https://github.com/advisories/GHSA-0', severity: 'high' }
 const audit = (found: Record<string, string[]>): Audit => ({
@@ -17,7 +19,7 @@ const TREE: Packages = {
   'node_modules/tar': {},
   'node_modules/linter': {},
 }
-const judged = { tar: { through: 'builder', why: 'Only unpacks what was checked.' } }
+const judged = { tar: { through: 'builder', why: 'Only unpacks what was checked.', read: ['GHSA-0'] } }
 
 describe('known security problems (KV-375)', () => {
   it('are left to wait where the package is judged, and brought in by nothing else', () => {
@@ -46,6 +48,16 @@ describe('known security problems (KV-375)', () => {
     expect(unused).toEqual(['tar'])
   })
 
+  it('are open when they are new, in a package that was judged for others', () => {
+    const found = audit({ tar: ['node_modules/tar'] })
+    found.vulnerabilities.tar!.via.push({ title: 'Something else', url: 'https://github.com/advisories/GHSA-01', severity: 'critical' })
+    const { open, waiting, unused } = sort(found, TREE, judged)
+
+    expect(open.map(({ title }) => title)).toEqual(['Something else'])
+    expect(waiting.map(({ title }) => title)).toEqual([problem.title])
+    expect(unused).toEqual([])
+  })
+
   it('are judged copy by copy', () => {
     const tree = { ...TREE, 'node_modules/linter': { dependencies: { tar: '^6.0.0' } }, 'node_modules/linter/node_modules/tar': {} }
     const { open, waiting } = sort(audit({ tar: ['node_modules/tar', 'node_modules/linter/node_modules/tar'] }), tree, judged)
@@ -61,7 +73,7 @@ describe('known security problems (KV-375)', () => {
     expect(sort(found, TREE, judged).open).toHaveLength(1)
   })
 
-  it('say when a judgement is not needed any more', () => {
+  it('say when a judgement excuses nothing', () => {
     expect(sort(audit({}), TREE, judged).unused).toEqual(['tar'])
   })
 
@@ -73,7 +85,20 @@ describe('known security problems (KV-375)', () => {
     expect(() => parseAudit(printed)).toThrow('npm did not say what it found')
   })
 
-  it('are judged by what brings them in, which is here, and is the only thing that does', () => {
+  it('come with what went wrong, when npm could not say', () => {
+    expect(() => parseAudit('', 'spawnSync ENOBUFS')).toThrow('spawnSync ENOBUFS')
+  })
+
+  it('are looked for in the tools too, on a computer set to leave them out', () => {
+    // What npm is told, asked of npm, since the search itself needs the network.
+    const env = { ...process.env, NODE_ENV: 'production', npm_config_omit: 'dev' }
+    const left = (flags: string): string =>
+      spawnSync(`npm config get omit ${flags}`, { cwd: resolve(import.meta.dirname, '..'), env, shell: true, encoding: 'utf8' }).stdout.trim()
+    expect(left('')).toBe('dev')
+    expect(left(ALL)).toBe('')
+  }, 30_000)
+
+  it('are judged through a package that is here, and that alone brings in a copy', () => {
     const packages = lock.packages as Packages
     for (const [name, { through }] of Object.entries(JUDGED)) {
       const kept = reachable(packages, through)
@@ -86,7 +111,7 @@ describe('known security problems (KV-375)', () => {
   it('are looked for through every package there is', () => {
     // One this cannot find its way to would be excused as electron-builder's. So every path is
     // reached when nothing is left out.
-    const packages = lock.packages as Packages & Record<string, { inBundle?: boolean }>
+    const packages = lock.packages as Packages
     const kept = reachable(packages, 'nothing')
     expect(Object.keys(packages).filter((path) => !kept.has(path) && packages[path]!.link !== true)).toEqual([])
   })
