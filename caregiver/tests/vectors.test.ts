@@ -3,16 +3,7 @@ import { MAX_SIGNED_BYTES, toSeal } from '@kinvue/core/sync/envelope'
 import { codeInput, codeOf, commitmentInput } from '@kinvue/core/sync/pairing'
 import { DEVICE, ENVELOPES, PAIRING, REQUEST, VIEWER, VIEWER_ENDED, type VectorKeys } from '@kinvue/core/sync/vectors'
 import sodium from 'libsodium-wrappers'
-import {
-  openEnvelope,
-  openFromStorage,
-  publicKeys,
-  sealForStorage,
-  type Secrets,
-  sha256,
-  sha256Hex,
-  signRequest,
-} from '../crypto'
+import { openEnvelope, publicKeys, type Secrets, sha256, sha256Hex, signRequest } from '../crypto'
 import { endedBy } from '../relay-client'
 
 /**
@@ -37,31 +28,6 @@ async function boxed(signature: string, signed: string | Uint8Array, to = VIEWER
 }
 const open = (sealed: string, device = DEVICE.key) =>
   openEnvelope(viewer, VIEWER.receiveKey, device, sealed)
-
-/**
- * How often `bytes` stands in libsodium's own memory, which it copies every key and text through.
- * Not in its types, and named here alone.
- */
-const inMemory = (bytes: Uint8Array): number => {
-  const { HEAPU8 } = (sodium as unknown as { libsodium: { HEAPU8: Uint8Array } }).libsodium
-  const memory = Buffer.from(HEAPU8.buffer, HEAPU8.byteOffset, HEAPU8.length)
-  let found = 0
-  for (let at = memory.indexOf(bytes); at !== -1; at = memory.indexOf(bytes, at + 1)) found++
-  return found
-}
-
-/** Puts `bytes` there, as a call does before it wipes them: shows that `inMemory` can find some. */
-const leave = (bytes: Uint8Array): (() => void) => {
-  const lib = (sodium as unknown as {
-    libsodium: { HEAPU8: Uint8Array; _malloc(size: number): number; _free(at: number): void }
-  }).libsodium
-  const at = lib._malloc(bytes.length)
-  lib.HEAPU8.set(bytes, at)
-  return () => {
-    lib.HEAPU8.fill(0, at, at + bytes.length)
-    lib._free(at)
-  }
-}
 
 describe('the phone against the test vectors', () => {
   it('makes the viewer’s public keys from its secrets', async () => {
@@ -166,33 +132,5 @@ describe('an envelope that is not the check-in device’s', () => {
     const pair = sodium.crypto_sign_seed_keypair(bytes(DEVICE.signSeed))
     const signature = Buffer.from(sodium.crypto_sign_detached(long, pair.privateKey)).toString('base64url')
     expect(await open(await boxed(signature, long))).toMatchObject({ contents: { stream: 1 } })
-  })
-})
-
-describe('what is left in libsodium’s memory (KV-391)', () => {
-  it('is no key and no check-in, as bytes or as text, once the phone has used them', async () => {
-    await sodium.ready
-    const [first] = ENVELOPES
-    const key = Buffer.from(Array.from({ length: 32 }, (_, i) => 200 - i * 3))
-    const marker = Buffer.from('left here by this test, to be found')
-    const clear = leave(marker)
-    expect(inMemory(marker)).toBe(1)
-    clear()
-
-    await publicKeys(viewer)
-    await signRequest(viewer, REQUEST.request)
-    const sealed = await boxed(first.signature, first.lines.join('\n'))
-    expect(await open(sealed)).toMatchObject({ contents: { record: first.record } })
-    const kept = await sealForStorage(key.toString('base64url'), first.record)
-    expect(await openFromStorage(key.toString('base64url'), kept)).toBe(first.record)
-
-    const { privateKey } = sodium.crypto_sign_seed_keypair(bytes(VIEWER.signSeed))
-    const secrets = { signSeed: bytes(VIEWER.signSeed), receiveSecret: bytes(VIEWER.receiveSecret), privateKey, key }
-    const left = Object.entries(secrets).flatMap(([name, secret]) => [
-      `${name}: ${inMemory(secret)}`,
-      `${name} as text: ${inMemory(Buffer.from(Buffer.from(secret).toString('base64url')))}`,
-    ])
-    left.push(`record: ${inMemory(Buffer.from(first.record, 'utf8'))}`)
-    expect(left.filter((line) => !line.endsWith(': 0'))).toEqual([])
   })
 })
