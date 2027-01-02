@@ -58,25 +58,32 @@ updates:
       # rule and not a closed PR: 25 was proposed after 26 was closed.
       - dependency-name: "@types/node"
         update-types: ["version-update:semver-major"]
-      # esbuild is held inside the range electron-vite takes (KV-229). The relay
-      # bundles with the one esbuild the tree already shares, at the root, and
-      # tests/workspaces.test.ts holds its range to that copy (reviews of #219).
-      # Dependabot knows nothing of that: it raised the relay's range to the
-      # newest release, past electron-vite's, which failed that test in the
-      # group's PR every week and took eslint, vitest and React down with it
-      # (#220). Bumps inside the range still arrive, in the group.
+      # esbuild is held inside the range Vite names (KV-229, KV-387). The relay
+      # bundles with it, and the caregiver client's test does, from one copy at
+      # the root; tests/workspaces.test.ts holds them to that (reviews of #219).
+      # Nothing else brings esbuild since Vite 8, but Vite still says which
+      # releases it would use, and past those npm installs a copy for each. That
+      # failed the test in the group's PR every week and took eslint, vitest and
+      # React down with it (#220), when the range was electron-vite's. Bumps
+      # inside the range still arrive, in the group.
       #
-      # Not for good: when an electron-vite release takes a later esbuild, the
-      # same test file fails on this rule — the two ranges then overlap — and it
-      # is raised or removed in that PR.
+      # Not for good: when a Vite release takes a later esbuild, the same test
+      # file fails on this rule — the two ranges then overlap — and it is raised
+      # or removed in that PR.
       - dependency-name: "esbuild"
-        versions: [">=0.26.0"]
+        versions: [">=0.29.0"]
     labels: ["chore"]
     commit-message:
       prefix: "chore(deps)"
     groups:
       # Routine bumps arrive as one PR. Majors arrive one at a time, because a
-      # major Electron, Vite or React release is a change to review, not a chore.
+      # major Electron or React release is a change to review, not a chore. Vite's
+      # three are one such change (KV-387): each names the majors of the others it
+      # takes, so apart their PRs cannot pass. Their minors stay in the routine group.
+      # Vitest and Tailwind's plugin name Vite's majors too, and are left out (review
+      # of #388): each has taken a new one without a major of its own (Vitest took
+      # Vite 7 in 3.2 and 8 in 4.1), so it lands first, in the routine group. One
+      # that needed a major for it would belong in this group.
       #
       # Electron and the SDK are left out, so each of their bumps arrives alone:
       # an Electron security patch cannot be held up by an unrelated failure in
@@ -137,6 +144,9 @@ updates:
         patterns: ["libsodium", "libsodium-wrappers"]
       capacitor:
         patterns: ["@capacitor/*"]
+      vite-majors:
+        update-types: ["major"]
+        patterns: ["vite", "@vitejs/*", "electron-vite"]
       minor-and-patch:
         update-types: ["minor", "patch"]
         exclude-patterns: [

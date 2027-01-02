@@ -24,7 +24,7 @@ export default defineConfig({
       {
         test: {
           name: 'core',
-          root: resolve(__dirname, 'core'),
+          root: resolve(import.meta.dirname, 'core'),
           environment: 'node',
           include: TESTS,
         },
@@ -32,16 +32,16 @@ export default defineConfig({
       {
         test: {
           name: 'ui',
-          root: resolve(__dirname, 'ui'),
+          root: resolve(import.meta.dirname, 'ui'),
           environment: 'node',
           include: TESTS,
         },
       },
       {
-        resolve: { alias: { '@renderer': resolve(__dirname, 'app/renderer') } },
+        resolve: { alias: { '@renderer': resolve(import.meta.dirname, 'app/renderer') } },
         test: {
           name: 'app',
-          root: resolve(__dirname, 'app'),
+          root: resolve(import.meta.dirname, 'app'),
           environment: 'node',
           include: TESTS,
         },
@@ -49,7 +49,7 @@ export default defineConfig({
       {
         test: {
           name: 'relay',
-          root: resolve(__dirname, 'relay'),
+          root: resolve(import.meta.dirname, 'relay'),
           environment: 'node',
           include: TESTS,
         },
@@ -57,7 +57,7 @@ export default defineConfig({
       {
         test: {
           name: 'caregiver',
-          root: resolve(__dirname, 'caregiver'),
+          root: resolve(import.meta.dirname, 'caregiver'),
           environment: 'node',
           include: TESTS,
         },
@@ -65,7 +65,7 @@ export default defineConfig({
       {
         test: {
           name: 'repo',
-          root: __dirname,
+          root: import.meta.dirname,
           environment: 'node',
           include: TESTS,
         },

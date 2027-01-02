@@ -96,7 +96,7 @@ export default tseslint.config(
     },
   },
   {
-    files: ['**/*.ts', '**/*.tsx'],
+    files: ['**/*.ts', '**/*.mts', '**/*.tsx'],
     rules: {
       // tsc already resolves every identifier under `strict`, and it knows the
       // Electron/DOM/node globals per file. Leaving no-undef on would need a
@@ -642,7 +642,7 @@ export default tseslint.config(
      * guards above cover their own tests, which import the vectors as they should.
      * `tests/lint-boundary.test.ts` checks it fires.
      */
-    files: ['**/*.ts', '**/*.tsx'],
+    files: ['**/*.ts', '**/*.mts', '**/*.tsx'],
     ignores: ['**/tests/**'],
     plugins: { kinvue: { rules: { 'test-vectors': testVectors } } },
     rules: { 'kinvue/test-vectors': 'error' },
