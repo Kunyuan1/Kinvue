@@ -88,7 +88,10 @@ describe('the workspaces (KV-38)', () => {
     const { dependencies, devDependencies, peerDependencies } = ui as Manifest
     const { dependencies: app, devDependencies: tools } = desktop as Manifest
     expect(dependencies).toBeUndefined()
-    expect(peerDependencies).toEqual({ react: app?.react })
+    // That it takes the app's, and not that it says the same: Dependabot never raises a peer
+    // range, so each React patch failed here, and took the group's PR with it (#372, KV-375).
+    expect(Object.keys(peerDependencies ?? {})).toEqual(['react'])
+    expect(semver.subset(app!.react!, peerDependencies!.react!)).toBe(true)
     expect(devDependencies).toEqual({ '@kinvue/core': '*', '@types/react': tools?.['@types/react'] })
     expect([app?.['@kinvue/ui'], tools?.['@kinvue/ui']]).toEqual([undefined, '*'])
     expect(Object.keys(lock.packages).filter((p) => p.endsWith('node_modules/react'))).toEqual([

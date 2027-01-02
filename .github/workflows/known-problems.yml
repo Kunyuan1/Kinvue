@@ -1,0 +1,32 @@
+name: Known problems
+
+# Whether a package installed here has a known security problem that nobody has judged (KV-375).
+# Not part of CI: a problem is published on a day of its own, and would turn every open PR red for
+# something none of them did. A PR that changes the lockfile may have brought one in, so it is asked
+# there. GitHub mails whoever last changed the schedule when a run of it fails.
+on:
+  schedule:
+    - cron: '23 6 * * 1'
+  workflow_dispatch:
+  # When what it reads or runs has changed.
+  push:
+    branches: [main]
+    paths: [package-lock.json, scripts/known-problems.ts, .github/workflows/known-problems.yml]
+  pull_request:
+    paths: [package-lock.json, scripts/known-problems.ts, .github/workflows/known-problems.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  known-problems:
+    name: No known problem that nobody has judged
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      # Nothing is installed: npm reads the lockfile.
+      - run: node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/known-problems.ts

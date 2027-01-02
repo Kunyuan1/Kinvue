@@ -47,6 +47,12 @@ describe('the installer (KV-19)', () => {
     expect(config.win.target).toEqual([{ target: 'nsis', arch: ['x64'] }])
   })
 
+  it('compiles nothing, so node-gyp never unpacks anything', () => {
+    // And builds only NSIS, above, so no archive is written. `scripts/known-problems.ts` lets
+    // tar's known problems wait on both (KV-375).
+    expect(config.npmRebuild).toBe(false)
+  })
+
   it('flips the fuses ARCHITECTURE.md lists (checklist item 19)', () => {
     expect(config.electronFuses).toEqual({
       runAsNode: false,

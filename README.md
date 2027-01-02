@@ -522,6 +522,8 @@ caregiver/               `@kinvue/caregiver`: the caregiver's client (#42), for 
   tests/                 against the real relay and the check-in device's own code, and
                          bundled as a webview loads it
 
+scripts/                 known-problems.ts: packages with a known security problem, and
+                         why those that are left can wait (KV-375)
 tests/                   the repo's: the lint guards, the lockfile, the pins, the
                          workspaces themselves (KV-38), and what is run by its path,
                          through a linked folder (KV-369)
@@ -1323,6 +1325,17 @@ a push to it (KV-54).
   comment `@dependabot unignore @types/node`; `@dependabot show @types/node ignore
   conditions` lists what is held back, when a bump never arrives (see the comment in
   `dependabot.yml`).
+- **Known security problems are looked for each Monday** (KV-375;
+  `.github/workflows/known-problems.yml`), and on a PR or a push to `main` that changes the
+  lockfile. A failed run names each package and problem. Update the package within the major
+  in use: `npm audit fix`, or a PR for what we name ourselves. If nothing fixes it, read the
+  problem and find out what the package does here. If that makes it harmless, add its number
+  to `JUDGED` in `scripts/known-problems.ts`, with the reason if the package is new there; if
+  not, that is a ticket. On a Dependabot PR that takes a PR of your own, and the problem may
+  be one published since, and not its doing. The rest of CI does not ask, or every open PR
+  would be red for something published that day. `node scripts/known-problems.ts` runs it
+  here. GitHub stops a schedule in a public repository after 60 days with no activity, and
+  says so by mail.
 - **No package runs a script when it is installed** (KV-147; `.npmrc`). When a new package or a
   bump brings one, runs it by another command, or changes koffi's at all,
   `tests/install-scripts.test.ts` fails: read the script, and write it into the list there with
