@@ -611,7 +611,7 @@ separation is load-bearing — keep Electron out of `core/`.
 Building the Windows installer (KV-19):
 
 ```bash
-npm run dist         # electron-vite build, then electron-builder
+npm run dist         # electron-vite build, electron-builder, then a check of the app's fuses
 ```
 
 It writes `app/dist/Kinvue-Setup-<version>.exe`, unsigned, and `app/dist/win-unpacked/`,
@@ -1408,7 +1408,9 @@ a push to it (KV-54).
     in the PR.
   - **Either changed, or a minor or major release**: all of that, **plus a real capture**
     with a key. A launch proves the SDK loads; only a capture calls into it and carries
-    frames through to the preview the renderer draws.
+    frames through to the preview the renderer draws. And `npm run dist`, which checks the
+    fuses of the app it packs, with that app opened on a scratch folder (*Building the
+    Windows installer*, above).
 
   Afterwards, `git worktree remove ../kinvue-check`, `git branch -D check-<PR number>`,
   and delete the scratch folder.

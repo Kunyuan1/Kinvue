@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs'
+import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import semver from 'semver'
 import { describe, expect, it } from 'vitest'
@@ -348,5 +348,40 @@ describe('@types/node follows Electron’s Node (review of #150, KV-159)', () =>
     expect(dependabot()).toMatch(
       /- dependency-name: "@types\/node"\s*\n\s*update-types: \["version-update:semver-major"\]/,
     )
+  })
+})
+
+/**
+ * Electron 46 removes `safeStorage`'s synchronous methods, which seal the history, the
+ * household's key and the sharing files (KV-378). The typecheck fails on 46 too, but says
+ * only that a property does not exist; this says what to do (review of #379).
+ *
+ * Both halves end together: once nothing in `app/main` calls them, the rule in
+ * `dependabot.yml` has to go, or 46 would never be offered.
+ */
+describe('Electron stays below 46 until the seal moves (KV-378)', () => {
+  const main = join(__dirname, '../app/main')
+  // A call, not a mention: `cipher.ts` may go on explaining them in its comments.
+  const callers = readdirSync(main, { recursive: true, encoding: 'utf8' })
+    .filter((file) => file.endsWith('.ts'))
+    .filter((file) =>
+      /\.(?:encryptString|decryptString|isEncryptionAvailable)\(/.test(
+        readFileSync(join(main, file), 'utf8'),
+      ),
+    )
+    .sort()
+
+  it('is not at 46 while anything calls what 46 removes', () => {
+    const version = required(installed['node_modules/electron']?.version, 'installed electron')
+    expect(
+      callers.length > 0 && semver.major(version) >= 46 ? callers : [],
+      `Electron ${version} has no synchronous safeStorage. Do KV-378 first, and try a store sealed by the last version on this one (ARCHITECTURE.md, KV-145).`,
+    ).toEqual([])
+  })
+
+  it('has Dependabot offer 45’s patches for as long, and no longer', () => {
+    const yml = readFileSync(join(__dirname, '../.github/dependabot.yml'), 'utf8')
+    const held = /- dependency-name: "electron"\s*\n\s*versions: \[">=46\.0\.0"\]/.test(yml)
+    expect(held, `still called in: ${callers.join(', ') || 'nothing'}`).toBe(callers.length > 0)
   })
 })
