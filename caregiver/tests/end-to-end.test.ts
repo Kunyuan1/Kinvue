@@ -24,10 +24,10 @@ import { history, type Household, household, phone } from './helpers'
 const cipher: TrustCipher = {
   holdsKey: true,
   encrypts: true,
-  available: () => true,
+  available: async () => true,
   lockedLooksLikeForeign: false,
-  seal: (text) => Buffer.from(`ours:${text}`).toString('base64'),
-  open: (sealed) => Buffer.from(sealed, 'base64').toString().slice('ours:'.length),
+  seal: async (text) => Buffer.from(`ours:${text}`).toString('base64'),
+  open: async (sealed) => Buffer.from(sealed, 'base64').toString().slice('ours:'.length),
   keyed: () => true,
 }
 
@@ -141,7 +141,7 @@ it('carries check-ins from the device to the phone, and takes them back', async 
 
   // Acknowledged: the device lets them go, and has nothing left to send.
   await send()
-  const outbox = cipher.open(JSON.parse(await readFile(join(dir, 'outbox.json'), 'utf8')).sealed as string)
+  const outbox = await cipher.open(JSON.parse(await readFile(join(dir, 'outbox.json'), 'utf8')).sealed as string)
   expect(outbox).not.toContain('the left knee')
   expect(await send()).toMatchObject({ kind: 'sent', posted: 0, waiting: 0 })
 
@@ -219,7 +219,7 @@ it('deletes on the phone what is deleted at the check-in computer, though the ap
     return JSON.stringify(await createCheckInStore(kept.files).load(await whoseOf(live)))
   }
   const here = async (): Promise<string> =>
-    cipher.open((JSON.parse(await readFile(join(dir, 'outbox.json'), 'utf8')) as { sealed: string }).sealed)
+    await cipher.open((JSON.parse(await readFile(join(dir, 'outbox.json'), 'utf8')) as { sealed: string }).sealed)
 
   await send()
   await open().receive(share)

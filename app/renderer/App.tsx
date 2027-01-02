@@ -1218,8 +1218,9 @@ function Dashboard(): React.JSX.Element {
             </button>
           )}
           {/* Never for a key store that is only out of reach (store-locked): that
-              history opens once it is reachable, and setting it aside would move
-              a readable history (KV-175, review of #186). */}
+              history opens once the key store is unlocked and Kinvue is opened again
+              (KV-378), and setting it aside would move a readable history (KV-175,
+              review of #186). */}
           {(error.failure === 'store-unreadable' || error.failure === 'store-undecryptable') && (
             <>
               <p className="mt-2 text-(--color-muted)">

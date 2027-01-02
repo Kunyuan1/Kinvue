@@ -71,13 +71,6 @@ updates:
       # is raised or removed in that PR.
       - dependency-name: "esbuild"
         versions: [">=0.26.0"]
-      # Electron is held below 46, which removes the `safeStorage` methods the
-      # history and keys are sealed with (KV-378). Dependabot proposes only the
-      # newest version this file allows, so without this it would offer 46, which
-      # cannot pass, and no patch of 45 (review of #379). tests/pins.test.ts fails
-      # if this goes before those methods do, or stays after them.
-      - dependency-name: "electron"
-        versions: [">=46.0.0"]
     labels: ["chore"]
     commit-message:
       prefix: "chore(deps)"

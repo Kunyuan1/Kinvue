@@ -352,36 +352,45 @@ describe('@types/node follows Electron’s Node (review of #150, KV-159)', () =>
 })
 
 /**
- * Electron 46 removes `safeStorage`'s synchronous methods, which seal the history, the
- * household's key and the sharing files (KV-378). The typecheck fails on 46 too, but says
- * only that a property does not exist; this says what to do (review of #379).
- *
- * Both halves end together: once nothing in `app/main` calls them, the rule in
- * `dependabot.yml` has to go, or 46 would never be offered.
+ * What the seal may not be built on (KV-378). Electron 46 removes `safeStorage`'s synchronous
+ * methods, and a call to one that got past the types would throw as the app starts.
+ * `isAsyncEncryptionAvailable` stays, and compiles, and answers true of a key store that
+ * refused: `tryKey` in `app/main/cipher.ts` asks by sealing instead, and says why.
  */
-describe('Electron stays below 46 until the seal moves (KV-378)', () => {
+describe('the seal is built on neither what Electron removes nor what always says yes (KV-378)', () => {
   const main = join(__dirname, '../app/main')
-  // A call, not a mention: `cipher.ts` may go on explaining them in its comments.
-  const callers = readdirSync(main, { recursive: true, encoding: 'utf8' })
-    .filter((file) => file.endsWith('.ts'))
-    .filter((file) =>
-      /\.(?:encryptString|decryptString|isEncryptionAvailable)\(/.test(
-        readFileSync(join(main, file), 'utf8'),
-      ),
-    )
-    .sort()
+  // By name, however it is reached: called, picked out of `safeStorage`, or in brackets
+  // (review of #384). Lines that are only comment are passed over, as `cipher.ts` says why not.
+  const names = (text: string): boolean =>
+    text
+      .split('\n')
+      .filter((line) => !/^\s*(?:\/\/|\/?\*)/.test(line))
+      .some((line) =>
+        /\b(?:encryptString|decryptString|isEncryptionAvailable|isAsyncEncryptionAvailable)\b/.test(line),
+      )
 
-  it('is not at 46 while anything calls what 46 removes', () => {
-    const version = required(installed['node_modules/electron']?.version, 'installed electron')
-    expect(
-      callers.length > 0 && semver.major(version) >= 46 ? callers : [],
-      `Electron ${version} has no synchronous safeStorage. Do KV-378 first, and try a store sealed by the last version on this one (ARCHITECTURE.md, KV-145).`,
-    ).toEqual([])
+  it('names none of them anywhere in the main process', () => {
+    const files = readdirSync(main, { recursive: true, encoding: 'utf8' }).filter((f) => f.endsWith('.ts'))
+    expect(files).toContain('cipher.ts')
+    expect(files.filter((f) => names(readFileSync(join(main, f), 'utf8')))).toEqual([])
   })
 
-  it('has Dependabot offer 45’s patches for as long, and no longer', () => {
-    const yml = readFileSync(join(__dirname, '../.github/dependabot.yml'), 'utf8')
-    const held = /- dependency-name: "electron"\s*\n\s*versions: \[">=46\.0\.0"\]/.test(yml)
-    expect(held, `still called in: ${callers.join(', ') || 'nothing'}`).toBe(callers.length > 0)
+  it.each([
+    "safeStorage.encryptString('kinvue')",
+    'await storage.isAsyncEncryptionAvailable()',
+    "safeStorage['encryptString']('kinvue')",
+    'safeStorage.decryptString?.(bytes)',
+    'const { decryptString } = safeStorage',
+    'safeStorage\n  .isEncryptionAvailable\n  ()',
+  ])('would see one: %s', (text) => {
+    expect(names(text)).toBe(true)
+  })
+
+  it.each([
+    "storage.encryptStringAsync('kinvue')",
+    ' * **Not `isAsyncEncryptionAvailable()`**',
+    '  // `encryptString` is gone from 46.',
+  ])('takes no comment or asynchronous call for one: %s', (text) => {
+    expect(names(text)).toBe(false)
   })
 })

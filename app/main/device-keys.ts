@@ -196,8 +196,8 @@ function refusal(status: Exclude<DeviceKeysStatus, 'none' | 'ready'>): string {
       )
     case 'locked':
       return (
-        "The device's keys could not be read just now. They are kept, and read again " +
-        'when asked.'
+        "The device's keys could not be read just now. They are kept. If this " +
+        'goes on, close Kinvue and open it again.'
       )
     case 'unread':
     case 'unreadable':
@@ -239,13 +239,17 @@ export function createDeviceKeyStore(path: string, cipher: TrustCipher): DeviceK
    * `lost` is said only with a key store here to have asked, and to make new keys with (`status`).
    */
   let found: 'unread' | 'nothing' | 'locked' | 'unreadable' | 'lost' | DeviceSecrets = 'unread'
+  // Whether the key store answered when a lost file was last asked about: kept, so `status`
+  // waits on nothing (KV-378), and asked again by every `load`, which starting sharing
+  // again does before it sets anything aside.
+  let answered = false
   let reading: Promise<DeviceKeysStatus> | null = null
   // Two `create`s arriving together would make two pairs: one at a time.
   const exclusive = oneAtATime()
 
   const status = (): DeviceKeysStatus => {
     if (found === 'unread' || found === 'locked' || found === 'unreadable') return found
-    if (found === 'lost') return cipher.holdsKey && cipher.available() ? 'lost' : 'unreadable'
+    if (found === 'lost') return cipher.holdsKey && answered ? 'lost' : 'unreadable'
     if (found !== 'nothing') return 'ready'
     if (!cipher.holdsKey) return 'no-key-store'
     return cipher.encrypts ? 'none' : 'not-yet'
@@ -285,11 +289,11 @@ export function createDeviceKeyStore(path: string, cipher: TrustCipher): DeviceK
       console.error(FOUND_UNKEYED)
       return 'lost'
     }
-    if (!cipher.available()) return 'locked'
+    if (!(await cipher.available())) return 'locked'
     if (!cipher.holdsKey) return 'unreadable'
     let opened: string
     try {
-      opened = cipher.open(file.sealed)
+      opened = await cipher.open(file.sealed)
     } catch {
       // On macOS a dismissed Keychain prompt fails like a key that is not ours (review of
       // #281): read as locked there, and asked again, since nothing here replaces it.
@@ -300,8 +304,11 @@ export function createDeviceKeyStore(path: string, cipher: TrustCipher): DeviceK
 
   const load = (): Promise<DeviceKeysStatus> => {
     if (reading !== null) return reading
-    if (found !== 'unread' && found !== 'locked') return Promise.resolve(status())
-    reading = read().then((what) => {
+    if (found !== 'unread' && found !== 'locked' && found !== 'lost') return Promise.resolve(status())
+    reading = (found === 'lost' ? Promise.resolve(found) : read()).then(async (what) => {
+      // Nothing here, too: `no-key-store` or `not-yet` is told once the key store has
+      // answered, not by the guess before it (review of #384).
+      if (what === 'lost' || what === 'nothing') answered = await cipher.available()
       found = what
       reading = null
       return status()
@@ -314,7 +321,7 @@ export function createDeviceKeyStore(path: string, cipher: TrustCipher): DeviceK
     try {
       const file = JSON.parse(await readFile(path, 'utf8')) as { sealed?: unknown }
       if (typeof file.sealed !== 'string') return false
-      const back = secretsIn(cipher.open(file.sealed))
+      const back = secretsIn(await cipher.open(file.sealed))
       if (back === null) return false
       try {
         return same(back, made)
@@ -363,8 +370,8 @@ export function createDeviceKeyStore(path: string, cipher: TrustCipher): DeviceK
         const now = status()
         if (now !== 'none' && now !== 'ready') throw new Error(refusal(now))
         // Asked before sealing, so a key store out of reach is said in words, not in the
-        // error Electron's `encryptString` throws (review of #281).
-        if (!cipher.available()) throw new Error(NOT_SEALED)
+        // error Electron's `safeStorage` gives (review of #281).
+        if (!(await cipher.available())) throw new Error(NOT_SEALED)
         // Filled in place, so no other buffer ever held them (review of #281).
         const made: DeviceSecrets = {
           signSeed: randomFillSync(new Uint8Array(SECRET_BYTES)),
@@ -379,7 +386,7 @@ export function createDeviceKeyStore(path: string, cipher: TrustCipher): DeviceK
           }
           let seal: string
           try {
-            seal = cipher.seal(JSON.stringify(sealed))
+            seal = await cipher.seal(JSON.stringify(sealed))
           } catch {
             throw new Error(NOT_SEALED)
           }

@@ -26,7 +26,8 @@ const FLOOR: Record<Exclude<DashboardFailure, 'unknown'>, string> = {
     'and the rest of the history is intact. The file needs someone to look at it.',
   'store-locked':
     "The saved check-in history is encrypted, and this computer's key store is not available " +
-    'just now. Nothing has been changed; it should open once the key store is available.',
+    'just now. It may be locked. Nothing has been changed. Once it is unlocked, close Kinvue ' +
+    'and open it again.',
   'store-undecryptable':
     "The saved check-in history could not be opened with this account's key. Nothing has " +
     'been changed.',
@@ -53,7 +54,7 @@ const RELOAD_CAUSE: Record<Exclude<DashboardFailure, 'unknown'>, string> = {
     'to look at it.',
   'store-locked':
     "The saved check-in history is encrypted, and this computer's key store is not available " +
-    'just now; it should open once the key store is available.',
+    'just now. It may be locked. Once it is unlocked, close Kinvue and open it again.',
   'store-undecryptable':
     "The saved check-in history could not be opened with this account's key.",
 }

@@ -114,11 +114,11 @@ export function createAccessShownStore(path: string, cipher: TrustCipher): Acces
     }
     // In the order `relay-address.ts` asks, and for its reasons.
     if (!cipher.keyed(file.sealed)) return nothing('It is sealed under a key any install holds.')
-    if (!cipher.available()) return 'locked'
+    if (!(await cipher.available())) return 'locked'
     if (!cipher.holdsKey) return nothing('This computer keeps no key to open it with.')
     let opened: unknown
     try {
-      opened = JSON.parse(cipher.open(file.sealed))
+      opened = JSON.parse(await cipher.open(file.sealed))
     } catch (err) {
       return cipher.lockedLooksLikeForeign ? 'locked' : nothing(err)
     }
@@ -157,10 +157,10 @@ export function createAccessShownStore(path: string, cipher: TrustCipher): Acces
         const kept = new Map([...dates].filter(([id]) => list.some((v) => v.personId === id)))
         kept.set(personId, at.toISOString())
         // As `relay-address.ts`: never written plain, nor under a key any install holds.
-        if (!cipher.holdsKey || !cipher.encrypts || !cipher.available()) {
+        if (!cipher.holdsKey || !cipher.encrypts || !(await cipher.available())) {
           throw new Error('The key store could not be reached, so the date was not kept.')
         }
-        const sealed = cipher.seal(JSON.stringify({ shown: Object.fromEntries(kept) }))
+        const sealed = await cipher.seal(JSON.stringify({ shown: Object.fromEntries(kept) }))
         if (!cipher.keyed(sealed)) throw new Error('The date was sealed under no key, so it was not kept.')
         try {
           await mkdir(dirname(path), { recursive: true })

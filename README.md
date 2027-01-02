@@ -184,7 +184,7 @@ app/                     the desktop app (its package is still named `kinvue`, b
                          protected export's passphrase (KV-175), or whose an export from
                          before keys is (KV-18); bound to the page that asked
     cipher.ts            the history's cipher from safeStorage, and which key store counts
-                         as one (KV-175)
+                         as one, found by a trial seal (KV-175, KV-378)
     seal-loop.ts         the key and the history sealed once the OS key is on disk; no
                          Electron (KV-175, KV-19)
     envelope-seal.ts     an envelope signed and sealed to one viewer with libsodium,
@@ -1070,8 +1070,9 @@ them checkable:
   DPAPI, in the app's own `Local State` file beside the history: a backup of
   `sessions.json` without it cannot be opened, even on the same account. A history that
   will not open says which of two things is wrong: the key store is not available just
-  now (it may be locked; try again), or the key that sealed it is not this account's —
-  then, and only then, *Start a new history* is offered, keeping the old file.
+  now (it may be locked; unlock it, then close Kinvue and open it again), or the key that
+  sealed it is not this account's — then, and only then, *Start a new history* is offered,
+  keeping the old file.
 - **A history is kept until the person deletes it, and they can.** There is no automatic
   retention window. At the foot of the dashboard, for the person shown, someone can export
   their history, restore an export, delete one check-in, every check-in before a date, or

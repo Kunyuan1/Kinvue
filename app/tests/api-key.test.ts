@@ -28,10 +28,10 @@ function cipher(
     get encrypts() {
       return s.holds && s.landed
     },
-    available: () => s.reachable,
+    available: async () => s.reachable,
     lockedLooksLikeForeign: false,
-    seal: (text) => Buffer.from(`${name}:${text}`).toString('base64'),
-    open: (sealed) => {
+    seal: async (text) => Buffer.from(`${name}:${text}`).toString('base64'),
+    open: async (sealed) => {
       const text = Buffer.from(sealed, 'base64').toString()
       if (!text.startsWith(`${name}:`)) throw new Error('not this key')
       return text.slice(name.length + 1)
@@ -146,9 +146,7 @@ describe('a write that fails changes nothing (review of #195)', () => {
     const before = await readFile(path, 'utf8')
     // The next seal throws, as a refused write would.
     const realSeal = c.seal
-    c.seal = () => {
-      throw new Error('EPERM: the file is held')
-    }
+    c.seal = () => Promise.reject(new Error('EPERM: the file is held'))
     await expect(store.set('ss-live-replacement-0000')).rejects.toThrow(/EPERM/)
     expect(store.current()).toBe(KEY)
     expect(store.status()).toBe('saved')
@@ -311,5 +309,36 @@ describe('captureVitals takes the key as an argument (review of #195)', () => {
     const forgotten: CaptureOptions = { durationSec: 30 }
     const given: CaptureOptions = { apiKey: null }
     expect([forgotten, given]).toHaveLength(2)
+  })
+})
+
+describe('a key typed before the key store has answered (review of #384)', () => {
+  it.each([
+    ['refuses', false, 'saved-plain'],
+    ['holds a key not on disk yet', true, 'held'],
+  ] as const)('is kept by what it answers, not by the guess before: one that %s', async (_, holds, kept) => {
+    const path = await keyPath()
+    const os = cipher('ours', { landed: false })
+    // The guess is that there is a key, until asking settles it.
+    const store = createApiKeyStore(path, {
+      get holdsKey() {
+        return os.holdsKey
+      },
+      get encrypts() {
+        return os.encrypts
+      },
+      lockedLooksLikeForeign: false,
+      seal: os.seal,
+      open: os.open,
+      available: async () => {
+        os.s.holds = holds
+        return holds
+      },
+    })
+    await store.load()
+    expect(await store.set(KEY)).toBe(kept)
+    const again = createApiKeyStore(path, cipher('ours'))
+    await again.load()
+    expect(again.current()).toBe(holds ? null : KEY)
   })
 })

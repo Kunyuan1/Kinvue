@@ -107,7 +107,7 @@ export function createApiKeyStore(path: string, cipher: KeyCipher): ApiKeyStore 
   }
 
   const seal = async (value: string): Promise<void> => {
-    await write({ version: FILE_VERSION, sealed: cipher.seal(value) })
+    await write({ version: FILE_VERSION, sealed: await cipher.seal(value) })
     sealedOnDisk = true
     status = 'saved'
   }
@@ -140,12 +140,12 @@ export function createApiKeyStore(path: string, cipher: KeyCipher): ApiKeyStore 
       }
       if (typeof file.sealed === 'string') {
         sealedOnDisk = true
-        if (!cipher.available()) {
+        if (!(await cipher.available())) {
           status = 'locked'
           return
         }
         try {
-          const opened = checkKey(cipher.open(file.sealed))
+          const opened = checkKey(await cipher.open(file.sealed))
           if (opened === null) throw new Error('not a key')
           key = opened
           status = 'saved'
@@ -173,6 +173,10 @@ export function createApiKeyStore(path: string, cipher: KeyCipher): ApiKeyStore 
         if (status === 'locked') {
           throw new Error('The key store is not available, so the saved key is left as it is.')
         }
+        // `holdsKey` is a guess until the key store has been asked (KV-378). A key held in
+        // memory on that guess, and the key store then refusing, would never be written and
+        // be gone at quit (review of #384): so it is asked first.
+        await cipher.available()
         // The key in use changes only once it is kept (review of #195): a write
         // refused — a backup agent holding the file — leaves the old key in use
         // and on disk, matching the screen's "nothing has been changed".

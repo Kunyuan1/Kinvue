@@ -1002,16 +1002,16 @@ app.whenReady().then(async () => {
   );
 
   // KV-175. The history encrypted with the operating system's key, where it
-  // holds one — asked here, after `ready`, when `safeStorage` can answer. A
+  // holds one — after `ready`, when `safeStorage` can answer. A
   // plain history is sealed as soon as it can be, not on the next check-in, so
   // an install only read from does not stay plain. The store queues its writes,
   // so a seal landing later cannot race a check-in's.
   //
   // Never with a key that is not on disk yet: on Windows the key lives in this
   // app's own `Local State`, which Chromium writes seconds after the key is made,
-  // and a history sealed in that gap is lost to a crash. So the key is made now
-  // — `safeStorage` makes it on first use — and the seal waits until it is
-  // written down; until then writes stay plain. See `osCipher`.
+  // and a history sealed in that gap is lost to a crash. So the seal waits until the
+  // key is written down; until then writes stay plain. See `osCipher`, whose first
+  // question to the key store makes the key where there is none.
   const keyOnDisk =
     process.platform === "win32"
       ? localStateHoldsKey(join(app.getPath("userData"), "Local State"))
@@ -1050,25 +1050,29 @@ app.whenReady().then(async () => {
       },
     });
   const sealUntilItHolds = async (): Promise<void> => {
-    if (!(await cipher.keyLanded())) {
-      try {
-        safeStorage.encryptString("kinvue");
-      } catch (err) {
-        console.error("The key store would not make a key.", err);
-      }
-    }
     // Tried until it holds, never given up on (review of #187): every two
     // seconds for two minutes — Chromium writes the key within a quarter of
     // that — then every thirty. Meanwhile the dashboard says the history is not
     // yet encrypted, because it reads the file; and any write once the key is
-    // down is sealed anyway, timer or not.
-    if (await settled()) return;
+    // down is sealed anyway, timer or not. A key store that holds no key for this
+    // app is not waited for: it is asked once a run, and keeps to its answer.
+    const over = async (): Promise<boolean> => (await settled()) || !cipher.holdsKey;
+    const atOnce = await over();
+    // Said of a key store that refused, not of a computer that has none, which the
+    // dashboard tells and is no fault (review of #384).
+    if (!cipher.holdsKey && !(await cipher.available())) {
+      console.error(
+        "The key store gave no key, so until Kinvue is opened again nothing more is encrypted, " +
+          "and nothing already encrypted opens.",
+      );
+    }
+    if (atOnce) return;
     let tries = 0;
     const again = (): void => {
       tries += 1;
       setTimeout(
         () =>
-          void settled().then((done) => {
+          void over().then((done) => {
             if (!done) again();
           }),
         tries <= 60 ? 2000 : 30_000,
@@ -1197,16 +1201,13 @@ app.whenReady().then(async () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
   });
 
-  // The seal starts only once the window is up (review of #187). Sealing calls
-  // `safeStorage` synchronously, and on macOS — or a locked Linux keyring — that
-  // waits on the key store's own prompt, which must have the app's window behind
-  // it, not a hung app with none. Best-effort, as above: the store queues its
+  // The seal starts only once the window is up (review of #187). Sealing waits, on
+  // macOS — or a locked Linux keyring — on the key store's own prompt, which must
+  // have the app's window behind it. Best-effort, as above: the store queues its
   // writes, so a seal landing now cannot race a check-in's.
-  if (cipher.holdsKey) {
-    void sealUntilItHolds().catch((err: unknown) => {
-      console.error("The history could not be encrypted.", err);
-    });
-  }
+  void sealUntilItHolds().catch((err: unknown) => {
+    console.error("The history could not be encrypted.", err);
+  });
 }).catch((err: unknown) => {
   // A start that fails says so and leaves (review of #246), as `boot.ts` does
   // for a file that will not load. Left as an unhandled rejection, it was a

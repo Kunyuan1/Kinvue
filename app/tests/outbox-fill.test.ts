@@ -21,10 +21,10 @@ import { createOutboxStore, type OutboxStore } from '../main/outbox'
 const ours: TrustCipher = {
   holdsKey: true,
   encrypts: true,
-  available: () => true,
+  available: async () => true,
   lockedLooksLikeForeign: false,
-  seal: (text) => Buffer.from(`ours:${text}`).toString('base64'),
-  open: (sealed) => Buffer.from(sealed, 'base64').toString().slice('ours:'.length),
+  seal: async (text) => Buffer.from(`ours:${text}`).toString('base64'),
+  open: async (sealed) => Buffer.from(sealed, 'base64').toString().slice('ours:'.length),
   keyed: () => true,
 }
 

@@ -207,9 +207,10 @@ export interface StoreCipher {
   /**
    * Whether the key store can be reached right now. Asked before opening, to
    * tell "not available — it may be locked" (retryable, never set aside) from
-   * "answered, and still would not open" (review of #186).
+   * "answered, and still would not open" (review of #186). May wait on the key
+   * store's own prompt (KV-378).
    */
-  available(): boolean
+  available(): Promise<boolean>
   /**
    * Whether this platform can fail to open a history for a locked key store in
    * a way that looks like an answer — macOS, where a dismissed Keychain prompt
@@ -217,22 +218,18 @@ export interface StoreCipher {
    */
   readonly lockedLooksLikeForeign: boolean
   /** `text` sealed, as base64. */
-  seal(text: string): string
-  /** The text `sealed` (base64) was sealed from. Throws when it will not open. */
-  open(sealed: string): string
+  seal(text: string): Promise<string>
+  /** The text `sealed` (base64) was sealed from. Rejects when it will not open. */
+  open(sealed: string): Promise<string>
 }
 
 /** No encryption: the cipher a store gets where nothing else is given, and the tests'. */
 export const PLAIN_CIPHER: StoreCipher = {
   encrypts: false,
-  available: () => false,
+  available: () => Promise.resolve(false),
   lockedLooksLikeForeign: false,
-  seal: () => {
-    throw new Error('The plain cipher does not seal.')
-  },
-  open: () => {
-    throw new Error('The plain cipher does not open.')
-  },
+  seal: () => Promise.reject(new Error('The plain cipher does not seal.')),
+  open: () => Promise.reject(new Error('The plain cipher does not open.')),
 }
 
 /**
@@ -503,7 +500,8 @@ export class UnrecognisedRecordError extends Error {
 /**
  * The history is encrypted, and this computer's key store cannot be reached
  * right now — locked, or not yet unlocked this session (KV-175, review of
- * #186). It should open once it can be, so nothing is offered that would move
+ * #186). It should open once it can be — after a restart, since the key is asked
+ * for once a run (KV-378) — so nothing is offered that would move
  * it: setting it aside now would set aside a readable history, and the re-read
  * that guards against that fails the same way while the key is out of reach.
  */
@@ -512,7 +510,7 @@ export class LockedStoreError extends Error {
     super(
       `${failureTag('store-locked')}: The check-in history at ${path} is encrypted, and this ` +
         "computer's key store is not available just now. It may be locked. Nothing has been " +
-        'changed; it should open once the key store is available.',
+        'changed; once it is unlocked, the history should open when Kinvue is next started.',
     )
     this.name = 'LockedStoreError'
   }
@@ -547,15 +545,19 @@ export class UndecryptableStoreError extends Error {
  * The plain file inside an encrypted history's envelope, parsed, for the
  * ordinary checks to read as if it had been on disk (KV-175).
  */
-function opened(path: string, envelope: Record<string, unknown>, cipher: StoreCipher): unknown {
+async function opened(
+  path: string,
+  envelope: Record<string, unknown>,
+  cipher: StoreCipher,
+): Promise<unknown> {
   const sealed = envelope.sealed
   if (typeof sealed !== 'string' || sealed === '') {
     throw new UnreadableStoreError(path, 'it says it is encrypted, and holds nothing to open')
   }
-  if (!cipher.available()) throw new LockedStoreError(path)
+  if (!(await cipher.available())) throw new LockedStoreError(path)
   let text: string
   try {
-    text = cipher.open(sealed)
+    text = await cipher.open(sealed)
   } catch {
     throw new UndecryptableStoreError(path, cipher.lockedLooksLikeForeign)
   }
@@ -655,7 +657,7 @@ async function read(path: string, cipher: StoreCipher): Promise<FileShape> {
     if (outer !== ENVELOPE_VERSION) {
       throw new UnreadableStoreError(path, 'it says it is encrypted, and not which way')
     }
-    parsed = opened(path, parsed, cipher)
+    parsed = await opened(path, parsed, cipher)
     if (typeof parsed !== 'object' || parsed === null) {
       throw new UnreadableStoreError(path, 'it opened, and what it holds is not a history')
     }
@@ -795,7 +797,7 @@ async function write(path: string, data: FileShape, cipher: StoreCipher): Promis
   // written at all.
   const seal = cipher.encrypts || (await atRest(path)) === 'sealed'
   const text = seal
-    ? JSON.stringify({ version: ENVELOPE_VERSION, sealed: cipher.seal(plain) }, null, 2)
+    ? JSON.stringify({ version: ENVELOPE_VERSION, sealed: await cipher.seal(plain) }, null, 2)
     : plain
   // Its own user's only (KV-257), from before a byte of it is written.
   await replaceFile(path, text, OWN_USER_ONLY)

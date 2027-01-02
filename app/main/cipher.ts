@@ -11,42 +11,53 @@ import type { Protection } from '../shared/protection'
  * the rules below are tested in plain node.
  */
 
-/** The parts of Electron's `safeStorage` this reads. */
+/** The parts of Electron's `safeStorage` this reads: the asynchronous ones (KV-378). */
 export interface SafeStorageLike {
-  isEncryptionAvailable(): boolean
   /** Linux only; `unknown` before the app's `ready` event. */
   getSelectedStorageBackend(): string
-  encryptString(plainText: string): Buffer
-  decryptString(encrypted: Buffer): string
+  encryptStringAsync(plainText: string): Promise<Buffer>
+  decryptStringAsync(encrypted: Buffer): Promise<{ result: string }>
 }
 
 /**
- * Whether `safeStorage` holds a real key here, asked after `ready`.
+ * What the key store sealed a trial word with: the operating system's `own` key for this
+ * account, the `fixed` key any Linux install holds, or `none` at all.
+ */
+export type Trial = 'own' | 'fixed' | 'none'
+
+/**
+ * Asks the key store for its key by sealing a word, which also makes a key where there is
+ * none yet (KV-378).
  *
- * **Not `isEncryptionAvailable()` alone** (review of #186): on Linux with no
- * keyring it falls back to `basic_text`, a fixed key — obfuscation, not
- * encryption — and still answers true. So on Linux the backend decides, and
- * only a real keyring counts; `unknown`, asked before `ready`, is not one. On
- * Windows and macOS, `isEncryptionAvailable()` is the check.
+ * **Not `isAsyncEncryptionAvailable()`**: it answers true once the key store has been asked,
+ * whatever the key store said — a Keychain prompt dismissed included. From Electron 45's
+ * source, where the synchronous one it replaces did look for a key. On Linux a seal is made
+ * with the fixed key when the keyring gives none, and only what it is marked with says so
+ * (review of #186: obfuscation, not encryption).
  */
-export function holdsAKey(storage: SafeStorageLike, platform: NodeJS.Platform): boolean {
-  if (!storage.isEncryptionAvailable()) return false
-  if (platform !== 'linux') return true
-  const backend = storage.getSelectedStorageBackend()
-  return backend !== 'basic_text' && backend !== 'unknown'
+export async function tryKey(storage: SafeStorageLike, platform: NodeJS.Platform): Promise<Trial> {
+  let sealed: Buffer
+  try {
+    sealed = await storage.encryptStringAsync('kinvue')
+  } catch {
+    return 'none'
+  }
+  return sealedWithKey(sealed.toString('base64'), platform) ? 'own' : 'fixed'
 }
 
 /**
- * Whether the key store can be reached right now — a narrower question than
- * `holdsAKey` (review of #187). On Linux, `basic_text` is reachable: it is an
- * answer, with a key that was never the one that sealed a history, so a sealed
- * history meeting it "will not open here" — set-aside offered — rather than
- * "locked, ask again later", which never would. Only `unknown`, asked before
- * `ready`, is not an answer yet.
+ * Whether the key store that answered `trial` was reached — a narrower question than whether
+ * it holds a real key (review of #187). On Linux, `basic_text` is reached: it is an answer,
+ * with a key that was never the one that sealed a history, so a sealed history meeting it
+ * "will not open here" — set-aside offered — rather than "locked", which would refuse the way
+ * out for good. The fixed key where a keyring was selected is that keyring locked, or not
+ * there just now; and `unknown`, asked before `ready`, is not an answer yet. After it, the
+ * backend is known whichever methods are called: Electron 45 and 46 both select it as they
+ * start (from their source, review of #384; not run on Linux).
  */
-export function reachable(storage: SafeStorageLike, platform: NodeJS.Platform): boolean {
-  if (!storage.isEncryptionAvailable()) return false
-  return platform !== 'linux' || storage.getSelectedStorageBackend() !== 'unknown'
+export function reached(trial: Trial, platform: NodeJS.Platform, backend: () => string): boolean {
+  if (trial === 'fixed') return platform === 'linux' && backend() === 'basic_text'
+  return trial === 'own'
 }
 
 /**
@@ -106,12 +117,16 @@ export type TrustCipher = KeyCipher & { keyed(sealed: string): boolean }
 
 /** The store's cipher on this device, as `osCipher` makes it. */
 export interface OsCipher extends TrustCipher {
-  /** Whether the operating system holds a real key here: decided once, at start. */
+  /**
+   * Whether the operating system holds a real key here, as last found: read at any time
+   * without waiting, and settled by the first thing that asks the key store. Until then it
+   * is what the platform says of itself: on Linux the backend selected, and elsewhere yes.
+   */
   readonly holdsKey: boolean
   /**
-   * Whether the key is on disk, asking `keyOnDisk` until it is and remembering
-   * once it has been. Asked by main's own timer, never by a query the renderer
-   * makes (review of #187): `encrypts` only reads what this found.
+   * Whether the key is held and on disk, asking for both until they are and remembering
+   * once they have been. Asked by main's own timer, never by a query the renderer makes
+   * (review of #187): `encrypts` only reads what this found.
    */
   keyLanded(): Promise<boolean>
 }
@@ -122,42 +137,54 @@ export interface OsCipher extends TrustCipher {
  * **It seals nothing with a key that is not yet on disk** (KV-175). On Windows,
  * `safeStorage`'s key is wrapped by DPAPI and kept in the app's own `Local
  * State` file, which Chromium writes some seconds after the key is made —
- * measured: absent five seconds after start, there by fifteen. A history sealed
- * in that gap, then a crash or a forced quit, and the next start makes a new key
- * that opens nothing: the whole history lost, on the same account. So
- * `encrypts` is true only once `keyLanded()` has found the key on disk, and
- * until then writes stay plain; the seal lands once the key has. On macOS and
- * Linux the Keychain or the keyring keeps the key itself, and `keyOnDisk`
- * answers true at once.
+ * measured: absent five seconds after start, there by fifteen, and the same of the
+ * asynchronous methods (KV-378). A history sealed in that gap, then a crash or a forced
+ * quit, and the next start makes a new key that opens nothing: the whole history lost, on
+ * the same account. So `encrypts` is true only once `keyLanded()` has found the key on
+ * disk, and until then writes stay plain; the seal lands once the key has. On macOS and
+ * Linux the Keychain or the keyring keeps the key itself, and `keyOnDisk` answers true at
+ * once.
  *
- * Whether the OS holds a real key is decided once, at start; `available()` is
- * asked each time a history is opened, so a key store locked since start reads
- * as locked, not as foreign.
+ * **Making one asks the key store nothing**, so no prompt comes before something needs it.
+ * Chromium asks for the key once a run and keeps the answer: a key held is held until the
+ * app closes, and one refused is refused until then too. So this asks once as well and
+ * keeps what it heard (review of #384): a refusal is settled for the run, never half
+ * waited for. Measured on Windows, with a key in `Local State` that is not one: every
+ * seal of the run refused. On macOS and Linux it is from Chromium's source.
  */
 export function osCipher(
   storage: SafeStorageLike,
   platform: NodeJS.Platform,
   keyOnDisk: () => Promise<boolean>,
 ): OsCipher {
-  const holds = holdsAKey(storage, platform)
+  const backend = (): string => storage.getSelectedStorageBackend()
+  let holds = platform !== 'linux' || !['basic_text', 'unknown'].includes(backend())
+  let asked: Promise<Trial> | null = null
   let landed = false
+  const ask = (): Promise<Trial> =>
+    (asked ??= tryKey(storage, platform).then((trial) => {
+      holds = trial === 'own'
+      return trial
+    }))
   return {
-    holdsKey: holds,
+    get holdsKey() {
+      return holds
+    },
     get encrypts() {
-      return holds && landed
+      return landed
     },
     async keyLanded() {
       // Once on disk, it stays there: asked until then, not after.
-      if (holds && !landed) landed = await keyOnDisk()
-      return holds && landed
+      if (!landed) landed = (await ask()) === 'own' && (await keyOnDisk())
+      return landed
     },
-    // Reachable, not "holds a real key": see `reachable`. Whether to seal is
+    // Reached, not "holds a real key": see `reached`. Whether to seal is
     // `holdsKey`'s question; whether a sealed file is locked or foreign is this.
-    available: () => reachable(storage, platform),
+    available: async () => reached(await ask(), platform, backend),
     // A dismissed Keychain prompt can fail like a key that is not ours.
     lockedLooksLikeForeign: platform === 'darwin',
-    seal: (text) => storage.encryptString(text).toString('base64'),
-    open: (sealed) => storage.decryptString(Buffer.from(sealed, 'base64')),
+    seal: async (text) => (await storage.encryptStringAsync(text)).toString('base64'),
+    open: async (sealed) => (await storage.decryptStringAsync(Buffer.from(sealed, 'base64'))).result,
     keyed: (sealed) => sealedWithKey(sealed, platform),
   }
 }

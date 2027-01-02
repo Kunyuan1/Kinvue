@@ -303,11 +303,16 @@ const NOT_OFFERED: Record<'no-key-store' | 'not-yet' | 'more-than-one', string> 
     'yet: each person would need a lock of their own on it first.',
 }
 
+/**
+ * What could not be read just now, here and in the two below, is either the file, which the next
+ * asking may read, or the key store, which answers once a run (KV-378): so each says to open
+ * Kinvue again where asking has not helped (review of #384).
+ */
 function keysWords(status: DeviceKeysStatus): string {
   if (status === 'lost') return "This computer's sharing keys will not open any more."
   return status === 'locked'
-    ? "This computer's sharing keys could not be read just now. They are kept, and read " +
-        'again when asked.'
+    ? "This computer's sharing keys could not be read just now. They are kept. If this " +
+        'goes on, close Kinvue and open it again.'
     : "This computer's sharing keys will not open here. They are kept as they are, and " +
         'sharing cannot be set up over them.'
 }
@@ -348,14 +353,15 @@ const NOT_PUT_BACK =
 function viewersWords(status: ViewersStatus): string {
   return status === 'locked'
     ? 'The list of who has access could not be read just now, so this computer cannot tell ' +
-        'who has access. It is read again when asked.'
+        'who has access. It is kept. If this goes on, close Kinvue and open it again.'
     : 'The list of who has access will not open here, so this computer cannot tell who has ' +
         'access. It is kept as it is.'
 }
 
 function addressWords(status: RelayAddressStatus): string {
   return status === 'locked'
-    ? "The relay's address could not be read just now. It is kept, and read again when asked."
+    ? "The relay's address could not be read just now. It is kept. If this goes on, close " +
+        'Kinvue and open it again.'
     : "The relay's address will not open here. It is kept as it is, and not replaced."
 }
 

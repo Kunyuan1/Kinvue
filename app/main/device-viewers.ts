@@ -642,11 +642,11 @@ export function createViewerStore(
     // Whether a key is held is asked after whether the store is reachable (review of #289):
     // one out of reach at start holds none for now, and its file is locked, not unreadable.
     if (!cipher.keyed(file.sealed)) return 'unreadable'
-    if (!cipher.available()) return 'locked'
+    if (!(await cipher.available())) return 'locked'
     if (!cipher.holdsKey) return 'unreadable'
     let opened: string
     try {
-      opened = cipher.open(file.sealed)
+      opened = await cipher.open(file.sealed)
     } catch {
       // On macOS a dismissed Keychain prompt fails like a key that is not ours: read as
       // locked there, and asked again, since nothing here replaces it.
@@ -680,10 +680,10 @@ export function createViewerStore(
   /** `after` sealed and written whole, then held: on any failure, nothing held changes. */
   const write = async (after: Kept): Promise<void> => {
     // Asked before sealing, so a key store out of reach is said in words.
-    if (!cipher.available()) throw new Error(NOT_SEALED)
+    if (!(await cipher.available())) throw new Error(NOT_SEALED)
     let sealed: string
     try {
-      sealed = cipher.seal(JSON.stringify(after))
+      sealed = await cipher.seal(JSON.stringify(after))
     } catch {
       throw new Error(NOT_SEALED)
     }

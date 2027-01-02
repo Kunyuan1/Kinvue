@@ -69,7 +69,10 @@ const NOT_YET = "The operating system's key is not saved yet, so the relay's add
 function refusal(status: Exclude<RelayAddressStatus, 'none' | 'ready'>): string {
   switch (status) {
     case 'locked':
-      return "The relay's address could not be read just now. It is kept, and read again when asked."
+      return (
+        "The relay's address could not be read just now. It is kept. If this goes on, close " +
+        'Kinvue and open it again.'
+      )
     case 'unread':
     case 'unreadable':
       return "The relay's address will not open here. It is kept as it is, and not replaced."
@@ -112,11 +115,11 @@ export function createRelayAddressStore(path: string, cipher: TrustCipher): Rela
     // As the list of viewers reads (KV-286, review of #289): a seal any install opens is not
     // trusted, and whether a key is held is asked once the store is reachable.
     if (!cipher.keyed(file.sealed)) return 'unreadable'
-    if (!cipher.available()) return 'locked'
+    if (!(await cipher.available())) return 'locked'
     if (!cipher.holdsKey) return 'unreadable'
     let opened: unknown
     try {
-      opened = JSON.parse(cipher.open(file.sealed))
+      opened = JSON.parse(await cipher.open(file.sealed))
     } catch {
       return cipher.lockedLooksLikeForeign ? 'locked' : 'unreadable'
     }
@@ -156,12 +159,14 @@ export function createRelayAddressStore(path: string, cipher: TrustCipher): Rela
         await load()
         const now = status()
         if (now !== 'none' && now !== 'ready') throw new Error(refusal(now))
+        // Asked first: `holdsKey` is a guess until the key store answers (review of #384).
+        const reached = await cipher.available()
         if (!cipher.holdsKey) throw new Error(NO_KEY)
         if (!cipher.encrypts) throw new Error(NOT_YET)
-        if (!cipher.available()) throw new Error(NOT_SEALED)
+        if (!reached) throw new Error(NOT_SEALED)
         let sealed: string
         try {
-          sealed = cipher.seal(JSON.stringify({ address }))
+          sealed = await cipher.seal(JSON.stringify({ address }))
         } catch {
           throw new Error(NOT_SEALED)
         }

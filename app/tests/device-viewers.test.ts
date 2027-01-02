@@ -53,15 +53,15 @@ function cipher(
     get encrypts() {
       return s.holds && s.landed
     },
-    available: () => s.reachable,
+    available: async () => s.reachable,
     get lockedLooksLikeForeign() {
       return s.lockedLooksLikeForeign
     },
-    seal: (text) => {
-      if (s.sealRefused) throw new Error('Error while encrypting the text provided to encryptString.')
+    seal: async (text) => {
+      if (s.sealRefused) throw new Error('Error while encrypting the text provided to encryptStringAsync.')
       return Buffer.from(`${name}:${text}`).toString('base64')
     },
-    open: (sealed) => {
+    open: async (sealed) => {
       // A seal marked as Linux's `v10` opens like any other: what `keyed` is there for.
       const text = Buffer.from(sealed, 'base64').toString().replace(/^v10:/, '')
       if (!text.startsWith(`${name}:`)) throw new Error('not this key')
@@ -110,9 +110,13 @@ const approval = (changes: Partial<Approval> = {}): Approval => ({
   ...changes,
 })
 
+/** What `cipher(name)` seals `text` to, without waiting for it. */
+const sealedBy = (name: string, text: string): string =>
+  Buffer.from(`${name}:${text}`).toString('base64')
+
 /** A list file as `cipher('ours')` would seal `inside`. */
 const sealedFile = (inside: unknown, version: unknown = 1): string =>
-  JSON.stringify({ version, sealed: cipher('ours').seal(JSON.stringify(inside)) })
+  JSON.stringify({ version, sealed: sealedBy('ours', JSON.stringify(inside)) })
 
 const kept = (changes: Partial<ApprovedViewer> = {}): ApprovedViewer => ({
   shareId: '9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d',
@@ -188,7 +192,7 @@ describe('keeping a viewer', () => {
     const file = JSON.parse(text) as { version: unknown; sealed: string }
     expect(Object.keys(file).sort()).toEqual(['sealed', 'version'])
     expect(file.version).toBe(5)
-    expect(JSON.parse(cipher('ours').open(file.sealed))).toEqual({
+    expect(JSON.parse(await cipher('ours').open(file.sealed))).toEqual({
       viewers: store.list(),
       removed: [],
       disagreed: null,
@@ -606,9 +610,7 @@ describe('removing a viewer: kept as being removed until the relay has ended it 
       await store.cards.made({ key: ONE, address, replaces: null })
       await store.cards.voided(TWO, address, false)
       const before = store.cards.now()
-      const seal = vi.spyOn(os, 'seal').mockImplementation(() => {
-        throw new Error('no key store')
-      })
+      const seal = vi.spyOn(os, 'seal').mockImplementation(() => Promise.reject(new Error('no key store')))
       await expect(store.cards.making({ key: THREE, address, replaces: ONE })).rejects.toThrow()
       await expect(store.cards.voided(ONE, address, false)).rejects.toThrow()
       await expect(store.cards.voided(TWO, address, true)).rejects.toThrow()
@@ -661,9 +663,7 @@ describe('removing a viewer: kept as being removed until the relay has ended it 
       await store.load()
       await store.disagreed.note({ card: null, calledOff: false, useLost: false })
       expect(noted).toHaveBeenCalledTimes(1)
-      const seal = vi.spyOn(os, 'seal').mockImplementation(() => {
-        throw new Error('no key store')
-      })
+      const seal = vi.spyOn(os, 'seal').mockImplementation(() => Promise.reject(new Error('no key store')))
       await expect(store.disagreed.note({ card: null, calledOff: false, useLost: false })).rejects.toThrow()
       expect(noted).toHaveBeenCalledTimes(1)
       seal.mockRestore()
@@ -1058,7 +1058,7 @@ describe('a file that will not open', () => {
       sealedFile({ viewers: [{ ...kept(), ending: undefined }] }, 2),
     ],
     ['nothing sealed', JSON.stringify({ version: 1 })],
-    ['sealed by another key', JSON.stringify({ version: 1, sealed: cipher('theirs').seal('{"viewers":[]}') })],
+    ['sealed by another key', JSON.stringify({ version: 1, sealed: sealedBy('theirs', '{"viewers":[]}') })],
     [
       'sealed under a key any install opens (review of #287)',
       JSON.stringify({
@@ -1145,7 +1145,7 @@ describe('a file that will not open', () => {
 
   it('reads a seal that will not open as locked where a locked store fails that way', async () => {
     const path = await listPath()
-    await writeFile(path, JSON.stringify({ version: 1, sealed: cipher('theirs').seal('{"viewers":[]}') }))
+    await writeFile(path, JSON.stringify({ version: 1, sealed: sealedBy('theirs', '{"viewers":[]}') }))
     const store = createViewerStore(path, cipher('ours', { lockedLooksLikeForeign: true }), { isPerson })
     expect(await store.load()).toBe('locked')
   })

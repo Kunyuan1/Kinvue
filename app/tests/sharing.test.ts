@@ -44,10 +44,10 @@ function cipher(state: { holds?: boolean; landed?: boolean; reachable?: boolean;
     get encrypts() {
       return s.holds && s.landed
     },
-    available: () => s.reachable,
+    available: async () => s.reachable,
     lockedLooksLikeForeign: false,
-    seal: (text) => Buffer.from(`v11:${s.key}${text}`).toString('base64'),
-    open: (sealed) => {
+    seal: async (text) => Buffer.from(`v11:${s.key}${text}`).toString('base64'),
+    open: async (sealed) => {
       const text = Buffer.from(sealed, 'base64').toString().replace(/^v11:/, '')
       if (!text.startsWith(s.key)) throw new Error('not this key')
       return text.slice(s.key.length)
@@ -1138,7 +1138,7 @@ describe('setting up', () => {
     expect(t.address.address()).toBe(RELAY)
     const file = JSON.parse(await readFile(t.paths.relay, 'utf8')) as { sealed: string }
     expect(await readFile(t.paths.relay, 'utf8')).not.toContain('relay.example')
-    expect(t.os.open(file.sealed)).toBe(JSON.stringify({ address: RELAY }))
+    expect(await t.os.open(file.sealed)).toBe(JSON.stringify({ address: RELAY }))
   })
 
   it('makes no keys for an address that is not one, and says why', async () => {
@@ -1163,7 +1163,7 @@ describe('setting up', () => {
     // As a build with another rule for an address would have kept it, read by a fresh start.
     await writeFile(
       t.paths.relay,
-      JSON.stringify({ version: 1, sealed: t.os.seal(JSON.stringify({ address: 'http://relay.example' })) }),
+      JSON.stringify({ version: 1, sealed: await t.os.seal(JSON.stringify({ address: 'http://relay.example' })) }),
     )
     const u = await setUp({ os: t.os })
     await writeFile(u.paths.keys, await readFile(t.paths.keys, 'utf8'))
@@ -1180,7 +1180,7 @@ describe('setting up', () => {
     await t.viewers.add({ personId: PERSON, viewer: phone(2), name: 'Ben', painNote: false }, YES)
     await writeFile(
       t.paths.relay,
-      JSON.stringify({ version: 1, sealed: t.os.seal(JSON.stringify({ address: 'http://relay.example' })) }),
+      JSON.stringify({ version: 1, sealed: await t.os.seal(JSON.stringify({ address: 'http://relay.example' })) }),
     )
     const u = await setUp({ os: t.os })
     for (const file of ['keys', 'viewers', 'relay'] as const) {
@@ -1782,7 +1782,7 @@ describe('removing a viewer (KV-300, #45)', () => {
       const t = await withAna()
       await writeFile(
         t.paths.relay,
-        JSON.stringify({ version: 1, sealed: t.os.seal(JSON.stringify({ address: 'http://relay.example' })) }),
+        JSON.stringify({ version: 1, sealed: await t.os.seal(JSON.stringify({ address: 'http://relay.example' })) }),
       )
       const u = await setUp({ os: t.os })
       for (const file of ['keys', 'viewers', 'relay'] as const) {
