@@ -46,7 +46,7 @@ It should be enough to understand how the system fits together and where to make
 | **caregiver/** | TypeScript and React 19 for a phone's webview, with no Node: libsodium and WebCrypto — what receives, checks and keeps the check-ins sent to a caregiver (KV-315), and its screens for pairing, the latest check-ins (KV-318), and history and trends (KV-321). Its Android app is Capacitor 9 and Java, with one plugin of ours and no other added (KV-327) |
 | **Vitals** | [Presage SmartSpectra](https://smartspectra.presagetech.com/) `@smartspectra/node-sdk` v3 — camera-based pulse, breathing and HRV |
 | **Data** | A single JSON file under Electron's `userData`. No server and no database of ours; the SDK itself calls out during a capture (KV-65) |
-| **Build** | electron-vite 5 on Vite 7 · TypeScript 5.9 · Vitest · ESLint 10 |
+| **Build** | electron-vite 6 on Vite 8 · TypeScript 5.9 · Vitest · ESLint 10 |
 
 **Why Electron and not a web app.** The SmartSpectra SDK ships no browser build — the
 supported targets are Android, iOS, C++ and Node/Electron. The SDK binds a
@@ -159,7 +159,7 @@ draw (KV-318). Every check is run once, from the root, over all of them.
 ```
 package.json             the workspace root: which workspaces there are, and the checks
 tsconfig.base.json       compiler options every workspace's tsconfig extends
-vitest.config.ts         one test run, a project per workspace
+vitest.config.mts        one test run, a project per workspace
 
 app/                     the desktop app (its package is still named `kinvue`, because
                          Electron names the history's folder after it)
@@ -1456,9 +1456,10 @@ a push to it (KV-54).
   writes the pin exactly in `app/package.json` and as a caret (`^45.2.3`) in the
   lockfile's copy of that manifest; the test takes that, since the copy pins nothing, and
   the next `npm install` on `main` writes it back to the pin — expect that one line in
-  whichever PR runs it. And esbuild is held to the range electron-vite takes
-  (`dependabot.yml`'s `ignore`), because the relay bundles with the tree's one copy; the
-  rule is raised or removed when electron-vite moves, and a test fails to say so.
+  whichever PR runs it. And esbuild is held to the range Vite names
+  (`dependabot.yml`'s `ignore`): past it, npm installs the relay and the caregiver's client
+  a copy each (KV-387). The rule is raised or removed when Vite moves, and a test fails to
+  say so.
 
 ---
 

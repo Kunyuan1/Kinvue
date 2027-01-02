@@ -637,7 +637,21 @@ that still lets the UI be written as a web app.
 
 `externalizeDepsPlugin()` in `app/electron.vite.config.ts` keeps `@smartspectra/node-sdk`
 out of the bundle. Bundling it breaks the native runtime lookup at require time. That line
-is load-bearing.
+is load-bearing. `app/tests/bundle.test.ts` builds the main process and the preload and holds
+what each leaves to be loaded, since a new bundler can change that with no source edited.
+
+**Vite 8 brought one** (KV-387): Rolldown and Oxc, in place of Rollup and esbuild. Three things
+it did differently here:
+
+- **It dropped `"use strict"`** from both, so code would have run as it never does in the
+  tests: a write to a frozen object is ignored, not thrown. The configuration asks for strict
+  mode, and the same test holds it.
+- **It puts an empty object where the phone's page asks for a Node module.** One is asked for:
+  libsodium's own fallback to Node's `crypto`, for a browser with no secure random source.
+  Before, the call was left as it was, and failed there. Run with no such source, and with an
+  empty one, the library refuses to start either way; it does not fall back to a weaker one.
+  `caregiver/tests/shell.test.ts` holds that libsodium is the only one asking.
+- **It keeps comments** in the main process's file, which grew by about 145 kB for it. Left.
 
 ### What the SDK actually emits
 

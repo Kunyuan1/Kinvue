@@ -159,6 +159,15 @@ describe('exact version pins (KV-131)', () => {
     expect(yml.indexOf('\n      capacitor:\n')).toBeLessThan(yml.indexOf('\n      minor-and-patch:\n'))
     expect(yml.indexOf('\n      libsodium:\n')).toBeLessThan(yml.indexOf('\n      minor-and-patch:\n'))
   })
+
+  it("offers the majors of Vite, its React plugin and electron-vite in one PR (KV-387)", () => {
+    // Each names the majors of Vite it takes, so apart no PR of theirs could pass (#242,
+    // #381, #382). Majors only: a group that took their minors would be a PR of its own,
+    // which the limit above leaves no room for.
+    const yml = readFileSync(join(__dirname, '../.github/dependabot.yml'), 'utf8')
+    const group = /^ {6}vite-majors:\n {8}update-types: (.*)\n {8}patterns: (.*)$/m.exec(yml)
+    expect(group?.slice(1)).toEqual(['["major"]', '["vite", "@vitejs/*", "electron-vite"]'])
+  })
 })
 
 /**
