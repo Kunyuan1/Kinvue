@@ -23,7 +23,7 @@ import lock from '../package-lock.json'
 const DECIDED: Record<string, { runs: Record<string, string>; script?: string; why: string }> = {
   koffi: {
     runs: { install: 'node src/cnoke/cnoke.js -P . -D src/koffi --prebuild' },
-    script: '5b3d0525e29308f8585f160099a3c49c8df7ef58214698a92200897a80680cc7',
+    script: '5acb3243a5de4d22fb1b9eacf72eade614bbee0ea3ea7437aa209921a9c2c8c5',
     why: 'Loads its prebuilt binary, and compiles one if it cannot. The SDK loads its runtime through it, so the tests below ask for the binary, and load it.',
   },
   protobufjs: {
