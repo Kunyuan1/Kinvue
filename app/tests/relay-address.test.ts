@@ -41,15 +41,15 @@ function cipher(
     get encrypts() {
       return s.holds && s.landed
     },
-    available: () => s.reachable,
+    available: async () => s.reachable,
     get lockedLooksLikeForeign() {
       return s.lockedLooksLikeForeign
     },
-    seal: (text) => {
-      if (s.sealRefused) throw new Error('Error while encrypting the text provided to encryptString.')
+    seal: async (text) => {
+      if (s.sealRefused) throw new Error('Error while encrypting the text provided to encryptStringAsync.')
       return Buffer.from(`${s.unkeyed ? 'v10' : 'v11'}:${name}:${text}`).toString('base64')
     },
-    open: (sealed) => {
+    open: async (sealed) => {
       const text = Buffer.from(sealed, 'base64').toString().replace(/^v1[01]:/, '')
       if (!text.startsWith(`${name}:`)) throw new Error('not this key')
       return text.slice(name.length + 1)
@@ -75,6 +75,10 @@ const exists = (path: string): Promise<boolean> =>
     () => false,
   )
 
+/** What `cipher(name)` seals `text` to, without waiting for it. */
+const sealedBy = (name: string, text: string): string =>
+  Buffer.from(`v11:${name}:${text}`).toString('base64')
+
 /** A file as `cipher('ours')` would seal `inside`, marked `mark`. */
 const sealedFile = (inside: unknown, mark = 'v11', version: unknown = 1): string =>
   JSON.stringify({
@@ -97,7 +101,7 @@ describe('keeping the relay’s address', () => {
     expect(text).not.toContain('relay.example')
     const file = JSON.parse(text) as { version: number; sealed: string }
     expect(file.version).toBe(1)
-    expect(JSON.parse(cipher('ours').open(file.sealed))).toEqual({ address: RELAY })
+    expect(JSON.parse(await cipher('ours').open(file.sealed))).toEqual({ address: RELAY })
   })
 
   it('reads the same address back after a restart', async () => {
@@ -147,11 +151,11 @@ describe('an address file that will not open', () => {
   it.each([
     ['sealed under a key anyone could seal with (`v10`)', () => sealedFile({ address: RELAY }, 'v10')],
     ['sealed with no mark at all', () => JSON.stringify({ version: 1, sealed: Buffer.from(`ours:${JSON.stringify({ address: RELAY })}`).toString('base64') })],
-    ['sealed with another key', () => JSON.stringify({ version: 1, sealed: cipher('theirs').seal(JSON.stringify({ address: RELAY })) })],
+    ['sealed with another key', () => JSON.stringify({ version: 1, sealed: sealedBy('theirs', JSON.stringify({ address: RELAY })) })],
     ['not JSON', () => 'nope'],
     ['of another version', () => sealedFile({ address: RELAY }, 'v11', 2)],
     ['kept plain', () => JSON.stringify({ version: 1, address: RELAY })],
-    ['opening to something not JSON', () => JSON.stringify({ version: 1, sealed: cipher('ours').seal('nope') })],
+    ['opening to something not JSON', () => JSON.stringify({ version: 1, sealed: sealedBy('ours', 'nope') })],
     ['opening to no address', () => sealedFile({ relay: RELAY })],
     ['opening to an empty address', () => sealedFile({ address: '' })],
   ])('is unreadable %s, kept as it is, and never replaced', async (_, text) => {
@@ -188,7 +192,7 @@ describe('an address file that will not open', () => {
 
   it('reads a file that will not open as locked where a locked store can look foreign (macOS)', async () => {
     const path = await addressPath()
-    await writeFile(path, JSON.stringify({ version: 1, sealed: cipher('theirs').seal('{}') }))
+    await writeFile(path, JSON.stringify({ version: 1, sealed: sealedBy('theirs', '{}') }))
     const store = createRelayAddressStore(path, cipher('ours', { lockedLooksLikeForeign: true }))
     expect(await store.load()).toBe('locked')
   })

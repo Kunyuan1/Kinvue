@@ -26,10 +26,10 @@ import { session } from './helpers'
 function cipherFor(key: string, over: Partial<StoreCipher> = {}): StoreCipher {
   return {
     encrypts: true,
-    available: () => true,
+    available: async () => true,
     lockedLooksLikeForeign: false,
-    seal: (text) => Buffer.from(`${key}:${[...text].reverse().join('')}`).toString('base64'),
-    open: (sealed) => {
+    seal: async (text) => Buffer.from(`${key}:${[...text].reverse().join('')}`).toString('base64'),
+    open: async (sealed) => {
       const text = Buffer.from(sealed, 'base64').toString()
       if (!text.startsWith(`${key}:`)) throw new Error('wrong key')
       return [...text.slice(key.length + 1)].reverse().join('')
@@ -116,7 +116,7 @@ describe('a history that will not open is one of two things (review of #186)', (
 
   it('a key store out of reach: retryable, and never set aside', async () => {
     const { path, text } = await sealedBy('mine')
-    const store = createJsonSessionStore(path, ON, cipherFor('mine', { available: () => false }))
+    const store = createJsonSessionStore(path, ON, cipherFor('mine', { available: async () => false }))
     const listed = await store.list('test-person').catch((e: unknown) => e)
     expect(listed).toBeInstanceOf(LockedStoreError)
     expect(String(listed)).toMatch(/key store is not available just now\. It may be locked/)
@@ -330,9 +330,7 @@ describe('a sealed history is never written plain again (review of #187)', () =>
     const cannot: StoreCipher = {
       ...cipherFor('mine'),
       encrypts: false,
-      seal: () => {
-        throw new Error('no key')
-      },
+      seal: () => Promise.reject(new Error('no key')),
     }
     await expect(createJsonSessionStore(path, ON, cannot).append(noted)).rejects.toThrow('no key')
     expect(await readFile(path, 'utf8')).toBe(before)
@@ -352,6 +350,22 @@ describe('writes, one at a time (KV-175)', () => {
       store.append(session({ id: 'b', capturedAt: '2026-09-17T09:00:00.000Z' })),
     ])
     expect((await store.list('test-person')).map((r) => r.id)).toEqual(['first', 'a', 'b'])
+  })
+
+  it('keeps every check-in when the seal of an earlier one is the slower (KV-378)', async () => {
+    const path = await storePath()
+    const cipher = cipherFor('mine')
+    let wait = 40
+    const slow: StoreCipher = {
+      ...cipher,
+      seal: async (text) => {
+        await new Promise((done) => setTimeout(done, (wait -= 15)))
+        return cipher.seal(text)
+      },
+    }
+    const store = createJsonSessionStore(path, ON, slow)
+    await Promise.all(['a', 'b'].map((id) => store.append(session({ id }))))
+    expect((await store.list('test-person')).map((r) => r.id)).toEqual(['a', 'b'])
   })
 })
 

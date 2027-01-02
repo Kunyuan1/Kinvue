@@ -1,14 +1,14 @@
-import { describe, expect, it } from 'vitest'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { describe, expect, it, vi } from 'vitest'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
-  holdsAKey,
   localStateHoldsKey,
   osCipher,
   protectionOf,
-  reachable,
+  reached,
   sealedWithKey,
+  tryKey,
   type SafeStorageLike,
 } from '../main/cipher'
 import {
@@ -24,60 +24,132 @@ import { session } from '../../core/tests/helpers'
  * for `safeStorage` — the rule, not Electron, is what is under test.
  */
 
-function storage(over: Partial<SafeStorageLike> = {}): SafeStorageLike {
+function storage(over: Partial<SafeStorageLike> = {}, mark = 'v11'): SafeStorageLike {
   return {
-    isEncryptionAvailable: () => true,
     getSelectedStorageBackend: () => 'gnome_libsecret',
-    encryptString: (text) => Buffer.from(`sealed:${text}`),
-    decryptString: (bytes) => bytes.toString().replace(/^sealed:/, ''),
+    encryptStringAsync: async (text) => Buffer.from(`${mark}${text}`),
+    decryptStringAsync: async (bytes) => ({ result: bytes.toString().replace(/^v1[01]/, '') }),
     ...over,
   }
 }
 
-describe('holdsAKey', () => {
-  it('trusts isEncryptionAvailable on Windows and macOS', () => {
+/** What Electron answers once a key store has refused: nothing sealed, and nothing opened. */
+const refused = (over: Partial<SafeStorageLike> = {}): SafeStorageLike =>
+  storage({
+    encryptStringAsync: () => Promise.reject(new Error('Error while encrypting')),
+    decryptStringAsync: () => Promise.reject(new Error('temporarily unavailable')),
+    ...over,
+  })
+
+/** Linux with no key from a keyring: every seal is under the key any install holds. */
+const fixed = (backend: string, over: Partial<SafeStorageLike> = {}): SafeStorageLike =>
+  storage({ getSelectedStorageBackend: () => backend, ...over }, 'v10')
+
+/** `getSelectedStorageBackend` is there on Linux alone: asked anywhere else, it throws. */
+const elsewhere = (s: SafeStorageLike): SafeStorageLike => ({
+  ...s,
+  getSelectedStorageBackend: () => {
+    throw new TypeError('safeStorage.getSelectedStorageBackend is not a function')
+  },
+})
+
+const ON_DISK = async (): Promise<boolean> => true
+
+describe('tryKey: whose key the key store seals with (KV-378)', () => {
+  it('is this account’s own wherever a seal is made, on Windows and macOS', async () => {
     for (const platform of ['win32', 'darwin'] as const) {
-      expect(holdsAKey(storage(), platform)).toBe(true)
-      expect(holdsAKey(storage({ isEncryptionAvailable: () => false }), platform)).toBe(false)
+      expect(await tryKey(elsewhere(storage({}, 'v10')), platform)).toBe('own')
+      expect(await tryKey(elsewhere(refused()), platform)).toBe('none')
     }
   })
 
-  it('on Linux counts a real keyring, and never basic_text, though it says available', () => {
-    expect(holdsAKey(storage(), 'linux')).toBe(true)
-    expect(holdsAKey(storage({ getSelectedStorageBackend: () => 'kwallet6' }), 'linux')).toBe(true)
-    const basic = storage({ getSelectedStorageBackend: () => 'basic_text' })
-    expect(basic.isEncryptionAvailable()).toBe(true)
-    expect(holdsAKey(basic, 'linux')).toBe(false)
-  })
-
-  it('does not count a backend asked about before the app was ready', () => {
-    expect(holdsAKey(storage({ getSelectedStorageBackend: () => 'unknown' }), 'linux')).toBe(false)
+  it('on Linux is told by what the seal is marked with, whatever backend is selected', async () => {
+    expect(await tryKey(storage(), 'linux')).toBe('own')
+    expect(await tryKey(storage({ getSelectedStorageBackend: () => 'basic_text' }), 'linux')).toBe('own')
+    expect(await tryKey(fixed('basic_text'), 'linux')).toBe('fixed')
+    // A keyring selected, and locked: Chromium seals all the same, with the fixed key.
+    expect(await tryKey(fixed('gnome_libsecret'), 'linux')).toBe('fixed')
+    expect(await tryKey(refused(), 'linux')).toBe('none')
   })
 })
 
 describe('osCipher', () => {
-  it('seals as base64 and opens what it sealed', () => {
-    const cipher = osCipher(storage(), 'win32', async () => true)
-    const sealed = cipher.seal('a history')
-    expect(Buffer.from(sealed, 'base64').toString()).toBe('sealed:a history')
-    expect(cipher.open(sealed)).toBe('a history')
+  it('seals as base64 and opens what it sealed', async () => {
+    const cipher = osCipher(storage({}, 'v10'), 'win32', ON_DISK)
+    const sealed = await cipher.seal('a history')
+    expect(Buffer.from(sealed, 'base64').toString()).toBe('v10a history')
+    expect(await cipher.open(sealed)).toBe('a history')
   })
 
-  it('decides whether it encrypts once, and asks whether the key is there each time', async () => {
-    let up = true
-    const available = storage({ isEncryptionAvailable: () => up })
-    const cipher = osCipher(available, 'darwin', async () => true)
+  it('asks the key store nothing when made, so no prompt comes before a window', async () => {
+    const encryptStringAsync = vi.fn(storage().encryptStringAsync)
+    for (const platform of ['win32', 'darwin', 'linux'] as const) {
+      const cipher = osCipher(storage({ encryptStringAsync }), platform, ON_DISK)
+      expect([cipher.holdsKey, cipher.encrypts]).toEqual([true, false])
+    }
+    for (const backend of ['basic_text', 'unknown']) {
+      expect(osCipher(fixed(backend, { encryptStringAsync }), 'linux', ON_DISK).holdsKey).toBe(false)
+    }
+    expect(encryptStringAsync).not.toHaveBeenCalled()
+  })
+
+  it('asks once for everyone waiting, and never again once it holds the key', async () => {
+    const encryptStringAsync = vi.fn(storage().encryptStringAsync)
+    const cipher = osCipher(storage({ encryptStringAsync }), 'darwin', ON_DISK)
+    expect(await Promise.all([cipher.available(), cipher.available(), cipher.keyLanded()])).toEqual([
+      true,
+      true,
+      true,
+    ])
+    await cipher.available()
+    expect(encryptStringAsync).toHaveBeenCalledTimes(1)
+  })
+
+  it('holds no key once refused one, and takes one given later', async () => {
+    let up = false
+    const s = storage({
+      encryptStringAsync: async (text) => {
+        if (!up) throw new Error('Error while encrypting')
+        return Buffer.from(`v10${text}`)
+      },
+    })
+    const cipher = osCipher(elsewhere(s), 'darwin', ON_DISK)
+    expect(await cipher.available()).toBe(false)
+    expect(await cipher.keyLanded()).toBe(false)
+    expect([cipher.holdsKey, cipher.encrypts]).toEqual([false, false])
+    up = true
     expect(await cipher.keyLanded()).toBe(true)
-    up = false
-    expect(cipher.holdsKey).toBe(true)
-    expect(cipher.encrypts).toBe(true)
-    expect(cipher.available()).toBe(false)
+    expect([cipher.holdsKey, cipher.encrypts, await cipher.available()]).toEqual([true, true, true])
   })
 
   it('says only macOS can mistake a locked key store for a foreign key', () => {
-    expect(osCipher(storage(), 'darwin', async () => true).lockedLooksLikeForeign).toBe(true)
-    expect(osCipher(storage(), 'win32', async () => true).lockedLooksLikeForeign).toBe(false)
-    expect(osCipher(storage(), 'linux', async () => true).lockedLooksLikeForeign).toBe(false)
+    expect(osCipher(storage(), 'darwin', ON_DISK).lockedLooksLikeForeign).toBe(true)
+    expect(osCipher(storage(), 'win32', ON_DISK).lockedLooksLikeForeign).toBe(false)
+    expect(osCipher(storage(), 'linux', ON_DISK).lockedLooksLikeForeign).toBe(false)
+  })
+})
+
+describe('a history meeting a key store that refused (KV-378)', () => {
+  // A Keychain prompt dismissed, or a keyring locked: the two ways it is said.
+  it.each([
+    ['macOS, its prompt dismissed', 'darwin', elsewhere(refused())],
+    ['Linux, its keyring locked', 'linux', fixed('gnome_libsecret', { decryptStringAsync: refused().decryptStringAsync })],
+  ] as const)('is locked on %s, never offered to be set aside, and not written over', async (_, platform, shut) => {
+    const dir = mkdtempSync(join(tmpdir(), 'kinvue-refused-'))
+    try {
+      const path = join(dir, 'sessions.json')
+      const open = osCipher(storage(), platform, ON_DISK)
+      await open.keyLanded()
+      await createJsonSessionStore(path, undefined, open).append(session({ id: 'a' }))
+      const before = readFileSync(path, 'utf8')
+      const store = createJsonSessionStore(path, undefined, osCipher(shut, platform, ON_DISK))
+      expect(classifyDashboardError(await store.list('test-person').catch((e: unknown) => e))).toBe('store-locked')
+      await expect(store.startNewHistory()).rejects.toBeInstanceOf(LockedStoreError)
+      await expect(store.append(session({ id: 'b' }))).rejects.toBeInstanceOf(LockedStoreError)
+      expect(readFileSync(path, 'utf8')).toBe(before)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 })
 
@@ -98,9 +170,9 @@ describe('sealedWithKey: a seal only this account could make (review of #287)', 
   })
 
   it('is what osCipher answers, on its own platform', () => {
-    expect(osCipher(storage(), 'linux', async () => true).keyed(marked('v10'))).toBe(false)
-    expect(osCipher(storage(), 'linux', async () => true).keyed(marked('v11'))).toBe(true)
-    expect(osCipher(storage(), 'win32', async () => true).keyed(marked('v10'))).toBe(true)
+    expect(osCipher(storage(), 'linux', ON_DISK).keyed(marked('v10'))).toBe(false)
+    expect(osCipher(storage(), 'linux', ON_DISK).keyed(marked('v11'))).toBe(true)
+    expect(osCipher(storage(), 'win32', ON_DISK).keyed(marked('v10'))).toBe(true)
   })
 })
 
@@ -127,23 +199,26 @@ describe('the key on disk before anything is sealed (KV-175)', () => {
     expect(asked).toBe(after)
   })
 
-  it('never encrypts where there is no key store, whatever is on disk', async () => {
-    const basic = storage({ getSelectedStorageBackend: () => 'basic_text' })
-    const cipher = osCipher(basic, 'linux', async () => true)
-    expect(await cipher.keyLanded()).toBe(false)
-    expect(cipher.holdsKey).toBe(false)
-    expect(cipher.encrypts).toBe(false)
+  it('never encrypts with a key any install holds, whatever backend is selected or is on disk', async () => {
+    for (const backend of ['basic_text', 'gnome_libsecret']) {
+      const cipher = osCipher(fixed(backend), 'linux', ON_DISK)
+      expect(await cipher.keyLanded()).toBe(false)
+      expect(cipher.holdsKey).toBe(false)
+      expect(cipher.encrypts).toBe(false)
+    }
   })
 })
 
 describe('a sealed history meeting basic_text on Linux (review of #187)', () => {
-  it('is reachable, so it is never "locked", while it still never seals', () => {
-    const basic = storage({ getSelectedStorageBackend: () => 'basic_text' })
-    expect(reachable(basic, 'linux')).toBe(true)
-    expect(reachable(storage({ getSelectedStorageBackend: () => 'unknown' }), 'linux')).toBe(false)
-    expect(reachable(storage({ isEncryptionAvailable: () => false }), 'win32')).toBe(false)
-    const cipher = osCipher(basic, 'linux', async () => true)
-    expect(cipher.available()).toBe(true)
+  it('is reached, so it is never "locked", while it still never seals', async () => {
+    const on = (backend: string) => () => backend
+    expect(reached('fixed', 'linux', on('basic_text'))).toBe(true)
+    expect(reached('fixed', 'linux', on('unknown'))).toBe(false)
+    expect(reached('fixed', 'linux', on('kwallet6'))).toBe(false)
+    expect(reached('none', 'linux', on('basic_text'))).toBe(false)
+    expect(reached('none', 'win32', on('basic_text'))).toBe(false)
+    const cipher = osCipher(fixed('basic_text'), 'linux', ON_DISK)
+    expect(await cipher.available()).toBe(true)
     expect(cipher.holdsKey).toBe(false)
   })
 
@@ -153,18 +228,15 @@ describe('a sealed history meeting basic_text on Linux (review of #187)', () => 
     const dir = mkdtempSync(join(tmpdir(), 'kinvue-basic-'))
     try {
       const path = join(dir, 'sessions.json')
-      const keyring = osCipher(storage(), 'linux', async () => true)
+      const keyring = osCipher(storage(), 'linux', ON_DISK)
       expect(await keyring.keyLanded()).toBe(true)
       await createJsonSessionStore(path, undefined, keyring).append(session({ id: 'a' }))
       const basic = osCipher(
-        storage({
-          getSelectedStorageBackend: () => 'basic_text',
-          decryptString: () => {
-            throw new Error('not this key')
-          },
+        fixed('basic_text', {
+          decryptStringAsync: () => Promise.reject(new Error('not this key')),
         }),
         'linux',
-        async () => true,
+        ON_DISK,
       )
       const store = createJsonSessionStore(path, undefined, basic)
       const listed = await store.list('test-person').catch((e: unknown) => e)

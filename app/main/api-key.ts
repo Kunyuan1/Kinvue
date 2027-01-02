@@ -107,7 +107,7 @@ export function createApiKeyStore(path: string, cipher: KeyCipher): ApiKeyStore 
   }
 
   const seal = async (value: string): Promise<void> => {
-    await write({ version: FILE_VERSION, sealed: cipher.seal(value) })
+    await write({ version: FILE_VERSION, sealed: await cipher.seal(value) })
     sealedOnDisk = true
     status = 'saved'
   }
@@ -140,12 +140,12 @@ export function createApiKeyStore(path: string, cipher: KeyCipher): ApiKeyStore 
       }
       if (typeof file.sealed === 'string') {
         sealedOnDisk = true
-        if (!cipher.available()) {
+        if (!(await cipher.available())) {
           status = 'locked'
           return
         }
         try {
-          const opened = checkKey(cipher.open(file.sealed))
+          const opened = checkKey(await cipher.open(file.sealed))
           if (opened === null) throw new Error('not a key')
           key = opened
           status = 'saved'

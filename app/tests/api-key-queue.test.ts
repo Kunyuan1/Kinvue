@@ -55,10 +55,10 @@ const cipher = (state: { landed: boolean }): KeyCipher => ({
   get encrypts() {
     return state.landed
   },
-  available: () => true,
+  available: async () => true,
   lockedLooksLikeForeign: false,
-  seal: (text) => Buffer.from(`k:${text}`).toString('base64'),
-  open: (sealed) => Buffer.from(sealed, 'base64').toString().slice(2),
+  seal: async (text) => Buffer.from(`k:${text}`).toString('base64'),
+  open: async (sealed) => Buffer.from(sealed, 'base64').toString().slice(2),
 })
 
 const dirs: string[] = []

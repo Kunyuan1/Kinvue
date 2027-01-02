@@ -147,9 +147,9 @@ describe('the date kept', () => {
       holdsKey: now.holds,
       encrypts: now.holds && now.landed,
       lockedLooksLikeForeign: false,
-      available: () => now.reachable,
-      seal: (text) => Buffer.from(`${now.mark}:${text}`).toString('base64'),
-      open: (sealed) => Buffer.from(sealed, 'base64').toString().replace(/^v1[01]:/, ''),
+      available: async () => now.reachable,
+      seal: async (text) => Buffer.from(`${now.mark}:${text}`).toString('base64'),
+      open: async (sealed) => Buffer.from(sealed, 'base64').toString().replace(/^v1[01]:/, ''),
       keyed: (sealed) => Buffer.from(sealed, 'base64').toString().startsWith('v11:'),
       ...more,
     }
@@ -223,7 +223,7 @@ describe('the date kept', () => {
     await createAccessShownStore(path, cipher()).mark(SAM, new Date(NOW), BOTH, ago(0))
     const before = await readFile(path, 'utf8')
     let shut = true
-    const open = (sealed: string): string => {
+    const open = async (sealed: string): Promise<string> => {
       if (shut) throw new Error('dismissed')
       return cipher().open(sealed)
     }

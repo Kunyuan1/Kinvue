@@ -63,15 +63,15 @@ function cipher(
     get encrypts() {
       return s.holds && s.landed
     },
-    available: () => s.reachable,
+    available: async () => s.reachable,
     get lockedLooksLikeForeign() {
       return s.lockedLooksLikeForeign
     },
-    seal: (text) => {
-      if (s.sealRefused) throw new Error('Error while encrypting the text provided to encryptString.')
+    seal: async (text) => {
+      if (s.sealRefused) throw new Error('Error while encrypting the text provided to encryptStringAsync.')
       return Buffer.from(`${s.unkeyed ? 'v10' : 'v11'}:${name}:${text}`).toString('base64')
     },
-    open: (sealed) => {
+    open: async (sealed) => {
       // Any seal opens whatever its mark, or none, as Linux's `v10` does: what `keyed` is
       // there for.
       const text = Buffer.from(sealed, 'base64').toString().replace(/^v1[01]:/, '')
@@ -103,9 +103,13 @@ const exists = (path: string): Promise<boolean> =>
 
 const b64 = (bytes: Uint8Array): string => Buffer.from(bytes).toString('base64url')
 
+/** What `cipher(name)` seals `text` to, without waiting for it. */
+const sealedBy = (name: string, text: string): string =>
+  Buffer.from(`v11:${name}:${text}`).toString('base64')
+
 /** A keys file as `cipher('ours')` would seal `inside`. */
 const sealedFile = (inside: string, version: unknown = 1): string =>
-  JSON.stringify({ version, sealed: cipher('ours').seal(inside) })
+  JSON.stringify({ version, sealed: sealedBy('ours', inside) })
 
 const SEED = b64(new Uint8Array(32).fill(1))
 const SECRET = b64(new Uint8Array(32).fill(2))
@@ -141,7 +145,7 @@ describe('making the device’s keys', () => {
     const file = JSON.parse(text) as { version: unknown; sealed: string }
     expect(Object.keys(file).sort()).toEqual(['sealed', 'version'])
     expect(file.version).toBe(1)
-    expect(JSON.parse(cipher('ours').open(file.sealed))).toEqual({
+    expect(JSON.parse(await cipher('ours').open(file.sealed))).toEqual({
       signSeed: b64(made.signSeed),
       receiveSecret: b64(made.receiveSecret),
     })
@@ -482,7 +486,9 @@ describe('a keys file that will not open', () => {
     const keys = createDeviceKeyStore(path, os)
     expect(await keys.load()).toBe('lost')
     os.s.reachable = false
-    expect(keys.status()).toBe('unreadable')
+    expect(await keys.load()).toBe('unreadable')
+    os.s.reachable = true
+    expect(await keys.load()).toBe('lost')
   })
 
   it('keeps keys that open, held as they were, when asked to set them aside (KV-357)', async () => {
@@ -581,7 +587,7 @@ describe('a keys file that will not open', () => {
   })
 
   it.each([
-    ['sealed with another key', () => JSON.stringify({ version: 1, sealed: cipher('theirs').seal('{}') })],
+    ['sealed with another key', () => JSON.stringify({ version: 1, sealed: sealedBy('theirs', '{}') })],
     // Secrets that would be ready under `v11`: the seal alone is what is refused.
     [
       'sealed under a key anyone could seal with (Linux’s `v10`, KV-288)',

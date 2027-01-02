@@ -400,11 +400,11 @@ export function createOutboxStore(path: string, cipher: TrustCipher): OutboxStor
     if (version !== 1 && version !== 2 && version !== FILE_VERSION) return 'unreadable'
     // In the list's order, for the list's reasons (`device-viewers.ts`).
     if (!cipher.keyed(file.sealed)) return 'unreadable'
-    if (!cipher.available()) return 'locked'
+    if (!(await cipher.available())) return 'locked'
     if (!cipher.holdsKey) return 'unreadable'
     let opened: string
     try {
-      opened = cipher.open(file.sealed)
+      opened = await cipher.open(file.sealed)
     } catch {
       return cipher.lockedLooksLikeForeign ? 'locked' : 'unreadable'
     }
@@ -434,10 +434,10 @@ export function createOutboxStore(path: string, cipher: TrustCipher): OutboxStor
 
   /** `after` sealed and written whole, then held: on any failure, nothing held changes. */
   const write = async (after: Stream[]): Promise<void> => {
-    if (!cipher.available()) throw new Error(NOT_SEALED)
+    if (!(await cipher.available())) throw new Error(NOT_SEALED)
     let sealed: string
     try {
-      sealed = cipher.seal(JSON.stringify({ streams: after }))
+      sealed = await cipher.seal(JSON.stringify({ streams: after }))
     } catch {
       throw new Error(NOT_SEALED)
     }

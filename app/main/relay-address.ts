@@ -112,11 +112,11 @@ export function createRelayAddressStore(path: string, cipher: TrustCipher): Rela
     // As the list of viewers reads (KV-286, review of #289): a seal any install opens is not
     // trusted, and whether a key is held is asked once the store is reachable.
     if (!cipher.keyed(file.sealed)) return 'unreadable'
-    if (!cipher.available()) return 'locked'
+    if (!(await cipher.available())) return 'locked'
     if (!cipher.holdsKey) return 'unreadable'
     let opened: unknown
     try {
-      opened = JSON.parse(cipher.open(file.sealed))
+      opened = JSON.parse(await cipher.open(file.sealed))
     } catch {
       return cipher.lockedLooksLikeForeign ? 'locked' : 'unreadable'
     }
@@ -158,10 +158,10 @@ export function createRelayAddressStore(path: string, cipher: TrustCipher): Rela
         if (now !== 'none' && now !== 'ready') throw new Error(refusal(now))
         if (!cipher.holdsKey) throw new Error(NO_KEY)
         if (!cipher.encrypts) throw new Error(NOT_YET)
-        if (!cipher.available()) throw new Error(NOT_SEALED)
+        if (!(await cipher.available())) throw new Error(NOT_SEALED)
         let sealed: string
         try {
-          sealed = cipher.seal(JSON.stringify({ address }))
+          sealed = await cipher.seal(JSON.stringify({ address }))
         } catch {
           throw new Error(NOT_SEALED)
         }

@@ -28,9 +28,9 @@ const cipher: TrustCipher = {
   holdsKey: true,
   encrypts: true,
   lockedLooksLikeForeign: false,
-  available: () => true,
-  seal: (text) => Buffer.from(text).toString('base64'),
-  open: (sealed) => Buffer.from(sealed, 'base64').toString(),
+  available: async () => true,
+  seal: async (text) => Buffer.from(text).toString('base64'),
+  open: async (sealed) => Buffer.from(sealed, 'base64').toString(),
   keyed: () => true,
 }
 

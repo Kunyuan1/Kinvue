@@ -26,13 +26,13 @@ function cipher(
     get encrypts() {
       return s.holds && s.landed
     },
-    available: () => s.reachable,
+    available: async () => s.reachable,
     lockedLooksLikeForeign: false,
-    seal: (text) => {
-      if (s.sealRefused) throw new Error('Error while encrypting the text provided to encryptString.')
+    seal: async (text) => {
+      if (s.sealRefused) throw new Error('Error while encrypting the text provided to encryptStringAsync.')
       return Buffer.from(`${s.unkeyed ? 'v10:' : ''}${name}:${text}`).toString('base64')
     },
-    open: (sealed) => {
+    open: async (sealed) => {
       const text = Buffer.from(sealed, 'base64').toString().replace(/^v10:/, '')
       if (!text.startsWith(`${name}:`)) throw new Error('not this key')
       return text.slice(name.length + 1)
@@ -57,9 +57,13 @@ const ANA = { shareId: '9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d', key: keyOf(2) }
 const BEN = { shareId: '1b2c3d4e-5f6a-4b7c-8d9e-0f1a2b3c4d5e', key: keyOf(4) }
 const items = (...ids: string[]) => ids.map((id) => ({ id, message: `{"kind":"check-in","id":"${id}"}` }))
 
+/** What `cipher(name)` seals `text` to, without waiting for it. */
+const sealedBy = (name: string, text: string): string =>
+  Buffer.from(`${name}:${text}`).toString('base64')
+
 /** A file as `cipher('ours')` would seal `inside`. */
 const sealedFile = (inside: unknown, version: unknown = 2): string =>
-  JSON.stringify({ version, sealed: cipher('ours').seal(JSON.stringify(inside)) })
+  JSON.stringify({ version, sealed: sealedBy('ours', JSON.stringify(inside)) })
 
 /** Each entry's link, worked out again: the chain as a viewer would check it. */
 function checkChain(stream: Stream): void {
@@ -255,8 +259,8 @@ describe('an outbox that cannot be kept or read', () => {
   it('keeps a file that will not open as it is, and writes nothing over it', async () => {
     for (const text of [
       'not json',
-      JSON.stringify({ version: 4, sealed: cipher('ours').seal('{"streams":[]}') }),
-      JSON.stringify({ version: 1, sealed: cipher('theirs').seal('{"streams":[]}') }),
+      JSON.stringify({ version: 4, sealed: sealedBy('ours', '{"streams":[]}') }),
+      JSON.stringify({ version: 1, sealed: sealedBy('theirs', '{"streams":[]}') }),
       sealedFile({ streams: 'none' }),
     ]) {
       const path = await outboxPath()
@@ -273,7 +277,7 @@ describe('an outbox that cannot be kept or read', () => {
   it('never reads a file sealed under a key any install opens, nor writes one', async () => {
     const path = await outboxPath()
     const unkeyed = cipher('ours', { unkeyed: true })
-    await writeFile(path, JSON.stringify({ version: 1, sealed: unkeyed.seal('{"streams":[]}') }))
+    await writeFile(path, JSON.stringify({ version: 1, sealed: await unkeyed.seal('{"streams":[]}') }))
     expect(await createOutboxStore(path, cipher('ours')).load()).toBe('unreadable')
     const fresh = await outboxPath()
     const store = createOutboxStore(fresh, unkeyed)
@@ -587,7 +591,7 @@ describe('following a check-in offered already with its deletion (KV-325)', () =
     expect(s.entries[1]).toEqual({ ...was.entries[1], record: null, link: was.entries[2]!.previous })
     expect(s.entries[0]).toEqual(was.entries[0])
     // Nothing of it is left in the file, opened.
-    const inside = cipher('ours').open((JSON.parse(await readFile(path, 'utf8')) as { sealed: string }).sealed)
+    const inside = await cipher('ours').open((JSON.parse(await readFile(path, 'utf8')) as { sealed: string }).sealed)
     expect(inside).not.toContain(JSON.stringify(items('b')[0]!.message).slice(1, -1))
     expect(inside).toContain(JSON.stringify(items('a')[0]!.message).slice(1, -1))
   })

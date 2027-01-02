@@ -28,10 +28,10 @@ function cipher(
     get encrypts() {
       return s.holds && s.landed
     },
-    available: () => s.reachable,
+    available: async () => s.reachable,
     lockedLooksLikeForeign: false,
-    seal: (text) => Buffer.from(`${name}:${text}`).toString('base64'),
-    open: (sealed) => {
+    seal: async (text) => Buffer.from(`${name}:${text}`).toString('base64'),
+    open: async (sealed) => {
       const text = Buffer.from(sealed, 'base64').toString()
       if (!text.startsWith(`${name}:`)) throw new Error('not this key')
       return text.slice(name.length + 1)
@@ -146,9 +146,7 @@ describe('a write that fails changes nothing (review of #195)', () => {
     const before = await readFile(path, 'utf8')
     // The next seal throws, as a refused write would.
     const realSeal = c.seal
-    c.seal = () => {
-      throw new Error('EPERM: the file is held')
-    }
+    c.seal = () => Promise.reject(new Error('EPERM: the file is held'))
     await expect(store.set('ss-live-replacement-0000')).rejects.toThrow(/EPERM/)
     expect(store.current()).toBe(KEY)
     expect(store.status()).toBe('saved')
