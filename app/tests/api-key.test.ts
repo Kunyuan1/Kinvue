@@ -311,3 +311,34 @@ describe('captureVitals takes the key as an argument (review of #195)', () => {
     expect([forgotten, given]).toHaveLength(2)
   })
 })
+
+describe('a key typed before the key store has answered (review of #384)', () => {
+  it.each([
+    ['refuses', false, 'saved-plain'],
+    ['holds a key not on disk yet', true, 'held'],
+  ] as const)('is kept by what it answers, not by the guess before: one that %s', async (_, holds, kept) => {
+    const path = await keyPath()
+    const os = cipher('ours', { landed: false })
+    // The guess is that there is a key, until asking settles it.
+    const store = createApiKeyStore(path, {
+      get holdsKey() {
+        return os.holdsKey
+      },
+      get encrypts() {
+        return os.encrypts
+      },
+      lockedLooksLikeForeign: false,
+      seal: os.seal,
+      open: os.open,
+      available: async () => {
+        os.s.holds = holds
+        return holds
+      },
+    })
+    await store.load()
+    expect(await store.set(KEY)).toBe(kept)
+    const again = createApiKeyStore(path, cipher('ours'))
+    await again.load()
+    expect(again.current()).toBe(holds ? null : KEY)
+  })
+})

@@ -394,7 +394,7 @@ describe('a keys file that will not open', () => {
     const before = await readFile(path, 'utf8')
     const keys = createDeviceKeyStore(path, cipher('ours', { reachable: false }))
     expect(await keys.load()).toBe('locked')
-    await expect(keys.create()).rejects.toThrow(/read again when asked/)
+    await expect(keys.create()).rejects.toThrow(/close Kinvue and open it again/)
     expect(keys.secrets()).toBeNull()
     expect(await readFile(path, 'utf8')).toBe(before)
   })
@@ -505,7 +505,7 @@ describe('a keys file that will not open', () => {
     const before = await readFile(path, 'utf8')
     const keys = createDeviceKeyStore(path, cipher('theirs', { lockedLooksLikeForeign: true }))
     expect(await keys.load()).toBe('locked')
-    await expect(keys.create()).rejects.toThrow(/read again when asked/)
+    await expect(keys.create()).rejects.toThrow(/close Kinvue and open it again/)
     expect(await readFile(path, 'utf8')).toBe(before)
   })
 
@@ -582,7 +582,7 @@ describe('a keys file that will not open', () => {
     await writeFile(path, written, 'utf8')
     const keys = createDeviceKeyStore(path, cipher('ours', { holds: false, reachable: false }))
     expect(await keys.load()).toBe('locked')
-    await expect(keys.create()).rejects.toThrow(/read again when asked/)
+    await expect(keys.create()).rejects.toThrow(/close Kinvue and open it again/)
     expect(await readFile(path, 'utf8')).toBe(written)
   })
 
@@ -661,5 +661,13 @@ describe('a keys file that will not open', () => {
       signSeed: new Uint8Array(32).fill(1),
       receiveSecret: new Uint8Array(32).fill(2),
     })
+  })
+})
+
+describe('before the key store has answered (review of #384)', () => {
+  it('says there is no key store once it has, not that a key is on its way', async () => {
+    const os = cipher('ours', { landed: false })
+    os.available = async () => (os.s.holds = false)
+    expect(await createDeviceKeyStore(await keysPath(), os).load()).toBe('no-key-store')
   })
 })

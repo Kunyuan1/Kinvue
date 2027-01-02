@@ -359,19 +359,38 @@ describe('@types/node follows Electron’s Node (review of #150, KV-159)', () =>
  */
 describe('the seal is built on neither what Electron removes nor what always says yes (KV-378)', () => {
   const main = join(__dirname, '../app/main')
-  const calls = (text: string): boolean =>
-    /\.(?:encryptString|decryptString|isEncryptionAvailable|isAsyncEncryptionAvailable)\(/.test(text)
+  // By name, however it is reached: called, picked out of `safeStorage`, or in brackets
+  // (review of #384). Lines that are only comment are passed over, as `cipher.ts` says why not.
+  const names = (text: string): boolean =>
+    text
+      .split('\n')
+      .filter((line) => !/^\s*(?:\/\/|\/?\*)/.test(line))
+      .some((line) =>
+        /\b(?:encryptString|decryptString|isEncryptionAvailable|isAsyncEncryptionAvailable)\b/.test(line),
+      )
 
-  it('calls none of them anywhere in the main process', () => {
+  it('names none of them anywhere in the main process', () => {
     const files = readdirSync(main, { recursive: true, encoding: 'utf8' }).filter((f) => f.endsWith('.ts'))
     expect(files).toContain('cipher.ts')
-    expect(files.filter((f) => calls(readFileSync(join(main, f), 'utf8')))).toEqual([])
+    expect(files.filter((f) => names(readFileSync(join(main, f), 'utf8')))).toEqual([])
   })
 
-  it('would see one, and takes no mention or asynchronous call for one', () => {
-    expect(calls("safeStorage.encryptString('kinvue')")).toBe(true)
-    expect(calls('await storage.isAsyncEncryptionAvailable()')).toBe(true)
-    expect(calls("storage.encryptStringAsync('kinvue')")).toBe(false)
-    expect(calls('**Not `isAsyncEncryptionAvailable()`**')).toBe(false)
+  it.each([
+    "safeStorage.encryptString('kinvue')",
+    'await storage.isAsyncEncryptionAvailable()',
+    "safeStorage['encryptString']('kinvue')",
+    'safeStorage.decryptString?.(bytes)',
+    'const { decryptString } = safeStorage',
+    'safeStorage\n  .isEncryptionAvailable\n  ()',
+  ])('would see one: %s', (text) => {
+    expect(names(text)).toBe(true)
+  })
+
+  it.each([
+    "storage.encryptStringAsync('kinvue')",
+    ' * **Not `isAsyncEncryptionAvailable()`**',
+    '  // `encryptString` is gone from 46.',
+  ])('takes no comment or asynchronous call for one: %s', (text) => {
+    expect(names(text)).toBe(false)
   })
 })

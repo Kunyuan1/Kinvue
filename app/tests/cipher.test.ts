@@ -93,7 +93,7 @@ describe('osCipher', () => {
     expect(encryptStringAsync).not.toHaveBeenCalled()
   })
 
-  it('asks once for everyone waiting, and never again once it holds the key', async () => {
+  it('asks once for everyone waiting, and never again', async () => {
     const encryptStringAsync = vi.fn(storage().encryptStringAsync)
     const cipher = osCipher(storage({ encryptStringAsync }), 'darwin', ON_DISK)
     expect(await Promise.all([cipher.available(), cipher.available(), cipher.keyLanded()])).toEqual([
@@ -105,21 +105,19 @@ describe('osCipher', () => {
     expect(encryptStringAsync).toHaveBeenCalledTimes(1)
   })
 
-  it('holds no key once refused one, and takes one given later', async () => {
-    let up = false
-    const s = storage({
-      encryptStringAsync: async (text) => {
-        if (!up) throw new Error('Error while encrypting')
-        return Buffer.from(`v10${text}`)
-      },
-    })
-    const cipher = osCipher(elsewhere(s), 'darwin', ON_DISK)
-    expect(await cipher.available()).toBe(false)
-    expect(await cipher.keyLanded()).toBe(false)
-    expect([cipher.holdsKey, cipher.encrypts]).toEqual([false, false])
-    up = true
-    expect(await cipher.keyLanded()).toBe(true)
-    expect([cipher.holdsKey, cipher.encrypts, await cipher.available()]).toEqual([true, true, true])
+  it('keeps to a refusal for the run, as Chromium does, and asks no more (review of #384)', async () => {
+    for (const [platform, s] of [
+      ['darwin', elsewhere(refused())],
+      ['linux', fixed('gnome_libsecret')],
+    ] as const) {
+      const encryptStringAsync = vi.fn(s.encryptStringAsync)
+      const cipher = osCipher({ ...s, encryptStringAsync }, platform, ON_DISK)
+      expect(await cipher.available()).toBe(false)
+      expect(await cipher.keyLanded()).toBe(false)
+      expect(await cipher.available()).toBe(false)
+      expect([cipher.holdsKey, cipher.encrypts]).toEqual([false, false])
+      expect(encryptStringAsync).toHaveBeenCalledTimes(1)
+    }
   })
 
   it('says only macOS can mistake a locked key store for a foreign key', () => {

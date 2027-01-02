@@ -183,7 +183,7 @@ describe('an address file that will not open', () => {
     const os = cipher('ours', { holds: false, reachable: false })
     const store = createRelayAddressStore(path, os)
     expect(await store.load()).toBe('locked')
-    await expect(store.set('https://other.example')).rejects.toThrow(/read again when asked/)
+    await expect(store.set('https://other.example')).rejects.toThrow(/close Kinvue and open it again/)
     os.s.holds = true
     os.s.reachable = true
     expect(await store.load()).toBe('ready')
@@ -210,5 +210,14 @@ describe('an address file that will not open', () => {
     const store = createRelayAddressStore(path, cipher('ours'))
     expect(await store.load()).toBe('ready')
     expect(store.address()).toBe('http://relay.example')
+  })
+})
+
+describe('before the key store has answered (review of #384)', () => {
+  it('refuses an address because no key is held, not as one to try again in a minute', async () => {
+    const os = cipher('ours', { landed: false })
+    os.available = async () => (os.s.holds = false)
+    const store = createRelayAddressStore(await addressPath(), os)
+    await expect(store.set('https://relay.example')).rejects.toThrow(/keeps no key/)
   })
 })

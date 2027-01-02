@@ -51,7 +51,9 @@ export async function tryKey(storage: SafeStorageLike, platform: NodeJS.Platform
  * with a key that was never the one that sealed a history, so a sealed history meeting it
  * "will not open here" — set-aside offered — rather than "locked", which would refuse the way
  * out for good. The fixed key where a keyring was selected is that keyring locked, or not
- * there just now; and `unknown`, asked before `ready`, is not an answer yet.
+ * there just now; and `unknown`, asked before `ready`, is not an answer yet. After it, the
+ * backend is known whichever methods are called: Electron 45 and 46 both select it as they
+ * start (from their source, review of #384; not run on Linux).
  */
 export function reached(trial: Trial, platform: NodeJS.Platform, backend: () => string): boolean {
   if (trial === 'fixed') return platform === 'linux' && backend() === 'basic_text'
@@ -145,8 +147,10 @@ export interface OsCipher extends TrustCipher {
  *
  * **Making one asks the key store nothing**, so no prompt comes before something needs it.
  * Chromium asks for the key once a run and keeps the answer: a key held is held until the
- * app closes, and one refused is refused until then too. So `own` is remembered, and
- * anything else is asked again, which costs nothing and waits on no change of Chromium's.
+ * app closes, and one refused is refused until then too. So this asks once as well and
+ * keeps what it heard (review of #384): a refusal is settled for the run, never half
+ * waited for. Measured on Windows, with a key in `Local State` that is not one: every
+ * seal of the run refused. On macOS and Linux it is from Chromium's source.
  */
 export function osCipher(
   storage: SafeStorageLike,
@@ -155,18 +159,13 @@ export function osCipher(
 ): OsCipher {
   const backend = (): string => storage.getSelectedStorageBackend()
   let holds = platform !== 'linux' || !['basic_text', 'unknown'].includes(backend())
-  let own = false
-  let asking: Promise<Trial> | null = null
+  let asked: Promise<Trial> | null = null
   let landed = false
-  const ask = (): Promise<Trial> => {
-    if (own) return Promise.resolve('own')
-    asking ??= tryKey(storage, platform).then((trial) => {
-      own = holds = trial === 'own'
-      asking = null
+  const ask = (): Promise<Trial> =>
+    (asked ??= tryKey(storage, platform).then((trial) => {
+      holds = trial === 'own'
       return trial
-    })
-    return asking
-  }
+    }))
   return {
     get holdsKey() {
       return holds

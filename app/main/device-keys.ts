@@ -196,8 +196,8 @@ function refusal(status: Exclude<DeviceKeysStatus, 'none' | 'ready'>): string {
       )
     case 'locked':
       return (
-        "The device's keys could not be read just now. They are kept, and read again " +
-        'when asked.'
+        "The device's keys could not be read just now. They are kept. If this " +
+        'goes on, close Kinvue and open it again.'
       )
     case 'unread':
     case 'unreadable':
@@ -306,7 +306,9 @@ export function createDeviceKeyStore(path: string, cipher: TrustCipher): DeviceK
     if (reading !== null) return reading
     if (found !== 'unread' && found !== 'locked' && found !== 'lost') return Promise.resolve(status())
     reading = (found === 'lost' ? Promise.resolve(found) : read()).then(async (what) => {
-      if (what === 'lost') answered = await cipher.available()
+      // Nothing here, too: `no-key-store` or `not-yet` is told once the key store has
+      // answered, not by the guess before it (review of #384).
+      if (what === 'lost' || what === 'nothing') answered = await cipher.available()
       found = what
       reading = null
       return status()

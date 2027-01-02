@@ -6,6 +6,7 @@ import { createAccessShownStore } from '../main/access-shown'
 import { createApiKeyStore } from '../main/api-key'
 import type { TrustCipher } from '../main/cipher'
 import { createDeviceKeyStore } from '../main/device-keys'
+import { createViewerStore } from '../main/device-viewers'
 import { createOutboxStore } from '../main/outbox'
 import { createRelayAddressStore } from '../main/relay-address'
 
@@ -77,6 +78,23 @@ describe('two saves at once, the first one slower to seal', () => {
     const store = createDeviceKeyStore(join(dir, 'device-keys.json'), slowing())
     const [a, b] = await Promise.all([store.create(), store.create()])
     expect(a).toEqual(b)
+  })
+
+  it('keep both people given access on the list of who has it (review of #384)', async () => {
+    const path = join(dir, 'viewers.json')
+    const isPerson = async (): Promise<boolean> => true
+    const store = createViewerStore(path, slowing(), { isPerson })
+    await Promise.all(
+      ['Ana', 'Ben'].map((name, i) =>
+        store.add(
+          { personId: 'pat', viewer: { key: keyOf(2 * i + 2), receiveKey: keyOf(2 * i + 3) }, name, painNote: false },
+          async () => ({ from: null }),
+        ),
+      ),
+    )
+    const again = createViewerStore(path, slowing(), { isPerson })
+    await again.load()
+    for (const s of [store, again]) expect(s.pending()?.map((v) => v.name)).toEqual(['Ana', 'Ben'])
   })
 
   it('keep when the list was shown for both people', async () => {

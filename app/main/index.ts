@@ -1058,7 +1058,14 @@ app.whenReady().then(async () => {
     // app is not waited for: it is asked once a run, and keeps to its answer.
     const over = async (): Promise<boolean> => (await settled()) || !cipher.holdsKey;
     const atOnce = await over();
-    if (!cipher.holdsKey) console.error("The key store gave no key, so nothing is encrypted.");
+    // Said of a key store that refused, not of a computer that has none, which the
+    // dashboard tells and is no fault (review of #384).
+    if (!cipher.holdsKey && !(await cipher.available())) {
+      console.error(
+        "The key store gave no key, so until Kinvue is opened again nothing more is encrypted, " +
+          "and nothing already encrypted opens.",
+      );
+    }
     if (atOnce) return;
     let tries = 0;
     const again = (): void => {

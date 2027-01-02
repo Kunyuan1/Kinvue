@@ -69,7 +69,10 @@ const NOT_YET = "The operating system's key is not saved yet, so the relay's add
 function refusal(status: Exclude<RelayAddressStatus, 'none' | 'ready'>): string {
   switch (status) {
     case 'locked':
-      return "The relay's address could not be read just now. It is kept, and read again when asked."
+      return (
+        "The relay's address could not be read just now. It is kept. If this goes on, close " +
+        'Kinvue and open it again.'
+      )
     case 'unread':
     case 'unreadable':
       return "The relay's address will not open here. It is kept as it is, and not replaced."
@@ -156,9 +159,11 @@ export function createRelayAddressStore(path: string, cipher: TrustCipher): Rela
         await load()
         const now = status()
         if (now !== 'none' && now !== 'ready') throw new Error(refusal(now))
+        // Asked first: `holdsKey` is a guess until the key store answers (review of #384).
+        const reached = await cipher.available()
         if (!cipher.holdsKey) throw new Error(NO_KEY)
         if (!cipher.encrypts) throw new Error(NOT_YET)
-        if (!(await cipher.available())) throw new Error(NOT_SEALED)
+        if (!reached) throw new Error(NOT_SEALED)
         let sealed: string
         try {
           sealed = await cipher.seal(JSON.stringify({ address }))

@@ -173,6 +173,10 @@ export function createApiKeyStore(path: string, cipher: KeyCipher): ApiKeyStore 
         if (status === 'locked') {
           throw new Error('The key store is not available, so the saved key is left as it is.')
         }
+        // `holdsKey` is a guess until the key store has been asked (KV-378). A key held in
+        // memory on that guess, and the key store then refusing, would never be written and
+        // be gone at quit (review of #384): so it is asked first.
+        await cipher.available()
         // The key in use changes only once it is kept (review of #195): a write
         // refused — a backup agent holding the file — leaves the old key in use
         // and on disk, matching the screen's "nothing has been changed".

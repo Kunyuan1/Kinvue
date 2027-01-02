@@ -4941,9 +4941,16 @@ export (T16) is the same history outside even that boundary.
   - **On Linux a locked keyring does not stop a seal.** Chromium falls back to the fixed
     key, and says so only in the seal's mark. Where a keyring is selected, that is read as
     locked, and nothing is sealed; where the backend is `basic_text`, as no key store.
-  - **The key is asked for once a run.** Chromium keeps the first answer, so a key held is
-    held until the app closes, and a store locked at the first asking stays locked until
-    then, unlocked or not. The words for it say to close Kinvue and open it again.
+  - **The key is asked for once a run, by Chromium and so by `osCipher`** (review of #384).
+    Chromium keeps the first answer, so a key held is held until the app closes, and a store
+    locked at the first asking stays locked until then, unlocked or not. Measured on Windows
+    with a damaged key in `Local State`: every seal of the run refused. So the sealing loop
+    stops at a refusal, and the words for it, sharing's included, say to close Kinvue and
+    open it again.
+  - **Nothing is decided on the guess before the answer** (review of #384). `holdsKey` is
+    only what the platform suggests until the key store has been asked. A household key typed
+    while a Keychain prompt was open would have been held in memory for a seal that never
+    came, and lost at quit; so keeping it, and setting up sharing, wait for the answer.
   - `decryptStringAsync` also says when text would be better sealed again under another key.
     It is not acted on: with one key on Windows and macOS it is never said, and on Linux it
     marks a seal under the fixed key, which the history's next write replaces and the files
@@ -4952,6 +4959,8 @@ export (T16) is the same history outside even that boundary.
     so a slower seal is never overtaken by the save after it.
 
   The Linux and macOS parts are from Chromium's and Electron's source, not measured here.
+  That includes the backend: Electron 45 and 46 select it as they start, so it is known after
+  `ready` though nothing calls a synchronous method.
 - **"Encrypted" is said of the file, not of the key** (review of #187). The line on the
   dashboard is a statement about `sessions.json`, so it is read from what is on disk —
   sealed, plain, or nothing yet — never from whether the key is ready: the key can be
