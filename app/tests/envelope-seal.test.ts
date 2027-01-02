@@ -34,6 +34,31 @@ function open(sealed: string, keys: VectorKeys): Uint8Array | null {
   }
 }
 
+/**
+ * How often `bytes` stands in libsodium's own memory, which it copies every key and text through.
+ * Not in its types, and named here alone.
+ */
+const inMemory = (bytes: Uint8Array): number => {
+  const { HEAPU8 } = (sodium as unknown as { libsodium: { HEAPU8: Uint8Array } }).libsodium
+  const memory = Buffer.from(HEAPU8.buffer, HEAPU8.byteOffset, HEAPU8.length)
+  let found = 0
+  for (let at = memory.indexOf(bytes); at !== -1; at = memory.indexOf(bytes, at + 1)) found++
+  return found
+}
+
+/** Puts `bytes` there, as a call does before it wipes them: shows that `inMemory` can find some. */
+const leave = (bytes: Uint8Array): (() => void) => {
+  const lib = (sodium as unknown as {
+    libsodium: { HEAPU8: Uint8Array; _malloc(size: number): number; _free(at: number): void }
+  }).libsodium
+  const at = lib._malloc(bytes.length)
+  lib.HEAPU8.set(bytes, at)
+  return () => {
+    lib.HEAPU8.fill(0, at, at + bytes.length)
+    lib._free(at)
+  }
+}
+
 beforeAll(async () => {
   await sodium.ready
 })
@@ -146,5 +171,26 @@ describe('sealing an envelope (KV-231)', () => {
     await expect(
       sealEnvelope(secretsOf(DEVICE), viewer, { ...fits, record: fits.record + 'x' }),
     ).rejects.toThrow(/too long/)
+  })
+})
+
+describe('what is left in libsodium’s memory (KV-391)', () => {
+  it('is no key and no check-in, once the device has signed and sealed', async () => {
+    const { signSeed, receiveSecret } = secretsOf(DEVICE)
+    const { privateKey } = sodium.crypto_sign_seed_keypair(signSeed)
+    const marker = Buffer.from('left here by this test, to be found')
+    const clear = leave(marker)
+    expect(inMemory(marker)).toBe(1)
+    clear()
+
+    await publicKeys(secretsOf(DEVICE))
+    await sealEnvelope(secretsOf(DEVICE), viewer, entryOf(ENVELOPES[0]))
+    await signEnding(secretsOf(DEVICE), VIEWER.key)
+    expect({
+      signSeed: inMemory(signSeed),
+      receiveSecret: inMemory(receiveSecret),
+      privateKey: inMemory(privateKey),
+      record: inMemory(Buffer.from(ENVELOPES[0].record, 'utf8')),
+    }).toEqual({ signSeed: 0, receiveSecret: 0, privateKey: 0, record: 0 })
   })
 })
