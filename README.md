@@ -37,7 +37,7 @@ It should be enough to understand how the system fits together and where to make
 
 | Layer | Stack |
 |---|---|
-| **app/main** | Electron 44 (Node 24) · owns the camera, the API key and the session file |
+| **app/main** | Electron 45 (Node 24) · owns the camera, the API key and the session file |
 | **app/preload** | `contextBridge` · a named-call IPC surface, no generic passthrough |
 | **app/renderer** | React 19 · Tailwind CSS v4 · TypeScript — the caregiver dashboard |
 | **core/** | Framework-free TypeScript: baseline, rules, scoring, session types, demo seed, the share set, the sync protocol |
@@ -1404,7 +1404,8 @@ a push to it (KV-54).
     store. Check that the window appears on its own and already drawn; that the SDK's
     native runtime loaded (the main bundle loads it at startup, so the window appearing
     is the proof); that *Seed demo history* renders; and that *Take a reading* reaches
-    **"This app is not set up yet"**. Put both versions, old and new, in the PR.
+    **"Before the first reading"**, which asks for the key. Put both versions, old and new,
+    in the PR.
   - **Either changed, or a minor or major release**: all of that, **plus a real capture**
     with a key. A launch proves the SDK loads; only a capture calls into it and carries
     frames through to the preview the renderer draws.

@@ -778,7 +778,7 @@ level is enough:
   Node-API binary per platform (`build/koffi/win32_x64/koffi.node`), stable across Node
   versions by design, and the SmartSpectra runtime beneath it is a plain shared library
   loaded over FFI, bound to no Node ABI. Electron's own module ABI
-  (`process.versions.modules`, 149 on 44.x) is set by Electron and is not in `DEPS`. So
+  (`process.versions.modules`, 150 on 45.x) is set by Electron and is not in `DEPS`. So
   `node_version` is not an ABI signal here. **If a non-Node-API native addon ever joins
   the tree, it becomes one**, and this rule must look at `process.versions.modules` too.
 - **A capture proves what a launch cannot: the calls, and the frame path.** Only a capture
@@ -807,6 +807,13 @@ level is enough:
   even an address it is given. The probe launches the built app on a scratch profile,
   tries each route it knows from the page, and exits 1 if any got out. It needs a window,
   so it is not in CI (review of #295).
+
+**45 is the last major this app can take as it is** (KV-377). Electron 46 removes the
+synchronous `safeStorage` methods, and `cipher.ts` seals the history, the key and the
+sharing files with them. A bump to 46 fails the typecheck until that is moved (KV-378).
+Before 45 was taken, a store sealed under 44.10.2 was opened under it, and then under 44
+again: a bump that could not read what the last one sealed would lose a history with no
+check failing, so try it on any bump whose notes name `safeStorage`.
 
 SDK bumps are outside this: every one gets a real capture, checked against the privacy
 claims, because a release can change what a capture sends.
