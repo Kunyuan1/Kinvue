@@ -80,6 +80,10 @@ updates:
       # major Electron or React release is a change to review, not a chore. Vite's
       # three are one such change (KV-387): each names the majors of the others it
       # takes, so apart their PRs cannot pass. Their minors stay in the routine group.
+      # Vitest and Tailwind's plugin name Vite's majors too, and are left out (review
+      # of #388): each has taken a new one without a major of its own (Vitest took
+      # Vite 7 in 3.2 and 8 in 4.1), so it lands first, in the routine group. One
+      # that needed a major for it would belong in this group.
       #
       # Electron and the SDK are left out, so each of their bumps arrives alone:
       # an Electron security patch cannot be held up by an unrelated failure in

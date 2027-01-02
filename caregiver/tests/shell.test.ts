@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { readdirSync, readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { build, type Rollup } from 'vite'
-import { beforeAll, describe, expect, it } from 'vitest'
+import { beforeAll, describe, expect, it, vi } from 'vitest'
 import { relayAddress } from '../relay-client'
 import { BACK } from '../screens/back'
 import type { Native } from '../shell/native'
@@ -275,20 +275,34 @@ const NODE_STAND_IN = '__vite-browser-external'
 describe('the page as it is packed', () => {
   let output: Rollup.RollupOutput['output']
   let standIn: readonly string[] = []
+  let production = false
   beforeAll(async () => {
+    // Vitest says `test`, and a page built under that carries React's development build,
+    // which no phone is given (review of #388).
+    vi.stubEnv('NODE_ENV', 'production')
     const built = await build({
       configFile: resolve(ROOT, 'caregiver/shell/vite.config.ts'),
       build: { write: false },
       logLevel: 'silent',
       plugins: [{
         name: 'who-asks-for-node',
+        configResolved(config) {
+          production = config.isProduction
+        },
         generateBundle() {
           standIn = this.getModuleInfo(NODE_STAND_IN)?.importers ?? []
         },
       }],
     })
     output = (built as Rollup.RollupOutput).output
+    vi.unstubAllEnvs()
   }, 60_000)
+
+  it('is built here as it is for a phone, and not as for a test', () => {
+    expect(production).toBe(true)
+    const modules = output.flatMap((o) => (o.type === 'chunk' ? Object.keys(o.modules) : []))
+    expect(modules.filter((m) => m.includes('react-dom-client'))).toEqual([expect.stringMatching(/\.production\.js$/)])
+  })
 
   it('is one script and one stylesheet of its own, under a policy that lets it ask the network nothing', () => {
     const html = output.find((o) => o.fileName === 'index.html')

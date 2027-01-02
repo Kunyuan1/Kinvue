@@ -71,14 +71,21 @@ const PINNED: [name: string, declared: string | undefined, locked: string | unde
   ),
 ]
 
-/** dependabot.yml's groups other than the routine one, by name, with their patterns. */
+/** dependabot.yml's groups that name their packages: all but the routine one. */
+const groups = (yml: string): { name: string; patterns: string[]; majors: boolean }[] =>
+  [...yml.matchAll(/^ {6}([\w-]+):\n((?: {8}.*\n)+)/gm)].flatMap(([, name = '', body = '']) => {
+    const list = /^ {8}patterns: \[([^\]]*)\]/m.exec(body)?.[1]
+    if (list === undefined) return []
+    const patterns = list.split(',').map((p) => p.trim()).filter((p) => p !== '')
+    return [{ name, patterns, majors: /^ {8}update-types: \["major"\]$/m.test(body) }]
+  })
+
+/**
+ * Those whose every bump is a PR of its own. Not a group of majors alone: its PR takes one of
+ * the places kept for majors, as each of its packages' did (review of #388).
+ */
 const ownGroups = (yml: string): Map<string, string[]> =>
-  new Map(
-    [...yml.matchAll(/^ {6}([\w-]+):\n {8}patterns: \[([^\]]*)\]/gm)].map(([, name = '', list = '']) => [
-      name,
-      list.split(',').map((p) => p.trim()).filter((p) => p !== ''),
-    ]),
-  )
+  new Map(groups(yml).filter((g) => !g.majors).map((g) => [g.name, g.patterns]))
 
 describe('exact version pins (KV-131)', () => {
   it('reads them from the app workspace in the lockfile', () => {
@@ -165,8 +172,9 @@ describe('exact version pins (KV-131)', () => {
     // #381, #382). Majors only: a group that took their minors would be a PR of its own,
     // which the limit above leaves no room for.
     const yml = readFileSync(join(__dirname, '../.github/dependabot.yml'), 'utf8')
-    const group = /^ {6}vite-majors:\n {8}update-types: (.*)\n {8}patterns: (.*)$/m.exec(yml)
-    expect(group?.slice(1)).toEqual(['["major"]', '["vite", "@vitejs/*", "electron-vite"]'])
+    expect(groups(yml).filter((g) => g.majors)).toEqual([
+      { name: 'vite-majors', patterns: ['"vite"', '"@vitejs/*"', '"electron-vite"'], majors: true },
+    ])
   })
 })
 

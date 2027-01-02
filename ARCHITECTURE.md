@@ -653,6 +653,10 @@ it did differently here:
   `caregiver/tests/shell.test.ts` holds that libsodium is the only one asking.
 - **It keeps comments** in the main process's file, which grew by about 145 kB for it. Left.
 
+There are two copies of Rolldown in the tree. Vite's own builds both apps. electron-vite
+brings an older one and calls it in one place, to read `electron.vite.config.ts` before the build
+begins, so nothing it writes is in either app (read in electron-vite 6.0.0, review of #388).
+
 ### What the SDK actually emits
 
 Recorded from a real capture (KV-1), because the reduction in `app/main/vitals.ts` was
