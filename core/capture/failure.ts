@@ -34,6 +34,12 @@ export type TaggedFailure =
   /** The camera could not be opened, or the SDK gave up on it. */
   | 'camera-unavailable'
   /**
+   * The camera opened, and gave too few pictures a second to measure from, so the SDK
+   * ended the reading (KV-385). Apart from `camera-unavailable`, whose sentence is about
+   * another program having it open.
+   */
+  | 'camera-too-slow'
+  /**
    * The capture failed and the device has no internet connection (KV-104).
    *
    * A reading needs one: the SDK reaches Presage when a session starts, and
@@ -109,6 +115,7 @@ export type TaggedFailure =
 export type CaptureFailure =
   | 'no-api-key'
   | 'camera-unavailable'
+  | 'camera-too-slow'
   | 'no-connection'
   | 'service-refused'
   | 'capture-in-progress'
@@ -168,6 +175,7 @@ export const failureTag = (failure: TaggedFailure): string => `kinvue/${failure}
 const ON_CAPTURE: Record<TaggedFailure, CaptureFailure | null> = {
   'no-api-key': 'no-api-key',
   'camera-unavailable': 'camera-unavailable',
+  'camera-too-slow': 'camera-too-slow',
   'no-connection': 'no-connection',
   'service-refused': 'service-refused',
   'capture-in-progress': 'capture-in-progress',
@@ -195,6 +203,7 @@ const ON_SUBMIT: Record<TaggedFailure, SubmitFailure> = {
   // which has been closed since before the questions were asked.
   'no-api-key': 'unknown',
   'camera-unavailable': 'unknown',
+  'camera-too-slow': 'unknown',
   // The submit path does not open the camera, so it cannot raise these either.
   'no-connection': 'unknown',
   'service-refused': 'unknown',
@@ -227,6 +236,7 @@ const ON_DASHBOARD: Record<TaggedFailure, DashboardFailure> = {
   // a reading, so none of these can arrive here.
   'no-api-key': 'unknown',
   'camera-unavailable': 'unknown',
+  'camera-too-slow': 'unknown',
   'no-connection': 'unknown',
   'service-refused': 'unknown',
   'capture-in-progress': 'unknown',

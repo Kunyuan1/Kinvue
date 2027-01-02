@@ -49,9 +49,10 @@ export const COUNTDOWN_ANNOUNCE_DELAY_MS = 1000
 /**
  * What each failure says, addressed to the person in front of the camera.
  *
- * `no-api-key` and `camera-unavailable` are not about them at all — a key
- * nobody has set, a camera another application is holding — so both say that
- * nothing is wrong on their side. Reading as though they were would be the
+ * `no-api-key`, `service-refused` and `camera-unavailable` are not about them
+ * at all — a key nobody has set, a service that would not run it, a camera
+ * another application is holding — so each says that nothing is wrong on
+ * their side. Reading as though they were would be the
  * app blaming someone for its own setup (KV-7). `capture-in-progress` and
  * `unknown` make no claim either way.
  *
@@ -76,18 +77,23 @@ export const COUNTDOWN_ANNOUNCE_DELAY_MS = 1000
  * person reads, and reconnecting is closer to setup than to anything asked of
  * them — so it names the cause and stops there. Nor does it say "try again":
  * the only control here is Go back (KV-76).
+ *
+ * `camera-too-slow` does not say it either, for the same reason: a dim room is
+ * within their reach, and someone told that nothing is wrong would sit down in
+ * it again (review of #386). Unlike the connection, it does say what can help,
+ * since turning on a light is no more setup than moving closer is.
  */
 const FAILURE: Record<CaptureFailure, { title: string; detail: string }> = {
   'no-api-key': {
-    // Missing, refused, out of credit — or a configuration the service would
+    // Missing, refused, out of credit, not allowed a reading asked for — or a configuration the service would
     // not take, which is not the key (kConfigurationFailed): so the title
     // claims setup, not the key, and the key is named as the likeliest part of
     // it (KV-19, review of #195).
     title: 'Kinvue is not set up to take a reading',
     detail:
-      'Its key from SmartSpectra is missing or was not accepted, or something else in how ' +
-      'it is set up is not right. Nothing is wrong on your side — whoever set this up can ' +
-      'check it.',
+      'Its key from SmartSpectra is missing, was not accepted or does not cover this ' +
+      'reading, or something else in how it is set up is not right. Nothing is wrong on ' +
+      'your side — whoever set this up can check it.',
   },
   'camera-unavailable': {
     // Still hedges toward the connection, because `net.isOnline()` returning
@@ -99,6 +105,15 @@ const FAILURE: Record<CaptureFailure, { title: string; detail: string }> = {
       'Another program may have it open — a video call, perhaps — or it may be the ' +
       'connection. Trying again in a moment is usually enough, and nothing is wrong ' +
       'on your side.',
+  },
+  'camera-too-slow': {
+    // The camera works and nothing has hold of it: too few pictures a second (KV-385).
+    // In dim light many cameras slow down to gather more of it, and a busy computer can
+    // fall behind. Both are offered, and neither is claimed.
+    title: 'The camera could not keep up',
+    detail:
+      'It gave too few pictures a second to take a reading from. More light in the room can ' +
+      'help, and so can closing other programs on this computer, before another try.',
   },
   'no-connection': {
     title: 'There is no internet connection',

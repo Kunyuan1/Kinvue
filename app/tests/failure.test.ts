@@ -36,6 +36,7 @@ describe('reading a failure off the wire', () => {
   it.each([
     ['no-api-key'],
     ['camera-unavailable'],
+    ['camera-too-slow'],
     ['no-connection'],
     ['service-refused'],
     ['cancelled'],
@@ -57,9 +58,13 @@ describe('reading a failure off the wire', () => {
     },
   )
 
-  it.each([['no-api-key'], ['camera-unavailable'], ['capture-in-progress'], ['cancelled']] as [
-    TaggedFailure,
-  ][])('will not show %s on the questions screen', (failure) => {
+  it.each([
+    ['no-api-key'],
+    ['camera-unavailable'],
+    ['camera-too-slow'],
+    ['capture-in-progress'],
+    ['cancelled'],
+  ] as [TaggedFailure][])('will not show %s on the questions screen', (failure) => {
     expect(classifySubmitError(new Error(`${failureTag(failure)}: x`))).toBe('unknown')
   })
 

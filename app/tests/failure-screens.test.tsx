@@ -63,6 +63,8 @@ describe('CaptureScreen says which failure it was', () => {
     ['no-api-key', /not set up to take a reading/i],
     // Check 2: the camera held by something else.
     ['camera-unavailable', /camera could not be used/i],
+    // A camera that opened and gave too few pictures a second (KV-385).
+    ['camera-too-slow', /camera could not keep up/i],
     // Check 3: Take a reading pressed twice.
     ['capture-in-progress', /camera is still busy/i],
     // Check 4: Wi-Fi off. Names the connection instead of the camera, and
@@ -121,9 +123,13 @@ describe('CaptureScreen says which failure it was', () => {
   })
 
   it('does not blame the person for a setup or hardware fault', () => {
-    // The framing is the product: these three are not about them, and the
+    // The framing is the product: these are not about them, and the
     // screen is the one addressed to the cared-for person.
-    for (const failure of ['no-api-key', 'camera-unavailable', 'service-refused'] as const) {
+    for (const failure of [
+      'no-api-key',
+      'camera-unavailable',
+      'service-refused',
+    ] as const) {
       cleanup()
       renderCapture(failure)
       expect(document.body.textContent).toMatch(/nothing is wrong on your side/i)
@@ -140,6 +146,20 @@ describe('CaptureScreen says which failure it was', () => {
     expect(text).not.toMatch(/nothing is wrong on your side/i)
     expect(text).not.toMatch(/reconnect|try again/i)
     expect(text).toMatch(/internet/i)
+  })
+
+  it('does not say nothing is wrong where more light could help, and says that it could', () => {
+    // Someone told so would sit down again in the same dim room (review of #386).
+    renderCapture('camera-too-slow')
+    const text = document.body.textContent ?? ''
+    expect(text).not.toMatch(/nothing is wrong/i)
+    expect(text).toMatch(/more light/i)
+  })
+
+  it('does not say a key was refused when it only does not cover the reading', () => {
+    // `kMetricNotAuthorized`: the service took the key (review of #386).
+    renderCapture('no-api-key')
+    expect(document.body.textContent).toMatch(/does not cover this reading/i)
   })
 
   it('classifies a capture the person stopped themselves as nothing to say', () => {

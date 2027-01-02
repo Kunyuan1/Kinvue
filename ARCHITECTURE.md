@@ -812,7 +812,9 @@ level is enough:
   was never flipped builds and opens just the same, and a major is where they would move.
 
 SDK bumps are outside these levels: every one gets a real capture, checked against the
-privacy claims, because a release can change what a capture sends.
+privacy claims, because a release can change what a capture sends. 3.5.0 did change what one
+*could* send (KV-385): read the new runtime's hosts, endpoints and upload messages against
+the last one's too, since a capture shows only what this app's own requests set off.
 
 **A bump whose notes name `safeStorage` is tried on a store the last version sealed.** One
 that could not read it would lose a history with no check failing. Before 45 was taken, a
@@ -1112,13 +1114,14 @@ acknowledgements. That is also why the first run's 34 kB to 28 kB drop on that c
 means nothing: it follows how a download happened to be acknowledged, not the capture.
 
 **Those pings are a licence meter**, established from the runtime's own compiled-in
-schema rather than by decrypting anything. The endpoints in `smartspectra.dll` are
-`/v2/initialize`, `/v2/metrics/authorize`, `/available-usage`, `/sync-usage` and
+schema rather than by decrypting anything. This was read from 3.3.0's; what 3.5.0's adds is
+below. The endpoints in its `smartspectra.dll` were `/v2/initialize`,
+`/v2/metrics/authorize`, `/available-usage`, `/sync-usage` and
 `/device_keys/{rotate,migrate}`, against one host, `cont-api.physiology.presagetech.com`.
-Device identity is an ed25519 keypair. The graph carries a `usage_statistics_calculator`
+Device identity is an ed25519 keypair. The graph carried a `usage_statistics_calculator`
 and a `usage_sync_calculator`.
 
-Its only upload-shaped message is:
+Its only upload-shaped message was:
 
 ```protobuf
 package presage.physiology;
@@ -1130,24 +1133,73 @@ message UsageStatistics {
 ```
 
 Counts, frequencies and timings — *how much* was measured per metric, never *what*. Every
-other Presage protobuf in the runtime is local graph I/O: `Metrics`, `Trace`, `Insight`,
-`StatusValue`, `RequestedMetrics`, the point and landmark types. None is shaped like a
+other Presage protobuf in that runtime was local graph I/O: `Metrics`, `Trace`, `Insight`,
+`StatusValue`, `RequestedMetrics`, the point and landmark types. None was shaped like a
 request.
 
 That is schema, not wire bytes, and the distinction is worth keeping: it establishes that
-no measurement-upload schema exists in the binary, not that no such payload could ever be
-built at runtime. It agrees with the traffic measurement from the other direction, which is
-what makes it load-bearing.
+no measurement-upload schema exists in that binary, 3.3.0's, not that no such payload could
+ever be built at runtime. It agrees with the traffic measurement from the other direction,
+which is what makes it load-bearing.
 
-So the position is: the app writes and reads check-ins locally and uploads none of them,
-the frames are processed on this machine and are not sent, a licence meter reports session
-times and per-metric datapoint counts, and the capture cannot run offline. *When* the meter
-reports is only partly known: a complete `UsageStatistics` carries the session's end time,
-so it can only be sent at or after the end, and what the connections opened every five and
-fifteen seconds *during* a capture carry — quota polls, incremental syncs, keepalives — is not
-established. Phase 4 and 5 plan around all of this, so it belongs in #36 rather than
-being discovered when sync is designed. (#32 decided what Kinvue itself sends to a viewer,
-under *What leaves the device*; the SDK's own traffic was never in its gift.)
+**3.5.0's runtime does hold an upload, and Kinvue does not ask for what uses it** (KV-385).
+Read the same way, from the strings in `smartspectra.dll`, it keeps every endpoint above and
+the same `UsageStatistics`, and adds two things:
+
+- **A "spot" path.** `SpotPreprocessedJsonCalculator`, `UploadPreprocessedSpotData` and
+  `SpotMetricsRestCalculator` turn regions of the picture into numbers, upload them in
+  chunks and poll for a result. The result is the new `PULSE_RATE_STRICT` and
+  `BREATHING_RATE_STRICT`, measured by Presage rather than here. A new host,
+  `medical.physiology.presagetech.com`, arrived with it.
+- **SDK telemetry**, which 3.5.0's own types describe as session summaries and readiness
+  reports. `enableTelemetry` is `false` here, as it was.
+
+What keeps the first from running is which metrics are asked for. The runtime's own message
+is that "strict and standard metrics cannot be requested in the same session", and Kinvue
+asks for standard ones: breathing rate, pulse rate and HRV, each by name, in
+`app/main/requested-metrics.ts`. It used to spread two lists the SDK keeps, which a release
+could have added to with nothing here edited, and which also asked for an arterial pressure
+trace nothing here read (review of #386). `app/tests/sdk-requests.test.ts` fails if anything
+else in the app opens a session or asks for a metric. Presage's public pages say nothing of
+the strict metrics or what they send, so this rests on the runtime's strings and, like the
+rest of this section, not on decrypted traffic.
+
+**An 81-second reading on 3.5.0 was recorded, and the position holds.** Not with Wireshark:
+the connections Windows lists were read about twice a second, with the bytes the whole
+computer sent and received.
+
+- **38 connections, every one to `cont-api.physiology.presagetech.com`.** None to the
+  `medical` host, whose addresses were looked up beforehand and watched for. None was opened
+  once the reading had ended.
+- **The whole computer sent 223 kB and received 2.6 MB** during it, whatever else was running
+  included. Video would be megabytes. The 2 MB download at the start is still there.
+- **More connections than KV-65 saw**: 14 in a 47-second capture then, and about 24 in the
+  first 47 seconds here. Beside the one every five seconds is now a second about as often,
+  where it was every fifteen. Around each, the computer sent a median of 2.9 kB, its own
+  background included, against 2.1–2.2 kB per connection before: more requests of the same
+  size, not a payload growing with the reading. What the extra ones carry is not known, nor
+  whether the SDK or Presage's server changed, since 3.3.0 was not recorded the same way.
+
+That reading still asked by the SDK's two lists. **Two more, 90 seconds each, asked for the
+three by name**: 34 connections and 33, again all to `cont-api`, 19 of them in the first 47
+seconds both times, and 252 kB and 304 kB sent by the whole computer from opening Kinvue to
+closing it. Pulse and breathing came back in both, and HRV in the second. So the shorter list
+can return all three; HRV missing from a reading is usual on this machine with either.
+
+The limit of the method: a connection shorter than half a second, to an address not known
+beforehand, could have been missed.
+
+So the position is: the app writes and reads check-ins locally and uploads none of them, the
+frames are processed on this machine and are not sent, a licence meter reports session times
+and per-metric datapoint counts, and the capture cannot run offline. **From 3.5.0 the part
+about the frames holds only while no `*_STRICT` metric is asked for**: for those, data drawn
+from them is uploaded (KV-385, above). *When* the meter reports is only partly known: a
+complete `UsageStatistics` carries the session's end time, so it can only be sent at or
+after the end, and what the connections opened every few seconds *during* a capture carry —
+quota polls, incremental syncs, keepalives — is not established. Phase 4 and 5 plan around
+all of this, so it belongs in #36 rather than being discovered when sync is designed. (#32
+decided what Kinvue itself sends to a viewer, under *What leaves the device*; the SDK's own
+traffic was never in its gift.)
 
 Intercepting the TLS with a proxy has not been tried, and whether the native runtime would
 accept a proxy's certificate is unknown. It is the direct test of the gap above — what the

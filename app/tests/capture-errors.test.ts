@@ -27,7 +27,7 @@ import { session } from '../../core/tests/helpers'
  */
 
 /** The codes this maps, asserted against the SDK's own union at compile time. */
-type Mapped = 2 | 3 | 4 | 7
+type Mapped = 2 | 3 | 4 | 7 | 13 | 14
 const _codesAreReal: Mapped extends SmartSpectraErrorCodeValue ? true : never = true
 void _codesAreReal
 
@@ -72,6 +72,7 @@ describe('sdkFailure', () => {
     [2, 'a rejected, expired or revoked key'],
     [3, 'a configuration the SDK would not take'],
     [4, 'an account out of credit'],
+    [13, 'a key without one of the readings asked for'],
   ])('calls code %i setup rather than a busy camera (%s)', (code) => {
     // The harm this prevents: the person closes the video call they were told
     // about, retries, fails again, and the cause is a .env nobody has touched.
@@ -82,13 +83,23 @@ describe('sdkFailure', () => {
     // The SDK only learns a key is bad by reaching Presage, so it was online
     // enough to ask. A stale `isOnline()` must not rewrite that as a
     // connection fault and send someone to check their router (KV-104).
-    for (const code of [2, 3, 4]) {
+    for (const code of [2, 3, 4, 13]) {
       expect(sdkFailure(code, OFFLINE, JUDGED)).toBe('no-api-key')
     }
   })
 
   it('still calls a genuinely unavailable input the camera', () => {
     expect(sdkFailure(7, ONLINE, JUDGED)).toBe('camera-unavailable')
+  })
+
+  it('names a camera that was too slow, not one another program has, whatever the connection (KV-385)', () => {
+    for (const online of [ONLINE, OFFLINE]) {
+      for (const judged of [JUDGED, NONE_JUDGED]) {
+        expect(sdkFailure(14, online, judged)).toBe('camera-too-slow')
+      }
+    }
+    // And it reaches the capture screen as itself.
+    expect(classifyCaptureError(captureError('camera-too-slow', 'slow.'))).toBe('camera-too-slow')
   })
 
   it('does not guess at codes it has no opinion about', () => {
@@ -194,6 +205,10 @@ describe('keptOffline (review of #349)', () => {
     }
     // Something was measured before it failed: not nothing, and not a capture to keep either.
     expect(keptOffline('no-connection', { ...NOTHING, pulseRateBpm: 70 })).toBeNull()
+    // Nor one the camera was too slow for: the SDK would not stand by what it measured.
+    for (const vitals of [NOTHING, { ...NOTHING, pulseRateBpm: 70 }]) {
+      expect(keptOffline('camera-too-slow', vitals)).toBeNull()
+    }
   })
 })
 
