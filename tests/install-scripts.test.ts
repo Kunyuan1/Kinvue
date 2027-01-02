@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto'
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname, join, resolve } from 'node:path'
+import semver from 'semver'
 import { describe, expect, it } from 'vitest'
 import pkg from '../package.json'
 import lock from '../package-lock.json'
@@ -23,7 +24,7 @@ import lock from '../package-lock.json'
 const DECIDED: Record<string, { runs: Record<string, string>; script?: string; why: string }> = {
   koffi: {
     runs: { install: 'node src/cnoke/cnoke.js -P . -D src/koffi --prebuild' },
-    script: '5b3d0525e29308f8585f160099a3c49c8df7ef58214698a92200897a80680cc7',
+    script: '5acb3243a5de4d22fb1b9eacf72eade614bbee0ea3ea7437aa209921a9c2c8c5',
     why: 'Loads its prebuilt binary, and compiles one if it cannot. The SDK loads its runtime through it, so the tests below ask for the binary, and load it.',
   },
   protobufjs: {
@@ -49,7 +50,7 @@ const packages = lock.packages as Record<string, { name?: string; hasInstallScri
 const nameOf = (path: string): string => packages[path]!.name ?? path.slice(path.lastIndexOf('node_modules/') + 'node_modules/'.length)
 const having = Object.keys(packages).filter((path) => packages[path]!.hasInstallScript === true)
 
-type Manifest = { scripts?: Record<string, string>; cnoke?: unknown }
+type Manifest = { version?: string; scripts?: Record<string, string>; cnoke?: unknown }
 const manifestIn = (folder: string): Manifest => JSON.parse(readFileSync(join(folder, 'package.json'), 'utf8')) as Manifest
 
 // As the app reaches them, wherever npm put them: the SDK from the app, and koffi from the SDK.
@@ -136,7 +137,27 @@ describe('koffi, which compiles its binary when it brings none', () => {
 
   it('loads the one for this computer', () => {
     // What its script does before it compiles one, and in a process of its own as there.
-    const { status, stderr } = spawnSync(process.execPath, ['-e', 'require("koffi")'], { cwd: dirname(sdk), encoding: 'utf8' })
+    const { status, stderr } = spawnSync(process.execPath, ['-e', 'require("koffi")'], { cwd: dirname(sdk), encoding: 'utf8', timeout: 30_000 })
     expect(status, stderr).toBe(0)
+  }, 40_000)
+
+  /**
+   * Up to 2.16.3, koffi flushed stderr as the process exited, holding its lock. Windows cannot
+   * flush the null device, and saying so took the same lock, so Kinvue ended with 0xC0000409 when
+   * it was started by something that wants no output (KV-389).
+   *
+   * Only Windows shows it, so this cannot fail in CI, which is Linux: the pre-commit hook on a
+   * Windows computer is what runs it (review of #390). Nor does it prove Electron, whose way out
+   * is its own. Plain Node was enough to show this one, and the built app was closed by hand.
+   */
+  it('lets the process end as it should with its output discarded', () => {
+    const { status, signal } = spawnSync(process.execPath, ['-e', 'require("koffi")'], { cwd: dirname(sdk), stdio: 'ignore', timeout: 30_000 })
+    const ended = status === null ? `was stopped (${signal}), as after 30 seconds` : `ended with 0x${status.toString(16)}`
+    expect(status, `it ${ended}`).toBe(0)
+  }, 40_000)
+
+  it('is no older than the first that does, which every computer can tell', () => {
+    // The SDK takes any 2.x from 2.10, so a lockfile made again could bring an older one.
+    expect(semver.gte(manifestIn(koffi).version!, '2.16.4'), manifestIn(koffi).version).toBe(true)
   })
 })
