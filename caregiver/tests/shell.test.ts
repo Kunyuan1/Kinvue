@@ -269,12 +269,8 @@ describe('what the phone gives the app, and what leaves it (T5, T12)', () => {
   })
 })
 
-/** What Vite puts in the place of a module only Node has: an empty object. */
-const NODE_STAND_IN = '__vite-browser-external'
-
 describe('the page as it is packed', () => {
   let output: Rollup.RollupOutput['output']
-  let standIn: readonly string[] = []
   let production = false
   beforeAll(async () => {
     // Vitest says `test`, and a page built under that carries React's development build,
@@ -285,12 +281,9 @@ describe('the page as it is packed', () => {
       build: { write: false },
       logLevel: 'silent',
       plugins: [{
-        name: 'who-asks-for-node',
+        name: 'how-it-is-built',
         configResolved(config) {
           production = config.isProduction
-        },
-        generateBundle() {
-          standIn = this.getModuleInfo(NODE_STAND_IN)?.importers ?? []
         },
       }],
     })
@@ -330,12 +323,9 @@ describe('the page as it is packed', () => {
     const modules = output.flatMap((o) => (o.type === 'chunk' ? Object.keys(o.modules) : []))
       .map((m) => m.replaceAll('\\', '/').replace(/^\0/, ''))
     expect(modules.filter((m) => /\/(app|relay|caregiver\/dev)\/[^/]*\.tsx?$|^node:/.test(m))).toEqual([])
-    // libsodium alone asks for one, Node's `crypto`, where a browser has no secure source of
-    // its own (KV-387). Empty, it makes libsodium refuse, never fall back to a weaker one.
-    expect(standIn.map((m) => m.replaceAll('\\', '/').replace(/^.*\/node_modules\//, ''))).toEqual([
-      'libsodium/dist/modules-esm/libsodium.mjs',
-    ])
-    expect(modules.filter((m) => m.startsWith('__') && m !== NODE_STAND_IN)).toEqual([])
+    // Where a package asks for a module only Node has, Vite puts an empty object under such a
+    // name, `__vite-browser-external`. Nothing here asks since libsodium 0.9.0 (KV-391).
+    expect(modules.filter((m) => m.startsWith('__'))).toEqual([])
     const packages = modules.flatMap((m) => /.*\/node_modules\/((?:@[^/]+\/)?[^/]+)/.exec(m)?.[1] ?? [])
     expect([...new Set(packages)].sort()).toEqual([
       '@capacitor/core', 'libsodium', 'libsodium-wrappers', 'react', 'react-dom', 'scheduler',

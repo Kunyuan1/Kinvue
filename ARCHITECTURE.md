@@ -646,11 +646,11 @@ it did differently here:
 - **It dropped `"use strict"`** from both, so code would have run as it never does in the
   tests: a write to a frozen object is ignored, not thrown. The configuration asks for strict
   mode, and the same test holds it.
-- **It puts an empty object where the phone's page asks for a Node module.** One is asked for:
-  libsodium's own fallback to Node's `crypto`, for a browser with no secure random source.
-  Before, the call was left as it was, and failed there. Run with no such source, and with an
-  empty one, the library refuses to start either way; it does not fall back to a weaker one.
-  `caregiver/tests/shell.test.ts` holds that libsodium is the only one asking.
+- **It would put an empty object in the phone's page for any Node module asked for there**,
+  where the call used to be left as it was, and fail. Nothing asks for one since libsodium
+  0.9.0 (KV-391), and `caregiver/tests/shell.test.ts` holds that. 0.8.4 asked for Node's
+  `crypto` where a browser has no secure random source. Run with no such source, both versions
+  refuse to start: neither falls back to a weaker one.
 - **It keeps comments** in the main process's file, which grew by about 145 kB for it. Left.
 
 There are two copies of Rolldown in the tree. Vite's own builds both apps. electron-vite
@@ -2676,9 +2676,14 @@ bug. It would look like a forgery, or teach people that a failed check is normal
   keeps and zeroes the buffers it decodes them through, and keys `create` made and did not
   keep are overwritten before it returns (review of #289). But the base64 strings they are
   sealed and opened as are JavaScript strings, which cannot be zeroed (review of #281).
-  Signing zeroes the JavaScript copy of the private key, but libsodium-wrappers passes the seed and the key through its
-  WebAssembly heap and frees that memory without zeroing it, so they stay in the main
-  process's memory until overwritten. The renderer cannot reach it. Anything that can
+  Signing zeroes the JavaScript copy of the private key. libsodium-wrappers also copies the
+  seed and the key through its own WebAssembly memory. Up to 0.8.4 it freed those copies as
+  they were, and they stayed until overwritten; since 0.9.0 it wipes them first (KV-391).
+  `library-memory.test.ts` in each app holds it, for the keys and the check-in's text in every
+  function here that hands the library any, and when it refuses one. Each on the build its app
+  ships, it reads every piece of memory as it is freed, since a search afterwards misses what
+  the allocator has written over (review of #392). What is left is those strings, and the
+  arrays the store keeps while the app runs. The renderer cannot reach them. Anything that can
   read the main process's memory can, as it can read the history there once decrypted.
 - **The viewer's keys** are on the phone (KV-34), sealed under a key its Keystore holds and
   never hands out (KV-327).

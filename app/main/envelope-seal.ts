@@ -30,11 +30,9 @@ import {
  *
  * Nothing here keeps a key. Where the device's secrets live is decided in ARCHITECTURE.md
  * and built with #40; this takes them for one call. It zeroes the JavaScript copy of the
- * private key it derives, and that is all it can zero: libsodium-wrappers copies every
- * input and output through its WebAssembly heap and frees them without zeroing, so the
- * seed and the derived key stay in that memory until something overwrites them (review
- * of #277). Writing into the heap from here to clear them would be a fix of our own inside
- * the library, so it is not done.
+ * private key it derives. libsodium-wrappers copies every input and output through its
+ * WebAssembly heap, and since 0.9.0 wipes those copies before it frees them (KV-391), which
+ * `app/tests/library-memory.test.ts` holds. The secrets passed in are the caller's to clear.
  */
 
 /** The check-in device's two secrets, 32 bytes each. */
