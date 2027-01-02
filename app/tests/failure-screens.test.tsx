@@ -63,6 +63,8 @@ describe('CaptureScreen says which failure it was', () => {
     ['no-api-key', /not set up to take a reading/i],
     // Check 2: the camera held by something else.
     ['camera-unavailable', /camera could not be used/i],
+    // A camera that opened and gave too few pictures a second (KV-385).
+    ['camera-too-slow', /camera could not keep up/i],
     // Check 3: Take a reading pressed twice.
     ['capture-in-progress', /camera is still busy/i],
     // Check 4: Wi-Fi off. Names the connection instead of the camera, and
@@ -121,9 +123,14 @@ describe('CaptureScreen says which failure it was', () => {
   })
 
   it('does not blame the person for a setup or hardware fault', () => {
-    // The framing is the product: these three are not about them, and the
+    // The framing is the product: these are not about them, and the
     // screen is the one addressed to the cared-for person.
-    for (const failure of ['no-api-key', 'camera-unavailable', 'service-refused'] as const) {
+    for (const failure of [
+      'no-api-key',
+      'camera-unavailable',
+      'camera-too-slow',
+      'service-refused',
+    ] as const) {
       cleanup()
       renderCapture(failure)
       expect(document.body.textContent).toMatch(/nothing is wrong on your side/i)

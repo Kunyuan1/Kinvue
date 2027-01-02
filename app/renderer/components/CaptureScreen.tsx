@@ -100,6 +100,15 @@ const FAILURE: Record<CaptureFailure, { title: string; detail: string }> = {
       'connection. Trying again in a moment is usually enough, and nothing is wrong ' +
       'on your side.',
   },
+  'camera-too-slow': {
+    // The camera works and nothing has hold of it: too few pictures a second (KV-385).
+    // In dim light many cameras slow down to gather more of it, and a busy computer can
+    // fall behind. Both are offered, and neither is claimed.
+    title: 'The camera could not keep up',
+    detail:
+      'It gave too few pictures a second to take a reading from. More light can help, and ' +
+      'so can closing other programs on this computer. Nothing is wrong on your side.',
+  },
   'no-connection': {
     title: 'There is no internet connection',
     detail:

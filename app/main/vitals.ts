@@ -253,6 +253,8 @@ export async function captureVitals(options: CaptureOptions): Promise<Measured> 
   try {
     sdk = new SmartSpectraSDK({
       apiKey,
+      // Never a `*_STRICT` one (KV-385): for those the runtime uploads data drawn from the
+      // picture, for Presage to measure. `app/tests/sdk-requests.test.ts` holds these lists.
       requestedMetrics: [...breathingMetrics, ...cardioMetrics],
       // Opt out of SDK telemetry, which defaults to on. It does not make the app
       // offline — the SDK still contacts Presage when a session starts (KV-65) —

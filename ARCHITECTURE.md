@@ -812,7 +812,9 @@ level is enough:
   was never flipped builds and opens just the same, and a major is where they would move.
 
 SDK bumps are outside these levels: every one gets a real capture, checked against the
-privacy claims, because a release can change what a capture sends.
+privacy claims, because a release can change what a capture sends. 3.5.0 did change what one
+*could* send (KV-385): read the new runtime's hosts, endpoints and upload messages against
+the last one's too, since a capture shows only what this app's own requests set off.
 
 **A bump whose notes name `safeStorage` is tried on a store the last version sealed.** One
 that could not read it would lose a history with no check failing. Before 45 was taken, a
@@ -1135,9 +1137,48 @@ other Presage protobuf in the runtime is local graph I/O: `Metrics`, `Trace`, `I
 request.
 
 That is schema, not wire bytes, and the distinction is worth keeping: it establishes that
-no measurement-upload schema exists in the binary, not that no such payload could ever be
-built at runtime. It agrees with the traffic measurement from the other direction, which is
-what makes it load-bearing.
+no measurement-upload schema exists in that binary, 3.3.0's, not that no such payload could
+ever be built at runtime. It agrees with the traffic measurement from the other direction,
+which is what makes it load-bearing.
+
+**3.5.0's runtime does hold an upload, and Kinvue does not ask for what uses it** (KV-385).
+Read the same way, from the strings in `smartspectra.dll`, it keeps every endpoint above and
+the same `UsageStatistics`, and adds two things:
+
+- **A "spot" path.** `SpotPreprocessedJsonCalculator`, `UploadPreprocessedSpotData` and
+  `SpotMetricsRestCalculator` turn regions of the picture into numbers, upload them in
+  chunks and poll for a result. The result is the new `PULSE_RATE_STRICT` and
+  `BREATHING_RATE_STRICT`, measured by Presage rather than here. A new host,
+  `medical.physiology.presagetech.com`, arrived with it.
+- **SDK telemetry**, which 3.5.0's own types describe as session summaries and readiness
+  reports. `enableTelemetry` is `false` here, as it was.
+
+What keeps the first from running is which metrics are asked for. The runtime's own message
+is that "strict and standard metrics cannot be requested in the same session", and Kinvue
+asks for standard ones. But it asks by spreading two lists the SDK keeps, so a release could
+change what it asks for with nothing here edited. `app/tests/sdk-requests.test.ts` holds
+what the lists are, and fails when a bump moves them. Presage's public pages say nothing of
+the strict metrics or what they send, so this rests on the runtime's strings and, like the
+rest of this section, not on decrypted traffic.
+
+**One 81-second reading on 3.5.0 was recorded, and the position holds.** Not with Wireshark:
+the connections Windows lists were read about twice a second, with the bytes the whole
+computer sent and received.
+
+- **38 connections, every one to `cont-api.physiology.presagetech.com`.** None to the
+  `medical` host, whose addresses were looked up beforehand and watched for. None was opened
+  once the reading had ended.
+- **The whole computer sent 223 kB and received 2.6 MB** during it, whatever else was running
+  included. Video would be megabytes. The 2 MB download at the start is still there.
+- **More connections than KV-65 saw**: 14 in a 47-second capture then, and about 24 in the
+  first 47 seconds here. Beside the one every five seconds is now a second about as often,
+  where it was every fifteen. Around each, the computer sent a median of 2.9 kB, its own
+  background included, against 2.1–2.2 kB per connection before: more requests of the same
+  size, not a payload growing with the reading. What the extra ones carry is not known, nor
+  whether the SDK or Presage's server changed, since 3.3.0 was not recorded the same way.
+
+The limit of the method: a connection shorter than half a second, to an address not known
+beforehand, could have been missed.
 
 So the position is: the app writes and reads check-ins locally and uploads none of them,
 the frames are processed on this machine and are not sent, a licence meter reports session

@@ -58,7 +58,15 @@ const ACCOUNT_CODES: ReadonlySet<number> = new Set([
   2, // kAuthenticationFailed — key rejected, expired or revoked
   3, // kConfigurationFailed
   4, // kCreditExhausted
+  13, // kMetricNotAuthorized — the key may not have a reading asked for (SDK 3.5.0, KV-385)
 ])
+
+/**
+ * `kSustainedLowFrameRate`: the camera gave too few pictures a second for too long, and the
+ * SDK ended the reading (KV-385). Its own code since SDK 3.5.0, which says it came as a
+ * plain processing failure before; not yet seen on a real camera here.
+ */
+const TOO_SLOW = 14
 
 /**
  * Codes a lost connection could have produced — the only ones an offline
@@ -126,11 +134,13 @@ export function sdkFailure(
   framesJudged: boolean,
 ): Extract<
   TaggedFailure,
-  'no-api-key' | 'camera-unavailable' | 'no-connection' | 'service-refused'
+  'no-api-key' | 'camera-unavailable' | 'camera-too-slow' | 'no-connection' | 'service-refused'
 > {
   // Account problems are named whether or not the device is online: the SDK
   // only learns of them by reaching Presage, so it was online enough to ask.
   if (code !== undefined && ACCOUNT_CODES.has(code)) return 'no-api-key'
+  // Found on this machine, so it is no less true offline.
+  if (code === TOO_SLOW) return 'camera-too-slow'
   // A throw with no code is left alone too. The lifecycle path that produces
   // one is `useCamera()`, which is local, and the measured offline failure
   // arrived as code 8 on the `error` event — not as a throw.

@@ -95,16 +95,28 @@ the same ~2.1–2.2 kB whatever the length — about a TLS handshake plus a smal
 the SDK opens a fresh connection every five seconds, and another every fifteen, rather than
 reusing one. A payload that grew with the measurement would not hold steady like that.
 
-**What those pings carry is a licence meter.** The runtime's compiled-in endpoints are
-device-key registration and rotation, metric authorization, and usage sync — and its only
-upload-shaped message reports session start and end times plus, per metric, a datapoint
-count, an output frequency and a precision. Counts and timings: *how much* was measured,
-never *what*.
+**What those pings carry is a licence meter.** The endpoints compiled into the 3.3.0
+runtime were device-key registration and rotation, metric authorization, and usage sync —
+and its only upload-shaped message reports session start and end times plus, per metric, a
+datapoint count, an output frequency and a precision. Counts and timings: *how much* was
+measured, never *what*.
 
 That was read out of the shipped runtime's own schema rather than by decrypting the
-traffic, so the honest limit is this: no measurement-upload schema exists in the binary,
-and the traffic volume matches a meter rather than a stream. Two independent lines of
-evidence agreeing is as far as this goes without asking Presage directly.
+traffic, so the honest limit is this: it held no message for uploading a measurement, and
+the traffic volume matches a meter rather than a stream. Two independent lines of evidence
+agreeing is as far as this goes without asking Presage directly.
+
+**From 3.5.0 the runtime can upload more, for readings Kinvue does not ask for** (KV-385).
+It holds code that sends data drawn from the picture to Presage, which measures from it.
+By the runtime's own messages that serves two new "strict" readings, and cannot be asked
+for beside the ordinary ones. Kinvue asks only for the ordinary ones, and a test fails if
+an SDK update ever changes which those are.
+
+One 81-second reading on 3.5.0 agreed: every connection seen went to the address the meter
+has always used, none to the new one those readings came with, and the whole computer sent
+223 kB, other programs included. The small connections did come about twice as often as
+measured before, each about as small as it was. Why is not known. See ARCHITECTURE.md for
+what this rests on.
 
 ```
                      ┌──────────────────────────────────────────┐
