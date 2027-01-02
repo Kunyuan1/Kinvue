@@ -9,7 +9,7 @@ import relay from '../relay/package.json'
 import caregiver from '../caregiver/package.json'
 import ui from '../ui/package.json'
 import lock from '../package-lock.json'
-import config from '../vitest.config'
+import config from '../vitest.config.mjs'
 
 /**
  * The repo is split into workspaces (KV-38): `core` as the `@kinvue/core` package, the
@@ -121,39 +121,38 @@ describe('the workspaces (KV-38)', () => {
   })
 
   it('bundle the relay with the esbuild the tree already shares (reviews of #219)', () => {
-    // What the decision rests on: one esbuild at the root, which both the relay's range
-    // and electron-vite's take, so bundling added no package. A range, not an exact pin,
-    // so a routine bump inside it stays green; a copy nested for either one — the tree
-    // gaining a package — does not.
+    // One esbuild at the root, for the relay's build and the caregiver client's test. Since
+    // electron-vite 6 and Vite 8 nothing else brings one (KV-387), but Vite still names the
+    // range it would use, and outside that npm gives the relay and the client a copy each. A
+    // range, not an exact pin, so a routine bump inside it stays green; a nested copy does not.
     const packages = lock.packages as Record<string, Manifest | undefined>
-    const electronVite = packages['node_modules/electron-vite']?.dependencies?.esbuild
+    const vite = packages['node_modules/vite']?.peerDependencies?.esbuild
     const relayRange = (relay as Manifest).devDependencies?.esbuild
-    expect(electronVite, 'electron-vite declares no esbuild').toBeTypeOf('string')
+    expect(vite, 'vite names no esbuild').toBeTypeOf('string')
     expect(relayRange, 'the relay declares no esbuild').toBeTypeOf('string')
     const root = lockedEsbuild ?? ''
     expect(semver.satisfies(root, relayRange ?? ''), `relay ${relayRange}`).toBe(true)
-    expect(semver.satisfies(root, electronVite ?? ''), `electron-vite ${electronVite}`).toBe(true)
-    expect(packages['relay/node_modules/esbuild']).toBeUndefined()
-    expect(packages['node_modules/electron-vite/node_modules/esbuild']).toBeUndefined()
+    expect(semver.satisfies(root, vite ?? ''), `vite ${vite}`).toBe(true)
+    expect(Object.keys(packages).filter((p) => p.endsWith('node_modules/esbuild'))).toEqual(['node_modules/esbuild'])
   })
 
   it('keep Dependabot from raising the relay’s esbuild past the one the tree shares (KV-229)', () => {
     // Without the rule, the routine group's PR raises the relay's range to the newest
     // esbuild, the test above fails, and every other bump in the group waits behind it
-    // (#220). The rule holds back exactly what electron-vite does not take: a version
-    // both would accept is one a bump may still reach, so the two must not overlap —
-    // which is also what fails here, on purpose, the day electron-vite moves on and
-    // the rule has to be raised or removed.
+    // (#220). The rule holds back exactly what Vite does not take: a version both would
+    // accept is one a bump may still reach, so the two must not overlap — which is also
+    // what fails here, on purpose, the day Vite moves on and the rule has to be raised or
+    // removed.
     const yml = readFileSync(resolve(__dirname, '../.github/dependabot.yml'), 'utf8')
     const held = /- dependency-name: "esbuild"\s*\n\s*versions: \["([^"]+)"\]/.exec(yml)?.[1]
     expect(held, 'dependabot.yml has no ignore rule for esbuild').toBeTypeOf('string')
     const packages = lock.packages as Record<string, Manifest | undefined>
-    const electronVite = packages['node_modules/electron-vite']?.dependencies?.esbuild ?? ''
+    const vite = packages['node_modules/vite']?.peerDependencies?.esbuild ?? ''
     expect(semver.validRange(held ?? ''), `not a range: ${held}`).not.toBeNull()
-    expect(semver.intersects(held ?? '', electronVite), `${held} and ${electronVite}`).toBe(false)
+    expect(semver.intersects(held ?? '', vite), `${held} and ${vite}`).toBe(false)
     // It holds back what is past the range, not what is before it: a rule written the
     // wrong way round would also not overlap, and would stop every bump that is wanted.
-    expect(semver.gtr(semver.minVersion(held ?? '')?.version ?? '0.0.0', electronVite)).toBe(true)
+    expect(semver.gtr(semver.minVersion(held ?? '')?.version ?? '0.0.0', vite)).toBe(true)
   })
 
   it('leave core depending on nothing, an app least of all', () => {

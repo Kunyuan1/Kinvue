@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { readdirSync, readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { build, type Rollup } from 'vite'
-import { beforeAll, describe, expect, it } from 'vitest'
+import { beforeAll, describe, expect, it, vi } from 'vitest'
 import { relayAddress } from '../relay-client'
 import { BACK } from '../screens/back'
 import type { Native } from '../shell/native'
@@ -269,16 +269,40 @@ describe('what the phone gives the app, and what leaves it (T5, T12)', () => {
   })
 })
 
+/** What Vite puts in the place of a module only Node has: an empty object. */
+const NODE_STAND_IN = '__vite-browser-external'
+
 describe('the page as it is packed', () => {
   let output: Rollup.RollupOutput['output']
+  let standIn: readonly string[] = []
+  let production = false
   beforeAll(async () => {
+    // Vitest says `test`, and a page built under that carries React's development build,
+    // which no phone is given (review of #388).
+    vi.stubEnv('NODE_ENV', 'production')
     const built = await build({
       configFile: resolve(ROOT, 'caregiver/shell/vite.config.ts'),
       build: { write: false },
       logLevel: 'silent',
+      plugins: [{
+        name: 'who-asks-for-node',
+        configResolved(config) {
+          production = config.isProduction
+        },
+        generateBundle() {
+          standIn = this.getModuleInfo(NODE_STAND_IN)?.importers ?? []
+        },
+      }],
     })
     output = (built as Rollup.RollupOutput).output
+    vi.unstubAllEnvs()
   }, 60_000)
+
+  it('is built here as it is for a phone, and not as for a test', () => {
+    expect(production).toBe(true)
+    const modules = output.flatMap((o) => (o.type === 'chunk' ? Object.keys(o.modules) : []))
+    expect(modules.filter((m) => m.includes('react-dom-client'))).toEqual([expect.stringMatching(/\.production\.js$/)])
+  })
 
   it('is one script and one stylesheet of its own, under a policy that lets it ask the network nothing', () => {
     const html = output.find((o) => o.fileName === 'index.html')
@@ -305,7 +329,13 @@ describe('the page as it is packed', () => {
   it('carries these packages, and nothing of the stand-in shell, the other two ends or Node', () => {
     const modules = output.flatMap((o) => (o.type === 'chunk' ? Object.keys(o.modules) : []))
       .map((m) => m.replaceAll('\\', '/').replace(/^\0/, ''))
-    expect(modules.filter((m) => /\/(app|relay|caregiver\/dev)\/[^/]*\.tsx?$|__vite-browser-external|^node:/.test(m))).toEqual([])
+    expect(modules.filter((m) => /\/(app|relay|caregiver\/dev)\/[^/]*\.tsx?$|^node:/.test(m))).toEqual([])
+    // libsodium alone asks for one, Node's `crypto`, where a browser has no secure source of
+    // its own (KV-387). Empty, it makes libsodium refuse, never fall back to a weaker one.
+    expect(standIn.map((m) => m.replaceAll('\\', '/').replace(/^.*\/node_modules\//, ''))).toEqual([
+      'libsodium/dist/modules-esm/libsodium.mjs',
+    ])
+    expect(modules.filter((m) => m.startsWith('__') && m !== NODE_STAND_IN)).toEqual([])
     const packages = modules.flatMap((m) => /.*\/node_modules\/((?:@[^/]+\/)?[^/]+)/.exec(m)?.[1] ?? [])
     expect([...new Set(packages)].sort()).toEqual([
       '@capacitor/core', 'libsodium', 'libsodium-wrappers', 'react', 'react-dom', 'scheduler',

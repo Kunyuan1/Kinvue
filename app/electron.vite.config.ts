@@ -21,6 +21,11 @@ import tailwindcss from '@tailwindcss/vite'
 // unless the builder's `files` left them out (review of #214). It keeps the
 // installer the same as before the split. `tests/workspaces.test.ts` pins it.
 
+// Strict mode, asked for (KV-387). Vite 8's bundler takes the `import`s away and, left to
+// itself, says nothing in their place, so the code would run as it is never run in the tests:
+// a write to a frozen object would be ignored rather than thrown. tests/bundle.test.ts holds it.
+const STRICT = { output: { strict: true } }
+
 export default defineConfig({
   main: {
     // externalizeDepsPlugin keeps @smartspectra/node-sdk OUT of the bundle.
@@ -38,6 +43,7 @@ export default defineConfig({
           index: resolve(__dirname, 'main/index.ts'),
         },
       },
+      rolldownOptions: STRICT,
     },
   },
   preload: {
@@ -47,6 +53,7 @@ export default defineConfig({
     build: {
       outDir: 'out/preload',
       lib: { entry: resolve(__dirname, 'preload/index.ts') },
+      rolldownOptions: STRICT,
     },
   },
   renderer: {
@@ -57,7 +64,7 @@ export default defineConfig({
     },
     build: {
       outDir: resolve(__dirname, 'out/renderer'),
-      rollupOptions: { input: resolve(__dirname, 'renderer/index.html') },
+      rolldownOptions: { input: resolve(__dirname, 'renderer/index.html') },
     },
   },
 })
