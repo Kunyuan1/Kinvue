@@ -1,49 +1,56 @@
-import { readFileSync } from 'node:fs'
+import { readFileSync, readdirSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
 import { describe, expect, it } from 'vitest'
+import { REQUESTED_METRICS } from '../main/requested-metrics'
 
 /**
- * Which readings Kinvue asks the SDK for (KV-385). It spreads two lists the SDK keeps, and a
- * release can change what is in them. That matters past the readings: from 3.5.0 the runtime
- * can upload data it has drawn from the picture, for Presage to measure from. By its own
- * messages that serves the `*_STRICT` metrics, so what README says of uploads rests on none
- * of those being asked for (ARCHITECTURE.md, the SDK's traffic).
- *
- * Read from the package's own file of constants, which loads no runtime. An SDK bump that
- * changes either list fails here: read what the new one asks for, and what it sends, before
- * changing these.
+ * What Kinvue asks the SDK for (KV-385). What README says of uploads rests on no `*_STRICT`
+ * metric being asked for, anywhere: `app/main/requested-metrics.ts` has why, and
+ * ARCHITECTURE.md what it was read from.
  */
 const require = createRequire(import.meta.url)
 const sdk = dirname(require.resolve('@smartspectra/node-sdk/package.json'))
-const { MetricType, breathingMetrics, cardioMetrics } = require(join(sdk, 'js/constants.js')) as {
+// The package's own file of constants, which loads no runtime.
+const { MetricType } = require(join(sdk, 'js/constants.js')) as {
   MetricType: Record<string, number>
-  breathingMetrics: readonly number[]
-  cardioMetrics: readonly number[]
 }
-const names = [...breathingMetrics, ...cardioMetrics].map(
-  (code) => Object.entries(MetricType).find(([, c]) => c === code)?.[0],
+
+const app = join(import.meta.dirname, '..')
+/** Every source file of the app, by its path from `app/`. Not the tests, nor what is built. */
+const sources = ['main', 'preload', 'renderer', 'shared', 'scripts'].flatMap((folder) =>
+  readdirSync(join(app, folder), { recursive: true, encoding: 'utf8' })
+    .filter((file) => /\.(c|m)?tsx?$|\.(c|m)?js$/.test(file))
+    .map((file) => `${folder}/${file.replaceAll('\\', '/')}`),
 )
+const read = (file: string): string => readFileSync(join(app, file), 'utf8')
 
 describe('what the SDK is asked to measure', () => {
-  it('is these six, and neither of the strict two', () => {
-    expect(names).toEqual([
-      'CHEST_BREATHING',
-      'ABDOMEN_BREATHING',
-      'BREATHING_RATE',
-      'PULSE_RATE',
-      'ARTERIAL_PRESSURE_TRACE',
-      'HRV',
-    ])
-    expect(Object.keys(MetricType).filter((name) => name.endsWith('_STRICT'))).toHaveLength(2)
+  it('is the three readings Kinvue keeps, by the SDK’s own numbers for them', () => {
+    const names = REQUESTED_METRICS.map(
+      (code) => Object.entries(MetricType).find(([, c]) => c === code)?.[0],
+    )
+    expect(names).toEqual(['BREATHING_RATE', 'PULSE_RATE', 'HRV'])
   })
 
-  it('is those two lists and nothing beside them, with telemetry off, wherever a session is made', () => {
-    const vitals = readFileSync(join(import.meta.dirname, '../main/vitals.ts'), 'utf8')
-    expect(vitals.match(/requestedMetrics:.*/g)).toEqual([
-      'requestedMetrics: [...breathingMetrics, ...cardioMetrics],',
+  it('is asked in one place in the whole app, so nothing else can ask for more', () => {
+    // A second session, or the SDK's readiness check, which takes metrics too, has to come
+    // here and say what it asks for.
+    expect(sources).toContain('main/vitals.ts')
+    expect(sources.filter((f) => /new\s+(\w+\.)?SmartSpectraSDK\b/.test(read(f)))).toEqual([
+      'main/vitals.ts',
     ])
-    expect(vitals.match(/enableTelemetry:.*/g)).toEqual(['enableTelemetry: false,'])
+    expect(sources.filter((f) => /checkDeviceReadiness/.test(read(f)))).toEqual([])
+    expect(sources.filter((f) => /\brequestedMetrics\b/.test(read(f)))).toEqual([
+      'main/vitals.ts',
+    ])
+  })
+
+  it('is that list and nothing beside it, with telemetry off', () => {
+    const vitals = read('main/vitals.ts')
     expect(vitals.match(/new SmartSpectraSDK\(/g)).toHaveLength(1)
+    expect(vitals).toMatch(/requestedMetrics:\s*\[\s*\.\.\.REQUESTED_METRICS,?\s*\]/)
+    expect(vitals).toMatch(/enableTelemetry:\s*false\b/)
+    expect(vitals).not.toMatch(/enableTelemetry:\s*(?!false\b)\S/)
   })
 })

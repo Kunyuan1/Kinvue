@@ -205,6 +205,10 @@ describe('keptOffline (review of #349)', () => {
     }
     // Something was measured before it failed: not nothing, and not a capture to keep either.
     expect(keptOffline('no-connection', { ...NOTHING, pulseRateBpm: 70 })).toBeNull()
+    // Nor one the camera was too slow for: the SDK would not stand by what it measured.
+    for (const vitals of [NOTHING, { ...NOTHING, pulseRateBpm: 70 }]) {
+      expect(keptOffline('camera-too-slow', vitals)).toBeNull()
+    }
   })
 })
 

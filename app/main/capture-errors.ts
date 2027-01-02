@@ -63,8 +63,8 @@ const ACCOUNT_CODES: ReadonlySet<number> = new Set([
 
 /**
  * `kSustainedLowFrameRate`: the camera gave too few pictures a second for too long, and the
- * SDK ended the reading (KV-385). Its own code since SDK 3.5.0, which says it came as a
- * plain processing failure before; not yet seen on a real camera here.
+ * SDK ended the reading (KV-385). New in SDK 3.5.0, whose `docs/device-readiness.md` says it
+ * is sent "instead of" `kProcessingFailed` (8). Not yet seen on a real camera here.
  */
 const TOO_SLOW = 14
 
@@ -165,6 +165,13 @@ export function sdkFailure(
  * offline usually arrives: the person sat down as much as for the other, and is asked the
  * questions the same. One that had measured something and then failed is reported, as any
  * failure after a measurement is.
+ *
+ * **Not one whose camera was too slow, whatever it had measured** (`camera-too-slow`, review
+ * of #386). The SDK ends it because the pictures came too slowly "to measure reliably", so
+ * what it had is what it is disowning. Nothing in a `Vitals` says so: the scorer would judge
+ * it on its length and confidence alone, and could put it in the person's baseline. Nor is
+ * the day lost the way it is offline: more light is often to hand, and another reading can be
+ * taken at once.
  */
 export function keptOffline(
   failure: ReturnType<typeof sdkFailure>,

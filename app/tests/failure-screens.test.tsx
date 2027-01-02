@@ -128,7 +128,6 @@ describe('CaptureScreen says which failure it was', () => {
     for (const failure of [
       'no-api-key',
       'camera-unavailable',
-      'camera-too-slow',
       'service-refused',
     ] as const) {
       cleanup()
@@ -147,6 +146,20 @@ describe('CaptureScreen says which failure it was', () => {
     expect(text).not.toMatch(/nothing is wrong on your side/i)
     expect(text).not.toMatch(/reconnect|try again/i)
     expect(text).toMatch(/internet/i)
+  })
+
+  it('does not say nothing is wrong where more light could help, and says that it could', () => {
+    // Someone told so would sit down again in the same dim room (review of #386).
+    renderCapture('camera-too-slow')
+    const text = document.body.textContent ?? ''
+    expect(text).not.toMatch(/nothing is wrong/i)
+    expect(text).toMatch(/more light/i)
+  })
+
+  it('does not say a key was refused when it only does not cover the reading', () => {
+    // `kMetricNotAuthorized`: the service took the key (review of #386).
+    renderCapture('no-api-key')
+    expect(document.body.textContent).toMatch(/does not cover this reading/i)
   })
 
   it('classifies a capture the person stopped themselves as nothing to say', () => {

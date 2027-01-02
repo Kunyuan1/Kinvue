@@ -109,14 +109,14 @@ agreeing is as far as this goes without asking Presage directly.
 **From 3.5.0 the runtime can upload more, for readings Kinvue does not ask for** (KV-385).
 It holds code that sends data drawn from the picture to Presage, which measures from it.
 By the runtime's own messages that serves two new "strict" readings, and cannot be asked
-for beside the ordinary ones. Kinvue asks only for the ordinary ones, and a test fails if
-an SDK update ever changes which those are.
+for beside the ordinary ones. Kinvue asks for three ordinary ones by name, so an SDK update
+cannot change what it asks for, and a test fails if anything else in the app asks for more.
 
-One 81-second reading on 3.5.0 agreed: every connection seen went to the address the meter
-has always used, none to the new one those readings came with, and the whole computer sent
-223 kB, other programs included. The small connections did come about twice as often as
-measured before, each about as small as it was. Why is not known. See ARCHITECTURE.md for
-what this rests on.
+Three readings on 3.5.0 agreed: every connection seen went to the address the meter has always
+used, and none to the new one those readings came with. In the first, 81 seconds long, the
+whole computer sent 223 kB, other programs included. The small connections did come more
+often than measured before, up to about twice, each about as small as it was. Why is not
+known. See ARCHITECTURE.md for what this rests on.
 
 ```
                      ┌──────────────────────────────────────────┐
@@ -297,6 +297,7 @@ app/                     the desktop app (its package is still named `kinvue`, b
                          split out of it, beside it:
     metrics.ts           the SDK's message stream reduced to one Vitals
     capture-errors.ts    the errors a capture throws, and what the SDK's codes mean
+    requested-metrics.ts the three readings the SDK is asked for, by name
     capture-length.ts    KINVUE_CAPTURE_SECONDS read and clamped
     release.ts           waiting for the camera to actually close (KV-84)
     in-flight.ts         which capture is running, so Stop reaches it (KV-76)
